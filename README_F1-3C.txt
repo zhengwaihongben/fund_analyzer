@@ -14,8 +14,8 @@ This archive is a plain ``git archive`` of the packaging commit on branch
 
 Companion files in the archive root:
 
-  CHANGES_<sha>.diff  - the implementation commit's diff
-                        (git show --stat --patch <sha>)
+  CHANGES_F1-3C.diff  - the net diff of the whole F1-3C rework
+                        (git diff 838a5b6..packaging commit)
   README_F1-3C.txt    - this file
 
 Verification in the tree at that commit (Python 3.10.9):
