@@ -25,6 +25,8 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Iterable, Sequence
 
+from fa.utils.calendars.base import HolidayCalendar
+
 NON_SESSION = "non-session"
 INVALID_PRICE = "invalid-price"
 DUPLICATE_DATE = "duplicate-date"
@@ -96,7 +98,7 @@ def collect_observations(
     points: Iterable[Any],
     *,
     session: date,
-    calendar,
+    calendar: HolidayCalendar,
 ) -> ObservationSet:
     """Select the valid observations from ``points`` at ``session``.
 

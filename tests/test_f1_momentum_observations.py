@@ -23,6 +23,7 @@ from fa.backtesting.engine import (
 )
 from fa.backtesting.models import Instrument, RebalanceRule, StrategySpec, Weighting
 from fa.backtesting.momentum_observations import (
+    DUPLICATE_DATE,
     NON_SESSION,
     collect_observations,
     observation_summary,
@@ -303,6 +304,32 @@ class ObservationCase(unittest.TestCase):
                    if item.startswith("momentum-non-session-price-excluded: AAA")
                    and holiday.isoformat() in item]
         self.assertEqual(len(matches), 1, matches)
+
+    def test_duplicate_rows_are_counted_once_and_reported(self) -> None:
+        """Two rows for one date are one observation plus a duplicate-date record."""
+        calendar = calendar_for("US")
+        day = date(2025, 1, 6)
+        points = [
+            price_point(date(2025, 1, 2), 100.0, ticker="AAA"),
+            price_point(date(2025, 1, 3), 101.0, ticker="AAA"),
+            price_point(date(2025, 1, 3), 999.0, ticker="AAA"),
+        ]
+        result = collect_observations(
+            Instrument("AAA", "US", "USD"), points, session=day, calendar=calendar)
+        self.assertEqual(result.count, 2)
+        self.assertEqual([item.kind for item in result.exclusions], [DUPLICATE_DATE])
+        self.assertEqual(result.observations[1].value, 101.0)
+
+    def test_observation_summary_lists_the_window(self) -> None:
+        calendar = calendar_for("US")
+        points = [price_point(date(2024, 12, 31), 100.0, ticker="AAA"), price_point(date(2025, 1, 2), 101.0, ticker="AAA")]
+        result = collect_observations(
+            Instrument("AAA", "US", "USD"), points, session=date(2025, 1, 3),
+            calendar=calendar)
+        summary = observation_summary(result.observations)
+        self.assertIn("2 observations", summary)
+        self.assertIn("2024-12-31", summary)
+        self.assertIn("2025-01-02", summary)
 
     # ------------------------------------------------------------------ B19b
     def test_b19b_a_pending_order_not_yet_due_survives_a_skipped_decision(
