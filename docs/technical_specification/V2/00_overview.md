@@ -145,4 +145,4 @@ layout is incremental (see `07_development_roadmap.md`).
 | `09_v231_stage2_fx_pipeline.md` | V2.3.1 stage 2: FX time convention, `fx_revisions` + migration 003, provider/pipeline/PIT contracts, FX-01…FX-12 |
 | `10_v232_backtest_engine.md` | V2.3.2 backtest engine: models, PIT data access, costs, engine, metrics, runner, migration 004, acceptance A–E |
 | `11_v24_gui_integration.md` | V2.4 GUI integration: baseline audit, threading contract, stages A–E, per-stage acceptance |
-| `12_f1_momentum_engine_guard.md` | Stage F1-3: momentum signal states, first/later decision guards, valid-session observations, preflight alignment, F1-B01…B44 |
+| `12_f1_momentum_engine_guard.md` | Stage F1-3: momentum signal states, first/later decision guards, valid-session observations, preflight alignment, F1-B01…B48 |

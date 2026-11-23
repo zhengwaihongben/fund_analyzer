@@ -1,7 +1,10 @@
 # 12 — Stage F1-3: Momentum Engine Guard & Signal-State Separation
 
-Status: **specification** (2026-11-23). No code in this batch until the batch is
-started; F1-1 and F1-2 are delivered and committed (`22e2f09`, `9b1f500`).
+Status: **specification, revision 2** (2026-11-23, after the m15015 review).
+Amendments P1 (coverage/signal dimensions), P2 (definition of the first momentum
+decision), P3 (F1-3A boundary) and clarifications 3.1–3.3 are applied below.
+No code in this batch until the batch is started; F1-1 and F1-2 are delivered and
+committed (`22e2f09`, `9b1f500`).
 
 ## 0. Goal and boundaries
 
@@ -70,42 +73,133 @@ signal".
 coverage. **The final guard must live in the engine's execution path.** Preflight
 is a pre-check for users, never the only protection.
 
-## 2. Signal-state model
+## 2. Signal-state model (two dimensions)
 
-### 2.1 Per instrument, per decision
+### 2.1 Per instrument, per decision — `signal_state` and `history_status`
 
-| State | Definition | Participates in weights |
+Two separate fields, because "can a signal be computed" and "why not" are
+different questions (F1-1 already established the four data-availability states;
+F1-3 must not merge them back into one).
+
+| `signal_state` | Definition | Participates in weights |
 | --- | --- | --- |
 | `insufficient_history` | fewer than `window + 1` PIT-visible valid-session observations | no |
 | `ready_positive` | enough history, momentum > 0 | yes |
 | `ready_non_positive` | enough history, momentum ≤ 0 | yes, with weight 0 |
 
-An internal immutable dataclass carries this explicitly rather than inferring it
-from anomaly strings — for example `MomentumInstrumentSignal(ticker, state,
-visible_sessions, required_sessions, momentum, raw_weight, message)`. It is not
-part of the public API.
+`history_status` refines an instrument that cannot compute a signal:
 
-### 2.2 Per decision (aggregate)
+| `history_status` | Meaning |
+| --- | --- |
+| `no_historical_records` | the database holds no rows for the instrument in the window at all |
+| `no_pit_visible_records` | rows exist but none was public at the decision instant |
+| `insufficient_history` | rows were visible, but fewer than `window + 1` valid sessions |
+| `sufficient` | only for instruments with a `ready_*` signal state |
 
-| Aggregate state | Condition | Engine behaviour |
-| --- | --- | --- |
-| `all_insufficient` | every instrument is `insufficient_history` | first decision: abort; later decisions: skip the rebalance |
-| `partially_ready` | at least one ready, others insufficient | exclude the rest, keep going |
-| `ready_positive` | at least one momentum > 0 | normal normalised weights |
-| `ready_cash` | at least one ready, all momentum ≤ 0 | all-zero weights, cash |
+Internal immutable dataclass (not public API):
 
-`ready_cash` is a valid strategy signal. `all_insufficient` is "no signal" and
-must never be interpreted as a cash strategy.
+```python
+@dataclass(frozen=True)
+class MomentumInstrumentSignal:
+    ticker: str
+    market: str
+    signal_state: str          # insufficient_history | ready_positive | ready_non_positive
+    history_status: str        # no_historical_records | no_pit_visible_records |
+                               # insufficient_history | sufficient
+    visible_sessions: int
+    required_sessions: int
+    momentum: float | None
+    raw_weight: float | None
+    message: str
+```
+
+Invariants: `signal_state == "insufficient_history"` iff
+`history_status != "sufficient"`; `momentum` is `None` only in that case;
+`visible_sessions < required_sessions` in that case, and
+`visible_sessions >= required_sessions` otherwise.
+
+### 2.2 Per decision — `coverage_state` **and** `signal_state`
+
+The single-enum aggregate in revision 1 was not mutually exclusive:
+`partially_ready` can hold together with `ready_positive` or `ready_cash`. Split
+it into two dimensions:
+
+| `coverage_state` | Condition |
+| --- | --- |
+| `all_insufficient` | every instrument has `signal_state == insufficient_history` |
+| `partially_ready` | at least one ready and at least one insufficient |
+| `all_ready` | every instrument is ready |
+
+| `signal_state` | Condition |
+| --- | --- |
+| `unavailable` | no instrument is ready (only with `coverage_state == all_insufficient`) |
+| `ready_positive` | at least one ready instrument has momentum > 0 |
+| `ready_cash` | at least one ready instrument, and every ready momentum ≤ 0 |
+
+Legal combinations — and only these five:
+
+| `coverage_state` | `signal_state` |
+| --- | --- |
+| `all_insufficient` | `unavailable` |
+| `partially_ready` | `ready_positive` |
+| `partially_ready` | `ready_cash` |
+| `all_ready` | `ready_positive` |
+| `all_ready` | `ready_cash` |
+
+`all_insufficient + ready_*` and `partially_ready/all_ready + unavailable` are
+invalid and must raise an internal assertion rather than being silently normalised.
+
+Evaluation result (internal, immutable):
+
+```python
+@dataclass(frozen=True)
+class MomentumEvaluation:
+    signals: tuple[MomentumInstrumentSignal, ...]
+    coverage_state: str       # all_insufficient | partially_ready | all_ready
+    signal_state: str         # unavailable | ready_positive | ready_cash
+    target_weights: dict[str, float] | None
+```
+
+`target_weights` is `None` when `signal_state == "unavailable"`; an all-zero dict
+when `ready_cash`; normalised positive weights when `ready_positive`. F1-3A builds
+this object; F1-3B decides what the engine does with it.
+
+`ready_cash` is a valid strategy signal. `unavailable`/`all_insufficient` is "no
+signal" and must never be interpreted as a cash strategy.
+
+### 2.3 The first momentum decision — precise definition
+
+The terms "first decision", "first real decision" and "first official decision"
+in revision 1 were ambiguous. The definition is:
+
+> The **first momentum decision** is the first eligible rebalance evaluation inside
+> the official `StrategySpec` period, determined by the existing market-calendar,
+> rebalance-frequency and anchor rules. Its PIT state is evaluated with the exact
+> `as_of` returned by `_Engine._decision_instant(session)` for that session.
+
+Consequences:
+
+- `StrategySpec.start` is not automatically the first decision; the first trading
+  session of the grid is not automatically the first decision either — only the
+  first session the existing rebalance scheduler actually evaluates counts.
+- A union-grid day that is not a rebalance day is never evaluated and never
+  becomes the first decision.
+- The decision instant is the engine's own (latest close among markets open that
+  day + decision lag), not a per-instrument close and not the warm-up start.
+- Warm-up sessions are never decisions: they only feed observations.
+
+This definition governs F1-B07, F1-B27, F1-B29, F1-B47 and the initialisation of
+`_has_valid_momentum_decision`.
 
 ## 3. First-decision guard
 
 ### 3.1 Abort condition
 
-At the first real momentum decision:
+At the first momentum decision, if `coverage_state == "all_insufficient"`
+(equivalently `signal_state == "unavailable"`):
 
 ```
-if ready_instruments == 0:
-    abort_backtest
+abort_backtest
 ```
 
 This covers `no_historical_records`, `no_pit_visible_records`,
@@ -122,15 +216,15 @@ class MomentumHistoryUnavailableError(BacktestDataMissingError):
 ```
 
 The message must contain the decision date, the momentum window, the required
-observation count, and per-instrument visible counts and reasons — built from the
-real data, never a hard-coded example:
+observation count, and per-instrument visible counts **and history status** —
+built from the real data, never a hard-coded example:
 
 ```
 Momentum 回測無法開始：第一個決策時點沒有任何標的具備足夠的 PIT 歷史。
 Decision date: <date>
 Momentum window: <window>
 Required observations: <n>
-<ticker> (<market>): <visible> / <n> — <state>
+<ticker> (<market>): <visible> / <n> — <history_status>
 …
 回測已中止，沒有建立回測結果。
 ```
@@ -145,13 +239,16 @@ persistence.
 
 ### 4.1 Some instruments lack history
 
-A ready, C ready-but-non-positive, B insufficient → target {A: 1.0, B: 0.0,
-C: 0.0}; B records `momentum-excluded` and does not block A.
+A ready-positive, C ready-non-positive, B insufficient → target {A: 1.0, B: 0.0,
+C: 0.0}; B records `momentum-excluded` (with its `history_status`) and does not
+block A. Coverage is `partially_ready`, signal is `ready_positive`.
 
 ### 4.2 All history sufficient, all momentum ≤ 0
 
 Example A −5 %, B −2 %, C 0 % → target `{A: 0.0, B: 0.0, C: 0.0}`; normal
-rebalance and drift rules apply. This is a valid cash signal and must not abort.
+rebalance and drift rules apply. Coverage is `all_ready`, signal is `ready_cash`.
+This is a valid cash signal and must not abort. No anomaly — this is a normal
+market outcome (see §8.4).
 
 ### 4.3 Every instrument insufficient at a later decision
 
@@ -165,13 +262,29 @@ all instruments have insufficient PIT-visible history;
 existing positions are retained.
 ```
 
-### 4.4 First decision versus later decisions
+### 4.4 First decision versus later decisions, and state lifecycle
 
 Track the distinction explicitly, e.g. `self._has_valid_momentum_decision`.
-Initialise `False`; set `True` only after at least one instrument was ready and
-the signal evaluation completed. `ready_cash` counts as a completed evaluation;
-`all_insufficient` does not. Never infer strategy start from "a trade happened"
-or "the portfolio holds shares".
+
+Lifecycle:
+
+| Event | Value |
+| --- | --- |
+| `_Engine` construction | `False` |
+| evaluation with `signal_state in ("ready_positive", "ready_cash")` | set `True` |
+| evaluation with `signal_state == "unavailable"` | unchanged |
+| end of `run_engine()` | discarded with the `_Engine` instance |
+
+Rules:
+
+- The flag is **per run**. Every `run_engine()` creates a new `_Engine`, so no
+  reset code is needed and no state may leak between runs; it is never persisted
+  and never derived from "a trade happened" or "the portfolio holds shares".
+- It must never be set from a partial or failed evaluation.
+- `ready_cash` counts as a completed evaluation (the strategy did produce a
+  signal); `unavailable` does not.
+- Because the flag lives in the engine, a reused `BacktestRun` (idempotent hit)
+  never re-enters the guard.
 
 ## 5. Valid-session observations
 
@@ -184,17 +297,36 @@ make a short history look ready.
 
 ### 5.2 Required definition
 
-An observation counts only when:
+An observation counts only when **all** of the following hold:
 
 1. `price_date` ≤ the decision date;
 2. `available_at` ≤ the decision instant;
 3. `price_date` is a session on **that instrument's** market calendar;
-4. the value is usable for momentum;
+4. the value is usable under §5.3;
 5. each `price_date` is counted once.
 
 Never use another market's calendar for an instrument.
 
-### 5.3 Non-session prices
+### 5.3 What "usable" means
+
+Price selection follows the existing momentum convention (`_valuation_price`
+semantics) and is fixed here so the implementation cannot choose silently:
+
+1. Use `adj_close` when it is present and valid.
+2. If `adj_close` is present but **invalid** (non-finite, ≤ 0), the observation is
+   **excluded** and an anomaly `momentum-invalid-price-excluded: <ticker> <date>`
+   is recorded. Do **not** silently fall back to `close` in that case — a broken
+   adjusted series must not be replaced by a different price convention.
+3. If `adj_close` is `None` (the vendor did not supply it), use `close`, which is
+   the existing raw-price fallback; record it once as `raw-price-fallback` in the
+   normal anomaly stream (the engine already has this concept).
+4. A usable value must be finite and strictly positive. `NaN`, `±inf`, `0` and
+   negative prices are never observations.
+5. Never interpolate, forward-fill, backfill or otherwise fabricate a value.
+6. This section changes observation **selection** only; it does not change the
+   momentum formula, execution price or valuation.
+
+### 5.4 Non-session prices
 
 PIT-visible rows whose date is not a session for the instrument:
 
@@ -207,18 +339,18 @@ PIT-visible rows whose date is not a session for the instrument:
 Exclude and continue rather than abort. This rule affects momentum observation
 selection only; execution and valuation keep their existing behaviour.
 
-### 5.4 Duplicate dates
+### 5.5 Duplicate dates
 
 When a date has several versions, keep the repository's PIT revision choice, then
 de-duplicate by session date. Different revisions of one date are one
 observation.
 
-### 5.5 Shared logic
+### 5.6 Shared logic
 
-Preflight and engine must use the same valid-session definition — never preflight
-21 sessions while the engine sees 19, and never `ready` in preflight with
-`insufficient` in the engine. Put session filtering and counting in one shared
-helper.
+Preflight and engine must use the same valid-session and price-validity
+definition — never preflight 21 sessions while the engine sees 19, and never
+`ready` in preflight with `insufficient` in the engine. Put session filtering,
+price selection and counting in one shared helper used by both sides.
 
 ## 6. Decision instants and multiple markets
 
@@ -252,7 +384,7 @@ time, never backfill decisions from the latest version, and never substitute
 
 ### 7.1 Purpose
 
-Warm-up supplies only the observations the first official decision needs, e.g.
+Warm-up supplies only the observations the first momentum decision needs, e.g.
 start `2024-01-03`, warm-up `2023-12-04`: 2023-12-04 … 2024-01-02 feeds the
 2024-01-03 momentum.
 
@@ -270,22 +402,57 @@ only, and the backtest dates never move earlier.
 
 ## 8. Engine implementation
 
-### 8.1 Separate evaluation from aggregation
+### 8.1 Split the work across F1-3A and F1-3B
 
-Split `_momentum_weights()` into per-instrument signal evaluation and
-aggregation. Shape (not literal):
+The revision-1 sketch mixed both batches. The split is now binding.
+
+**F1-3A — evaluation only, no behaviour change.** It may:
+
+1. add per-instrument signal evaluation (`_evaluate_momentum_signals(session)`);
+2. add the internal `MomentumInstrumentSignal` / `MomentumEvaluation` dataclasses;
+3. distinguish the three `signal_state` values and the four `history_status` values;
+4. compute `coverage_state`, `signal_state` and `target_weights`;
+5. expose the evaluation to the engine's decision function without changing its
+   outcome;
+6. add tests F1-B08…F1-B13 and F1-B45.
+
+F1-3A must **not** add `_has_valid_momentum_decision`, must not add
+`MomentumHistoryUnavailableError`, must not change rebalance or pending-order
+behaviour, must not touch `Preflight`, `DataAccess`, `runner.py` or the GUI. The
+existing decision outcome must stay byte-identical, which is proven by the
+existing engine/pit/runner suites still passing.
+
+Illustrative shape (not literal):
 
 ```python
-signals = self._evaluate_momentum_signals(session)
-ready = [s for s in signals if s.is_ready]
-if not ready:
+# F1-3A: pure evaluation, no engine-state mutation
+evaluation = self._evaluate_momentum_signals(session)
+```
+
+**F1-3B — behaviour.** It turns an evaluation into engine action:
+
+| Evaluation | Engine behaviour |
+| --- | --- |
+| `coverage_state == all_insufficient` at the first decision | raise `MomentumHistoryUnavailableError` |
+| `coverage_state == all_insufficient` at a later decision | record `momentum-decision-skipped`, return `None` |
+| `signal_state == ready_positive` | return the normalised weight dict |
+| `signal_state == ready_cash` | return the all-zero weight dict |
+
+```python
+# F1-3B
+if evaluation.coverage_state == ALL_INSUFFICIENT:
     if not self._has_valid_momentum_decision:
         raise MomentumHistoryUnavailableError(...)
     self._anomaly(...)
     return None
 self._has_valid_momentum_decision = True
-return self._aggregate_momentum_weights(signals)
+return evaluation.target_weights
 ```
+
+No side effects in evaluation: anomaly recording, engine-state updates
+(`_has_valid_momentum_decision`, caches) and order handling all belong to the
+caller (F1-3B), so a retried or repeated evaluation cannot emit duplicate
+anomalies or flip state.
 
 ### 8.2 `_target_weights()` return semantics
 
@@ -304,12 +471,21 @@ unexecuted pending order unless the existing flow already executes it, and does
 not change its execution timing. Tests must cover "pending order + insufficient
 signal".
 
-### 8.4 Anomalies
+### 8.4 Anomalies versus signal diagnostics
 
-Keep `_anomaly()` deduplication, but make messages distinguishable: individual
-instrument short history, all-instruments skip, excluded non-session price, and
-valid-but-non-positive signal. Do not collapse everything into
-`momentum-excluded`.
+Anomalies describe **data problems**, not normal market outcomes:
+
+| Event | Stream |
+| --- | --- |
+| instrument has `insufficient_history` (individually) | anomaly `momentum-excluded: … (<history_status>)` |
+| all instruments insufficient at a later decision | anomaly `momentum-decision-skipped: …` |
+| PIT-visible non-session price | anomaly `momentum-non-session-price-excluded: …` |
+| invalid `adj_close` excluded under §5.3 | anomaly `momentum-invalid-price-excluded: …` |
+| `ready_cash` (valid signal, all momentum ≤ 0) | **no anomaly**; optional diagnostic only, clearly separated from the anomaly list |
+
+Keep `_anomaly()` deduplication, but do not collapse everything into
+`momentum-excluded`, and never let a normal negative-momentum signal inflate the
+anomaly count that the audit reads as data quality.
 
 ## 9. Preflight and application service
 
@@ -322,7 +498,7 @@ engine's only guard.
 
 Keep the F1-2 states — `no_historical_records`, `no_pit_visible_records`,
 `insufficient_history`, `calendar-fallback`, `ready` — but `ready` must rest on
-the same valid-session definition as the engine.
+the same valid-session and price-validity definition as the engine (§5.2–5.6).
 
 ### 9.3 Mixed markets
 
@@ -354,7 +530,7 @@ already has a failure-state mechanism, do not extend it without a separate spec.
 
 ## 11. Tests
 
-New file `tests/test_f1_momentum_engine_guard.py` (F1-B01…F1-B44).
+New file `tests/test_f1_momentum_engine_guard.py` (F1-B01…F1-B48).
 
 ### A. First-decision guard
 
@@ -366,18 +542,22 @@ New file `tests/test_f1_momentum_engine_guard.py` (F1-B01…F1-B44).
 | F1-B04 | all instruments have fewer than `window + 1` visible points | abort, no run |
 | F1-B05 | one ready, others insufficient | no abort |
 | F1-B06 | one ready but momentum ≤ 0 | allow the cash signal |
-| F1-B07 | first decision day is a holiday; signal only on the next session | judged at the real first instant |
+| F1-B07 | first decision day is a holiday; signal only on the next session | judged at the real first decision (§2.3) |
 
-### B. Signal states
+### B. Signal states and dimensions
 
 | ID | Test | Expected |
 | --- | --- | --- |
-| F1-B08 | all instruments insufficient | `all_insufficient` |
-| F1-B09 | all sufficient, all momentum negative | `ready_cash` |
-| F1-B10 | all momentum zero | `ready_cash` |
-| F1-B11 | some positive, some not | positives normalised |
-| F1-B12 | some insufficient, others positive | exclude, continue |
-| F1-B13 | insufficient and non-positive together | the two states are not conflated |
+| F1-B08 | all instruments insufficient | `coverage_state=all_insufficient`, `signal_state=unavailable` |
+| F1-B09 | all sufficient, all momentum negative | `all_ready` + `ready_cash` |
+| F1-B10 | all momentum zero | `all_ready` + `ready_cash` |
+| F1-B11 | some positive, some non-positive, all ready | `all_ready` + `ready_positive`, positives normalised |
+| F1-B12 | some insufficient, others positive | `partially_ready` + `ready_positive` |
+| F1-B13 | some insufficient, the rest non-positive | `partially_ready` + `ready_cash` — the dimensions are not conflated |
+| F1-B45 | invalid `adj_close` with a usable `close` | observation excluded, `momentum-invalid-price-excluded`, no silent fallback |
+| F1-B46 | `adj_close` absent, `close` valid | raw fallback used and recorded once |
+| F1-B47 | first grid day is not a rebalance day | no evaluation; the first real decision is the first rebalance session |
+| F1-B48 | two `run_engine()` calls in one process | `_has_valid_momentum_decision` starts `False` again; no leakage |
 
 ### C. Later decisions
 
@@ -445,7 +625,9 @@ New file `tests/test_f1_momentum_engine_guard.py` (F1-B01…F1-B44).
 - Partly insufficient history does not block the ready instruments.
 - A later all-insufficient decision keeps positions and skips the rebalance.
 - The strategy resumes once history returns.
-- Non-session prices never enter the momentum window.
+- Non-session prices and invalid adjusted closes never enter the momentum window.
+- `coverage_state` and `signal_state` are reported separately and their legal
+  combinations are the five listed in §2.2.
 - Preflight and engine share one valid-session and PIT definition.
 - Warm-up never enters performance statistics.
 
@@ -463,18 +645,22 @@ test; `docs/development/v24_evidence/F1-3.md` updated.
 
 ## 13. Batches
 
-- **F1-3A — Signal-state separation**: split per-instrument evaluation, define the
-  states, distinguish `all_insufficient` from `ready_cash`. No GUI work.
-- **F1-3B — Engine guard**: first-decision abort, later-decision skip, positions
-  and pending orders protected, engine tests.
-- **F1-3C — Valid-session observations**: market-session filtering, PIT revision
-  de-duplication, one shared counting helper, non-session and duplicate-revision
-  tests.
-- **F1-3D — Preflight/multi-market alignment**: check the union grid's first
-  decision day and `_decision_instant()`, fix or explicitly limit the preflight,
-  US/HK mixed tests.
-- **F1-3E — Regression and acceptance**: F1-B01…B44, full suite, EQUAL/FIXED
-  fingerprints, `docs/development/v24_evidence/F1-3.md`, review ZIP and SHA-256.
+- **F1-3A — Signal evaluation and dimensions** (only the list in §8.1):
+  per-instrument evaluation, `signal_state` / `history_status`,
+  `coverage_state` / `signal_state`, `MomentumEvaluation`, tests F1-B08…F1-B13,
+  F1-B45 and the evaluation half of F1-B47. **No** guard, no exception, no
+  rebalance/pending-order change, no preflight/DataAccess/GUI change.
+- **F1-3B — Engine guard**: `_has_valid_momentum_decision`, the
+  `MomentumHistoryUnavailableError` refusal, later-decision skip, positions and
+  pending orders protected, F1-B01…F1-B07, F1-B14…F1-B19, F1-B40…F1-B44, F1-B48.
+- **F1-3C — Valid-session observations**: market-session filtering, price
+  validity (§5.3), PIT revision de-duplication, one shared counting helper,
+  F1-B22, F1-B23, F1-B25, F1-B46.
+- **F1-3D — Preflight/multi-market alignment**: union-grid first decision day,
+  `_decision_instant()`, fix or explicitly limit the preflight, F1-B26…F1-B30.
+- **F1-3E — Regression and acceptance**: remaining F1-B tests, full suite,
+  EQUAL/FIXED fingerprints, `docs/development/v24_evidence/F1-3.md`, review ZIP
+  and SHA-256.
 
 Start with F1-3A → F1-3B before touching preflight and data access, so strategy
 semantics and observation definitions are validated separately.
@@ -489,8 +675,9 @@ tests/test_f1_momentum_engine_guard.py
 ```
 
 Add a shared observation helper only if it avoids duplication. `F1-3.md` records:
-files and locations changed; the original defect and the fix; the four signal
-states; first-decision versus later-decision handling; non-session price handling;
+files and locations changed; the original defect and the fix; the two dimensions
+and their legal combinations; first-decision versus later-decision handling; the
+`_has_valid_momentum_decision` lifecycle; non-session and invalid-price handling;
 preflight/engine decision-instant alignment; new test IDs and results; the full
 suite result; whether the production database was written; commit hash, ZIP entry
 count, ZIP integrity and SHA-256.
@@ -508,7 +695,7 @@ compute a signal, and only valid signals decide weights:
 
 Only then may F1-4 start.
 
-## 16. Two cautions recorded from the F1-2 review
+## 16. Cautions recorded from the F1-2 review
 
 1. **Mixed-market decision instants.** `plan_warmup()` anchors on each
    instrument's own first session, while `_decision_instant()` takes the latest
@@ -522,3 +709,13 @@ Only then may F1-4 start.
 
 Documentation fix carried over from the F1-2 review: `F1-2.md` §3 now states
 21 US sessions (not 24), and the non-session-price test lives in F1-3 (F1-B22).
+
+## 17. Revision record
+
+- **Revision 2 (2026-11-23, m15015 review)**: P1 split the aggregate state into
+  `coverage_state` + `signal_state` with five legal combinations; P2 defined the
+  first momentum decision precisely; P3 made the F1-3A/F1-3B boundary binding
+  (evaluation must be side-effect free); 3.1 separated anomalies from signal
+  diagnostics (`ready_cash` is not an anomaly); 3.2 fixed the price-validity and
+  `adj_close` rules; 3.3 kept `history_status` separate from `signal_state`; four
+  tests added (F1-B45…F1-B48), so the suite is F1-B01…F1-B48.
