@@ -32,9 +32,10 @@ from datetime import date, datetime, timezone
 
 from fa.data.database.repository import Repository
 from fa.models.market_data import FxSeries, PricePoint, PriceSeries
-from fa.utils.calendars import normalise_exchange
+from fa.utils.calendars import calendar_for, normalise_exchange
 
 from .models import Instrument
+from .momentum_observations import collect_observations
 from .warmup import (
     INSUFFICIENT_HISTORY,
     NO_HISTORICAL_RECORDS,
@@ -272,9 +273,12 @@ class DataAccess:
             instrument.ticker, warmup_start, decision)
         visible = self._repository.prices_as_of(
             instrument.ticker, as_of, start=warmup_start, end=decision)
-        in_warmup = sum(
-            1 for point in visible.points if point.price_date >= warmup_start
-        )
+        # F1-3C: count exactly the observations the engine will count —
+        # session-filtered, price-valid, one per date.  ``len(visible.points)``
+        # would over-count holiday rows and invalid adjusted closes.
+        in_warmup = collect_observations(
+            instrument, visible.points, session=decision,
+            calendar=calendar_for(instrument.market)).count
         stored = int(counts["rows"])
         if stored == 0:
             state = NO_HISTORICAL_RECORDS

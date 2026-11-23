@@ -40,6 +40,12 @@ from math import floor
 
 from fa.backtesting.costs import calculate_trade_costs, round_money, round_quantity
 from fa.backtesting.data_access import BacktestDataMissingError, DataAccess
+from fa.backtesting.momentum_observations import (
+    INVALID_PRICE,
+    NON_SESSION,
+    collect_observations,
+    required_observations,
+)
 from fa.backtesting.models import (
     EquityPoint,
     Position,
@@ -206,6 +212,10 @@ class MomentumEvaluation:
     coverage_state: str
     signal_state: str
     target_weights: dict[str, float] | None
+    # F1-3C: excluded rows and raw-price fallbacks, so the engine can record the
+    # anomalies while this evaluation stays a pure read.
+    exclusions: tuple = ()
+    raw_fallback: tuple[tuple[str, date], ...] = ()
 
     def __post_init__(self) -> None:
         if (self.coverage_state, self.signal_state) not in LEGAL_COMBINATIONS:
@@ -285,6 +295,8 @@ def evaluate_momentum_signals(spec, data_access, session: date, *,
 
     signals = []
     positive: dict[str, float] = {}
+    exclusions: list = []
+    raw_fallback: list[tuple[str, date]] = []
     for instrument in spec.universe:
         ticker = instrument.ticker
         visible = 0
@@ -297,14 +309,15 @@ def evaluate_momentum_signals(spec, data_access, session: date, *,
                 points = []
             else:
                 points = list(series.points)
-            visible = len(points)
-            if visible >= required:
-                start_price = _momentum_price(points[-required])
-                latest_price = _momentum_price(points[-1])
-                if start_price is not None and latest_price is not None:
-                    momentum = latest_price / start_price - 1.0
-                else:
-                    message = f"{ticker}: 動能觀測價格不可用（非有限正數）"
+            observation_set = collect_observations(
+                instrument, points, session=session,
+                calendar=calendars[instrument.market])
+            visible = observation_set.count
+            exclusions.extend((ticker, item) for item in observation_set.exclusions)
+            raw_fallback.extend((ticker, day) for day in observation_set.raw_fallback_dates)
+            momentum = observation_set.momentum(required)
+            if visible >= required and momentum is None:
+                message = f"{ticker}: 動能觀測價格不可用（非有限正數）"
         if momentum is None:
             status = _history_status(data_access, instrument, as_of, visible, required)
             signals.append(MomentumInstrumentSignal(
@@ -339,8 +352,10 @@ def evaluate_momentum_signals(spec, data_access, session: date, *,
             signal_state = SIGNAL_READY_POSITIVE
             weights = {instrument.ticker: positive.get(instrument.ticker, 0.0) / total
                        for instrument in spec.universe}
-    return MomentumEvaluation(signals=tuple(signals), coverage_state=coverage,
-                              signal_state=signal_state, target_weights=weights)
+    return MomentumEvaluation(
+        signals=tuple(signals), coverage_state=coverage,
+        signal_state=signal_state, target_weights=weights,
+        exclusions=tuple(exclusions), raw_fallback=tuple(raw_fallback))
 
 
 class _Engine:
@@ -375,6 +390,9 @@ class _Engine:
         # F1-3B: has this run produced at least one valid momentum decision?
         # ``ready_cash`` counts as valid; ``unavailable`` does not.
         self._has_valid_momentum_decision = False
+        # F1-3C: raw-price fallback is reported once per ticker, like the
+        # corporate-action raw mode above.
+        self._reported_momentum_raw: set[str] = set()
 
         self._point_cache: dict[tuple[str, date], object] = {}
         self._fx_cache: dict[tuple[str, date], tuple[float, date] | None] = {}
@@ -587,6 +605,22 @@ class _Engine:
         gap.
         """
         evaluation = self._evaluate_momentum_signals(session)
+        for ticker, exclusion in evaluation.exclusions:
+            if exclusion.kind == NON_SESSION:
+                self._anomaly(
+                    f"momentum-non-session-price-excluded: {ticker} "
+                    f"{exclusion.detail}.")
+            elif exclusion.kind == INVALID_PRICE:
+                self._anomaly(
+                    f"momentum-invalid-price-excluded: {ticker} "
+                    f"{exclusion.price_date.isoformat()} ({exclusion.detail}).")
+        for ticker, day in evaluation.raw_fallback:
+            if ticker in self._reported_momentum_raw:
+                continue
+            self._reported_momentum_raw.add(ticker)
+            self._anomaly(
+                f"raw-price-fallback: {ticker} {day.isoformat()} 沒有 adj_close，"
+                "動能觀測改用原始收盤價。")
         for signal in evaluation.signals:
             if signal.signal_state == MOMENTUM_INSUFFICIENT:
                 self._anomaly(
