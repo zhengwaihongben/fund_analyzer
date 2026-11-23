@@ -12,18 +12,12 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import mock
 
 from fa.application.backtesting import preflight_momentum
-from fa.backtesting import engine as engine_module
 from fa.backtesting.data_access import DataAccess
 from fa.backtesting.engine import (
-    COVERAGE_ALL_INSUFFICIENT,
     HISTORY_INSUFFICIENT,
     MOMENTUM_INSUFFICIENT,
-    SIGNAL_UNAVAILABLE,
-    MomentumEvaluation,
-    MomentumInstrumentSignal,
     evaluate_momentum_signals,
     run_engine,
 )
@@ -31,6 +25,7 @@ from fa.backtesting.models import Instrument, RebalanceRule, StrategySpec, Weigh
 from fa.backtesting.momentum_observations import (
     NON_SESSION,
     collect_observations,
+    observation_summary,
     required_observations,
 )
 from fa.backtesting.runner import decision_instant
@@ -284,36 +279,59 @@ class ObservationCase(unittest.TestCase):
         self.assertEqual(history.pit_visible_in_warmup, signal.visible_sessions)
         self.assertTrue(preflight.strategy_ready)
 
+    # ------------------------------------------------------- extra helpers
+    def test_duplicate_dates_are_one_observation_and_reported(self) -> None:
+        instrument = self.seed(days=DAYS[:5])
+        points = self.repository.load_prices("AAA").points
+        duplicated = [*points, points[2]]
+        observations = collect_observations(
+            instrument, duplicated, session=points[-1].price_date,
+            calendar=calendar_for("US"))
+        self.assertEqual(observations.count, 5)
+        kinds = [item.kind for item in observations.exclusions]
+        self.assertIn("duplicate-date", kinds)
+        self.assertIn("5 observations", observation_summary(observations.observations))
+
     # ------------------------------------------------------------------ B19b
     def test_b19b_a_pending_order_not_yet_due_survives_a_skipped_decision(
             self) -> None:
         instrument = self.seed(days=DAYS)
         spec = self.spec(instrument, start=date(2025, 1, 6),
                          end=date(2025, 1, 21), frequency="daily")
-        skipped = date(2025, 1, 7)
-        unav = MomentumEvaluation(
-            signals=(MomentumInstrumentSignal(
-                ticker="AAA", market="US", signal_state=MOMENTUM_INSUFFICIENT,
-                history_status=HISTORY_INSUFFICIENT, visible_sessions=10,
-                required_sessions=21, momentum=None, raw_weight=None),),
-            coverage_state=COVERAGE_ALL_INSUFFICIENT,
-            signal_state=SIGNAL_UNAVAILABLE, target_weights=None)
-        real = engine_module.evaluate_momentum_signals
+        first, skipped, due = date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)
+        repository = self.repository
 
-        def fake(spec_, access_, session, **kwargs):
-            if session == skipped:
-                return unav
-            return real(spec_, access_, session, **kwargs)
+        class RolledBackAccess(DataAccess):
+            """Real queries; the database itself loses the old history once.
 
-        with mock.patch.object(engine_module, "evaluate_momentum_signals", fake):
-            result = run_engine(spec, self.access, execution_lag_sessions=2)
+            This models an ingestion rollback: after the first decision the rows
+            up to that session are really deleted, so the engine's own
+            evaluation finds one visible observation at the next decision and
+            reports ``all_insufficient``.  Nothing patches the evaluator.
+            """
+
+            dropped = False
+
+            def prices(self_inner, instrument_, as_of, start=None, end=None):
+                if not self_inner.dropped and as_of.date() > first:
+                    repository._conn.execute(
+                        "DELETE FROM market_prices "
+                        "WHERE ticker = ? AND price_date <= ?",
+                        (instrument_.ticker, first.isoformat()))
+                    repository._conn.commit()
+                    self_inner.dropped = True
+                return super().prices(instrument_, as_of, start=start, end=end)
+
+        access = RolledBackAccess(repository)
+        result = run_engine(spec, access, execution_lag_sessions=2)
         self.assertTrue(result.trades)
         sessions = {trade.session for trade in result.trades}
-        self.assertIn(date(2025, 1, 8), sessions)
+        self.assertIn(due, sessions)
         self.assertNotIn(skipped, sessions)
-        self.assertTrue(any("momentum-decision-skipped: 2025-01-07" in item
+        self.assertTrue(any(f"momentum-decision-skipped: {skipped}" in item
                             for item in result.anomalies))
-
+        self.assertTrue(any("all instruments have insufficient PIT-visible"
+                            in item for item in result.anomalies))
 
 if __name__ == "__main__":
     unittest.main()

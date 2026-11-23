@@ -88,9 +88,12 @@ def preflight_momentum(
     """Inspect warm-up history for every instrument **without** running a backtest.
 
     Read-only: the repository is opened and closed here, no price is written and
-    no run is created.  The decision instant is the first session's
-    ``close + DECISION_LAG`` — the same rule the engine uses — so "ready" means
-    "the engine could compute a signal there", not "the data exists somewhere".
+    no run is created.  The decision instant comes from ``decision_instant()``
+    (the last market close of that session plus ``DECISION_LAG``), the same
+    helper ``_Engine._decision_instant()`` calls, so "ready" means "the engine
+    could compute a signal there", not "the data exists somewhere".  The warm-up
+    count itself uses ``collect_observations()`` — the same predicate the
+    engine's momentum evaluation uses.
 
     A calendar year without a verified holiday table turns the plan into
     ``calendar-fallback`` for that instrument: no session count is promised

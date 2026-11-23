@@ -249,7 +249,12 @@ def _history_status(data_access, instrument, as_of, visible: int,
 
 
 def _momentum_price(point) -> float | None:
-    """The momentum observation price (F1-3A §5.3).
+    """Single-point price under the momentum rule (F1-3A §5.3).
+
+    **Test double — production does not call this.**  The live rule is
+    ``fa.backtesting.momentum_observations.collect_observations``; this mirror
+    only keeps the F1-3B per-point price tests meaningful.  Keep the two in step
+    or delete both together.
 
     ``adj_close`` is preferred.  The rules are ordered and not a fallback
     chain: when ``adj_close`` is present it decides the observation, and an
@@ -393,6 +398,9 @@ class _Engine:
         # F1-3C: raw-price fallback is reported once per ticker, like the
         # corporate-action raw mode above.
         self._reported_momentum_raw: set[str] = set()
+        # F1-3C: non-session / invalid-price rows are reported once per
+        # (ticker, kind, date) instead of at every decision.
+        self._reported_momentum_exclusions: set[tuple[str, str, date]] = set()
 
         self._point_cache: dict[tuple[str, date], object] = {}
         self._fx_cache: dict[tuple[str, date], tuple[float, date] | None] = {}
@@ -606,6 +614,10 @@ class _Engine:
         """
         evaluation = self._evaluate_momentum_signals(session)
         for ticker, exclusion in evaluation.exclusions:
+            key = (ticker, exclusion.kind, exclusion.price_date)
+            if key in self._reported_momentum_exclusions:
+                continue
+            self._reported_momentum_exclusions.add(key)
             if exclusion.kind == NON_SESSION:
                 self._anomaly(
                     f"momentum-non-session-price-excluded: {ticker} "

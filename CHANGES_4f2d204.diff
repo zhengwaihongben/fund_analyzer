@@ -1,0 +1,838 @@
+commit 4f2d2043a664cbec3beb369a5e82541d8b0408f9
+Author: Ben ZhengWH <waihongzhg@gmail.com>
+Date:   Mon Nov 23 15:48:51 2026 +0800
+
+    F1-3B: momentum engine guard with first-decision abort and later-decision retention
+---
+ .gitignore                             |   6 +
+ SHA256SUMS_F1-3A.txt                   |   1 +
+ SHA256SUMS_F1-3B.txt                   |   1 +
+ SHA256SUMS_F1-3_spec.txt               |   1 +
+ docs/development/v24_evidence/F1-3B.md | 107 ++++++++++
+ fa/backtesting/engine.py               |  59 ++++--
+ scripts/build_f1_3b_package.py         |  87 +++++++++
+ tests/test_backtest_engine.py          |  16 +-
+ tests/test_backtest_pit_coverage.py    |  43 ++--
+ tests/test_f1_momentum_engine_guard.py | 348 +++++++++++++++++++++++++++++++++
+ tests/test_f1_warmup.py                |  14 +-
+ 11 files changed, 640 insertions(+), 43 deletions(-)
+
+diff --git a/.gitignore b/.gitignore
+index 4a170b3..e6916cb 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -60,3 +60,9 @@ _scratch/
+ 
+ # 保留空的 cache 目錄
+ !data/cache/.gitkeep
++
++# F1 review delivery artefacts (built from git archive)
++fund_analyzer_F1-*_review.zip
++SHA256SUMS_F1-*.txt
++CHANGES_*.diff
++README_F1-3B.txt
+diff --git a/SHA256SUMS_F1-3A.txt b/SHA256SUMS_F1-3A.txt
+new file mode 100644
+index 0000000..7bdd12a
+--- /dev/null
++++ b/SHA256SUMS_F1-3A.txt
+@@ -0,0 +1 @@
++9a56327816b9db55c8945ad28147d6e09f675b3e596597c3bccf5a8afbf7d375  fund_analyzer_F1-3A_review.zip
+diff --git a/SHA256SUMS_F1-3B.txt b/SHA256SUMS_F1-3B.txt
+new file mode 100644
+index 0000000..ec79372
+--- /dev/null
++++ b/SHA256SUMS_F1-3B.txt
+@@ -0,0 +1 @@
++5bbc6295c857f61736ce55385b458c3b0b9d7d45765c68df1c898db8e559cb6c  fund_analyzer_F1-3B_review.zip
+diff --git a/SHA256SUMS_F1-3_spec.txt b/SHA256SUMS_F1-3_spec.txt
+new file mode 100644
+index 0000000..2bd033c
+--- /dev/null
++++ b/SHA256SUMS_F1-3_spec.txt
+@@ -0,0 +1 @@
++B31F3F664383D3B46970F25D086783D888BD60E44DB23E8469501491E8A569F0  fund_analyzer_F1-3_spec_review.zip
+diff --git a/docs/development/v24_evidence/F1-3B.md b/docs/development/v24_evidence/F1-3B.md
+new file mode 100644
+index 0000000..baa1362
+--- /dev/null
++++ b/docs/development/v24_evidence/F1-3B.md
+@@ -0,0 +1,107 @@
++# F1-3B — momentum engine guard and later-decision retention
++
++Status: **delivered 2026-11-23**, pending independent review.
++Batch authority: m15103 (`Stage F1-3B`), on top of the accepted F1-3A
++evaluation surface.
++
++## 1. What changed
++
++| File | Change | Purpose |
++| --- | --- | --- |
++| `fa/backtesting/engine.py` | `MomentumHistoryUnavailableError(BacktestDataMissingError)` added | a first-decision data failure is distinguishable from a generic missing price |
++| `fa/backtesting/engine.py` | `_Engine.__init__` sets `self._has_valid_momentum_decision = False` | per-run lifecycle: a new engine per `run_engine()` call, never module-global, never persisted |
++| `fa/backtesting/engine.py` | `_momentum_weights()` rewritten | decides from `coverage_state`: first all-insufficient raises with a full message, later all-insufficient returns `None` and records `momentum-decision-skipped`; `ready_positive`/`ready_cash` set the flag and return weights |
++| `fa/backtesting/engine.py` | `_momentum_history_message()` added | decision date, window, required observations, per-ticker `visible / required — history_status`, and the two fixed sentences |
++| `tests/test_f1_momentum_engine_guard.py` | new, 19 tests (F1-B01…B07, B14…B19, B40…B44, B48) | the guard, the retention rules, the runner evidence and the per-run flag |
++| `tests/test_backtest_engine.py` | `test_momentum_without_enough_history_holds_cash` → `…_aborts_the_first_decision` | the old all-cash expectation is superseded by F1-3B |
++| `tests/test_f1_warmup.py` | `test_a_covered_range_still_checks_pit_history` now expects the guard | a covered calendar alone does not produce a valid momentum run |
++
++The F1-3A per-signal `raise BacktestDataMissingError` for
++`no_historical_records` / `no_pit_visible_records` is **gone**: it aborted even
++when another instrument was ready. The decision is now made only from
++`coverage_state`, so `partially_ready` runs normally.
++
++## 2. Behaviour table (implemented)
++
++| Coverage | Signal | First decision | Later decision |
++| --- | --- | --- | --- |
++| `all_insufficient` | `unavailable` | raise `MomentumHistoryUnavailableError`, no run stored | `momentum-decision-skipped`, return `None`, positions retained |
++| `partially_ready` | `ready_positive` | normal weights | normal weights |
++| `partially_ready` | `ready_cash` | all-zero weights (valid) | all-zero weights (valid) |
++| `all_ready` | `ready_positive` | normal weights | normal weights |
++| `all_ready` | `ready_cash` | all-zero weights (valid) | all-zero weights (valid) |
++
++`ready_cash` is a decision: it sets the flag and never produces a
++`momentum-decision-skipped` anomaly. Only `all_insufficient` is skipped.
++
++## 3. Guard details
++
++- The guard runs inside `_momentum_weights()`, i.e. only on a real rebalance
++  evaluation of the momentum strategy; a union-grid day that is not a rebalance
++  day never evaluates momentum and can never abort (test F1-B07 proves the first
++  evaluation happens on the Friday, not on the Thursday grid day).
++- Message content (asserted by F1-B01/B02/B03/B04):
++
++```
++Momentum 回測無法開始：第一個決策時點沒有任何標的具備足夠的 PIT 歷史。
++
++Decision date: 2025-01-06
++Momentum window: 20
++Required observations: 21
++
++AAA (US): 0 / 21 — no_historical_records
++BBB (US): 0 / 21 — no_historical_records
++
++回測已中止，沒有建立回測結果。
++```
++
++- The exception subclasses `BacktestDataMissingError`, so existing callers that
++  catch the generic data error still work; `runner.run_backtest()` does not catch
++  it, therefore the failure propagates before any `save_backtest_run` call
++  (F1-B42: `count_backtest_runs() == 0`).
++
++## 4. Later-decision retention (F1-B14…B19)
++
++- F1-B14: the February decision with `all_insufficient` produces no February
++  trades and records `momentum-decision-skipped: 2025-02-03; all instruments
++  have insufficient PIT-visible history; existing positions are retained.`
++- F1-B15: positions and cash are unchanged through February; no sell trades; the
++  equity curve still records February sessions (38 points for 2025-01-06 →
++  2025-02-28).
++- F1-B16: March recovers and rebalances again.
++- F1-B17: a later `ready_cash` is honoured — the engine sells down to cash
++  (`holdings ≈ 0`, `total ≈ cash`).
++- F1-B18: a later `partially_ready` decision uses only the ready instruments.
++- F1-B19: a pending order created before the skipped decision still executes at
++  the skipped session; the skip only prevents a *new* rebalance.
++
++## 5. Verification
++
++| Check | Command | Result |
++| --- | --- | --- |
++| New batch | `python -m unittest tests.test_f1_momentum_engine_guard` | `Ran 19 tests … OK` |
++| Focused regression | `tests.test_f1_momentum_eval tests.test_backtest_engine tests.test_backtest_runner tests.test_backtest_pit tests.test_f1_warmup tests.test_backtest_data_access tests.test_f1_momentum_engine_guard` | `Ran 148 tests … OK` |
++| Full suite | `python -m unittest discover -s tests -t .` | see §6 |
++| Bytecode | `python -m compileall -q fa tests scripts fund_analyzer.py fund_analyzer_gui.py` | `0` |
++| Whitespace | `git add -N tests/test_f1_momentum_engine_guard.py && git diff --check` | `0` |
++
++The production database was not opened or written by this batch; all tests use a
++temporary SQLite file.
++
++## 6. Delivery record
++
++| Item | Value |
++| --- | --- |
++| Full suite | `Ran 1205 tests in 127.770s` — `OK` (Python 3.10.9) |
++| Commit | recorded by `git rev-parse --short HEAD`; the unified diff is saved next to the archive as `CHANGES_<commit>.diff` (the ZIP itself is a `git archive`, so it carries no `.diff`) |
++| Review archive | `fund_analyzer_F1-3B_review.zip` + `SHA256SUMS_F1-3B.txt` (entries/size/SHA-256 in the delivery message) |
++
++## 7. Known limits and follow-ups (owned by later batches)
++
++- Session filtering of the momentum window (a price stored on a non-session must
++  not count) and revision de-duplication are F1-3C; this batch counts PIT points
++  exactly as F1-3A does.
++- `DataAccess.inspect_price_history()` session validation is F1-3C.
++- GUI surfacing of the preflight states and of the guard message is F1-3D/F1-4.
++- `preflight_momentum()` remains a separate, optional pre-check; the engine does
++  not depend on it (it carries its own guard).
+diff --git a/fa/backtesting/engine.py b/fa/backtesting/engine.py
+index dfd246b..d741647 100644
+--- a/fa/backtesting/engine.py
++++ b/fa/backtesting/engine.py
+@@ -127,6 +127,10 @@ def run_engine(
+ 
+ 
+ # --- F1-3A signal-state model -------------------------------------------------
++class MomentumHistoryUnavailableError(BacktestDataMissingError):
++    """No instrument has enough PIT-visible history for the first signal."""
++
++
+ MOMENTUM_INSUFFICIENT = "insufficient_history"
+ MOMENTUM_READY_POSITIVE = "ready_positive"
+ MOMENTUM_READY_NON_POSITIVE = "ready_non_positive"
+@@ -368,6 +372,10 @@ class _Engine:
+         self.curve: list[EquityPoint] = []
+         self.anomalies: list[str] = []
+ 
++        # F1-3B: has this run produced at least one valid momentum decision?
++        # ``ready_cash`` counts as valid; ``unavailable`` does not.
++        self._has_valid_momentum_decision = False
++
+         self._point_cache: dict[tuple[str, date], object] = {}
+         self._fx_cache: dict[tuple[str, date], tuple[float, date] | None] = {}
+         self._last_price: dict[str, tuple[float, date, str]] = {}
+@@ -569,11 +577,14 @@ class _Engine:
+             self.spec, self.data, session, calendars=self.calendars,
+             lag_minutes=int(self.lag.total_seconds() // 60))
+ 
+-    def _momentum_weights(self, session: date) -> dict[str, float]:
+-        """Return the momentum target, preserving the pre-F1-3 outcome.
++    def _momentum_weights(self, session: date) -> dict[str, float] | None:
++        """Return the momentum target, or ``None`` when no decision was made.
+ 
+-        F1-3A only separates the states: the anomaly text and the returned
+-        weights are unchanged.  F1-3B turns ``coverage_state`` into behaviour.
++        ``ready_positive``/``ready_cash`` are real decisions; an all-zero dict is
++        a legitimate instruction to hold cash.  ``all_insufficient`` is missing
++        data: at the first decision it aborts the run, and at a later decision it
++        skips the rebalance so existing positions are never liquidated by a data
++        gap.
+         """
+         evaluation = self._evaluate_momentum_signals(session)
+         for signal in evaluation.signals:
+@@ -581,17 +592,37 @@ class _Engine:
+                 self._anomaly(
+                     f"momentum-excluded: {signal.ticker} 在 {session} 只有 "
+                     f"{signal.visible_sessions} 個可見價格，需要 "
+-                    f"{signal.required_sessions} 個")
+-        as_of = self._decision_instant(session)
++                    f"{signal.required_sessions} 個 ({signal.history_status})")
++        if evaluation.coverage_state == COVERAGE_ALL_INSUFFICIENT:
++            if not self._has_valid_momentum_decision:
++                raise MomentumHistoryUnavailableError(
++                    self._momentum_history_message(session, evaluation))
++            self._anomaly(
++                f"momentum-decision-skipped: {session}; "
++                "all instruments have insufficient PIT-visible history; "
++                "existing positions are retained.")
++            return None
++        self._has_valid_momentum_decision = True
++        return dict(evaluation.target_weights or {})
++
++    def _momentum_history_message(self, session: date,
++                                  evaluation: MomentumEvaluation) -> str:
++        window = int(self.spec.momentum_window or 0)
++        required = window + 1
++        lines = [
++            "Momentum 回測無法開始：第一個決策時點沒有任何標的具備足夠的 PIT 歷史。",
++            "",
++            f"Decision date: {session.isoformat()}",
++            f"Momentum window: {window}",
++            f"Required observations: {required}",
++            "",
++        ]
+         for signal in evaluation.signals:
+-            if signal.history_status in (HISTORY_NO_RECORDS, HISTORY_NO_PIT_VISIBLE):
+-                # Pre-F1-3 behaviour: a completely invisible instrument still
+-                # aborts.  F1-3B replaces this with the first-decision guard.
+-                raise BacktestDataMissingError(
+-                    f"{signal.ticker}: 在 {as_of.isoformat()} 沒有可見的 PIT 價格")
+-        if evaluation.target_weights is None:
+-            return {ticker: 0.0 for ticker in self.tickers}
+-        return dict(evaluation.target_weights)
++            lines.append(
++                f"{signal.ticker} ({signal.market}): "
++                f"{signal.visible_sessions} / {required} — {signal.history_status}")
++        lines.extend(["", "回測已中止，沒有建立回測結果。"])
++        return "\n".join(lines)
+ 
+     def _current_weights(self, session: date, equity: float) -> dict[str, float]:
+         weights = {}
+diff --git a/scripts/build_f1_3b_package.py b/scripts/build_f1_3b_package.py
+new file mode 100644
+index 0000000..fdd909a
+--- /dev/null
++++ b/scripts/build_f1_3b_package.py
+@@ -0,0 +1,87 @@
++# -*- coding: utf-8 -*-
++"""Build the Stage F1-3B review archive from the committed tree.
++
++Same flow as ``build_f1_2_package.py`` (``git archive`` → Python ``tarfile``,
++because the Windows ``tar.exe`` cannot read a piped archive), with the commit
++diff and a short README added inside the extracted tree before packaging.
++"""
++from __future__ import annotations
++
++import hashlib
++import io
++import shutil
++import subprocess
++import sys
++import tarfile
++import tempfile
++import zipfile
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++TARGET = ROOT / "fund_analyzer_F1-3B_review.zip"
++SUMS = ROOT / "SHA256SUMS_F1-3B.txt"
++
++REQUIRED = (
++    "fa/backtesting/engine.py",
++    "tests/test_f1_momentum_engine_guard.py",
++    "docs/development/v24_evidence/F1-3B.md",
++    "docs/technical_specification/V2/12_f1_momentum_engine_guard.md",
++)
++
++
++def main() -> int:
++    commit = subprocess.run(
++        ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT,
++        capture_output=True, text=True, check=True).stdout.strip()
++    blob = subprocess.run(["git", "archive", "HEAD"], cwd=ROOT,
++                          capture_output=True, check=True).stdout
++    diff = subprocess.run(["git", "show", "--stat", "--patch", "HEAD"],
++                          cwd=ROOT, capture_output=True, text=True,
++                          check=True).stdout
++    work = Path(tempfile.mkdtemp(prefix="f1-3b-pkg-"))
++    try:
++        with tarfile.open(fileobj=io.BytesIO(blob)) as archive:
++            archive.extractall(work)
++        (ROOT / f"CHANGES_{commit}.diff").write_text(diff, encoding="utf-8")
++        (ROOT / "README_F1-3B.txt").write_text(
++            "Stage F1-3B review package\n"
++            f"commit: {commit}\n"
++            "changed files: fa/backtesting/engine.py (guard, flag, error),\n"
++            "  tests/test_f1_momentum_engine_guard.py (new, 19 tests),\n"
++            "  tests/test_backtest_engine.py and tests/test_backtest_pit_coverage.py\n"
++            "  (two superseded expectations updated),\n"
++            "  docs/development/v24_evidence/F1-3B.md (new evidence).\n"
++            "scope: engine only; no preflight, DataAccess, GUI, cost or spec changes.\n",
++            encoding="utf-8")
++        built = subprocess.run(
++            [sys.executable, "scripts/package_project.py", "--mode", "review"],
++            cwd=work, capture_output=True, text=True)
++        print(built.stdout.strip())
++        if built.returncode != 0:
++            print(built.stderr.strip())
++            return built.returncode
++        source = work / "dist" / "fund_analyzer_review.zip"
++        if not source.exists():
++            print("packager produced no archive")
++            return 1
++        shutil.copy2(source, TARGET)
++    finally:
++        shutil.rmtree(work, ignore_errors=True)
++    with zipfile.ZipFile(TARGET) as archive:
++        names = archive.namelist()
++        bad = archive.testzip()
++        total = sum(item.file_size for item in archive.infolist())
++    digest = hashlib.sha256(TARGET.read_bytes()).hexdigest()
++    SUMS.write_text(f"{digest}  {TARGET.name}\n", encoding="utf-8")
++    print(f"commit={commit}")
++    print(f"entries={len(names)} bad={bad}")
++    print(f"bytes={TARGET.stat().st_size} uncompressed={total}")
++    print(f"sha256={digest}")
++    for required in REQUIRED:
++        print(f"present {required}: {required in names}")
++    print(f"companion diff: CHANGES_{commit}.diff")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/tests/test_backtest_engine.py b/tests/test_backtest_engine.py
+index 51092ed..e8ed657 100644
+--- a/tests/test_backtest_engine.py
++++ b/tests/test_backtest_engine.py
+@@ -18,7 +18,11 @@ from datetime import date, datetime, timedelta, timezone
+ from pathlib import Path
+ 
+ from fa.backtesting.data_access import DataAccess
+-from fa.backtesting.engine import EngineResult, run_engine
++from fa.backtesting.engine import (
++    EngineResult,
++    MomentumHistoryUnavailableError,
++    run_engine,
++)
+ from fa.backtesting.models import (
+     CostModel,
+     Instrument,
+@@ -216,13 +220,13 @@ class WeightingTests(unittest.TestCase):
+         self.assertIn("0700", buys)
+         self.assertGreater(buys["LLY"].gross_base, buys["0700"].gross_base)
+ 
+-    def test_momentum_without_enough_history_holds_cash(self):
++    def test_momentum_without_enough_history_aborts_the_first_decision(self):
++        # F1-3B: an all-insufficient first momentum decision is a data failure,
++        # not a legitimate all-cash strategy, so the run must not be produced.
+         spec = make_spec(sessions=60, weighting=Weighting.MOMENTUM, momentum_window=20,
+                          start=START, end=START + timedelta(days=10))
+-        result = run_engine(spec, self.data)
+-        self.assertEqual(result.trades, ())
+-        self.assertTrue(any("momentum-excluded" in note for note in result.anomalies))
+-        self.assertAlmostEqual(result.equity_curve[-1].exposure, 0.0, delta=1e-12)
++        with self.assertRaises(MomentumHistoryUnavailableError):
++            run_engine(spec, self.data)
+ 
+ 
+ class RebalanceTests(unittest.TestCase):
+diff --git a/tests/test_backtest_pit_coverage.py b/tests/test_backtest_pit_coverage.py
+index 179587f..9d0c87d 100644
+--- a/tests/test_backtest_pit_coverage.py
++++ b/tests/test_backtest_pit_coverage.py
+@@ -25,6 +25,7 @@ from datetime import date, datetime, timedelta, timezone
+ from pathlib import Path
+ 
+ from fa.backtesting.data_access import BacktestDataMissingError, DataAccess
++from fa.backtesting.engine import MomentumHistoryUnavailableError
+ from fa.backtesting.engine import run_engine
+ from fa.backtesting.models import RebalanceRule, StrategySpec, Weighting
+ from fa.data.database.repository import Repository
+@@ -95,34 +96,38 @@ class CoverageVersusVisibilityTests(_RepositoryCase):
+ 
+ class EngineCoverageFailureTests(_RepositoryCase):
+     def test_engine_aborts_when_coverage_starts_after_the_backtest_start(self) -> None:
+-        """The reported error is a coverage gap surfaced as a PIT miss."""
++        """The reported error is a coverage gap surfaced at the first decision.
++
++        F1-3B replaced the generic "no PIT price" message with the momentum
++        history guard, so the failure now names the decision, the window and the
++        per-ticker history status.
++        """
+         spec = _momentum_spec(start=date(2024, 1, 3), end=date(2024, 12, 31))
+-        with self.assertRaises(BacktestDataMissingError) as caught:
++        with self.assertRaises(MomentumHistoryUnavailableError) as caught:
+             run_engine(spec, DataAccess(self.repository))
+         message = str(caught.exception)
+-        self.assertIn("LLY", message)
+-        self.assertIn("沒有可見的 PIT 價格", message)
++        self.assertIn("Momentum 回測無法開始", message)
++        self.assertIn("Decision date: 2024-01-03", message)
++        self.assertIn("LLY (US): 0 / 21", message)
++        # Rows exist in the store but were published long after the decision.
++        self.assertIn("no_pit_visible_records", message)
+ 
+ 
+ class MomentumWithoutWarmupTests(_RepositoryCase):
+-    def test_first_decision_has_no_warm_up_and_excludes_every_instrument(self) -> None:
+-        """Starting at the first stored session leaves no history for momentum.
++    def test_first_decision_without_warm_up_aborts_instead_of_holding_cash(self) -> None:
++        """Starting at the first stored session leaves no momentum history.
+ 
+-        Today that produces an all-cash result without an error; the audit
+-        records it as a defect to fix in F1-3 (``insufficient_history`` must not
+-        masquerade as "all momentum ≤ 0").
++        Before F1-3 this produced a silent all-cash result that was
++        indistinguishable from "all momentum ≤ 0"; F1-3B makes the very first
++        decision abort with the dedicated error.
+         """
+         spec = _momentum_spec(start=SESSIONS[0], end=SESSIONS[-1])
+-        result = run_engine(spec, DataAccess(self.repository))
+-        self.assertEqual(result.trades, ())
+-        self.assertTrue(result.equity_curve)
+-        self.assertEqual(result.equity_curve[-1].holdings_base, 0.0)
+-        self.assertEqual(result.equity_curve[-1].cash_base, spec.initial_capital)
+-        excluded = [a for a in result.anomalies if a.startswith("momentum-excluded")]
+-        self.assertTrue(excluded, result.anomalies)
+-        self.assertIn("需要 21 個", excluded[0])
+-        self.assertFalse([a for a in result.anomalies if a.startswith("missing-price")])
+-
++        with self.assertRaises(MomentumHistoryUnavailableError) as caught:
++            run_engine(spec, DataAccess(self.repository))
++        message = str(caught.exception)
++        self.assertIn("Required observations: 21", message)
++        self.assertIn("LLY (US)", message)
++        self.assertIn("回測已中止，沒有建立回測結果。", message)
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/tests/test_f1_momentum_engine_guard.py b/tests/test_f1_momentum_engine_guard.py
+new file mode 100644
+index 0000000..0e1b8ab
+--- /dev/null
++++ b/tests/test_f1_momentum_engine_guard.py
+@@ -0,0 +1,348 @@
++# -*- coding: utf-8 -*-
++"""F1-3B: the engine's first-decision guard and later-decision retention.
++
++The momentum coverage dimension answers "is there enough PIT history?".  A run
++whose *first* real momentum decision has no usable instrument must abort with
++``MomentumHistoryUnavailableError`` instead of producing an all-cash result; a
++*later* decision with the same problem must skip the rebalance and keep the
++existing positions.  ``ready_cash`` is a valid decision and is never confused
++with missing data.
++
++Batches: F1-B01…B07 (guard), F1-B14…B19 (retention), F1-B40…B44 (runner) and
++F1-B48 (per-run flag).
++"""
++from __future__ import annotations
++
++import unittest
++from datetime import date, datetime, timedelta, timezone
++from pathlib import Path
++from tempfile import TemporaryDirectory
++from unittest import mock
++
++from fa.backtesting import run_backtest
++from fa.backtesting import engine as engine_module
++from fa.backtesting.data_access import DataAccess
++from fa.backtesting.engine import (
++    COVERAGE_ALL_INSUFFICIENT,
++    COVERAGE_ALL_READY,
++    COVERAGE_PARTIALLY_READY,
++    HISTORY_INSUFFICIENT,
++    MOMENTUM_INSUFFICIENT,
++    MOMENTUM_READY_NON_POSITIVE,
++    MOMENTUM_READY_POSITIVE,
++    SIGNAL_READY_CASH,
++    SIGNAL_READY_POSITIVE,
++    SIGNAL_UNAVAILABLE,
++    MomentumEvaluation,
++    MomentumHistoryUnavailableError,
++    MomentumInstrumentSignal,
++    run_engine,
++)
++from fa.backtesting.models import (
++    Instrument,
++    RebalanceRule,
++    StrategySpec,
++    Weighting,
++)
++from fa.data.database.repository import Repository
++from fa.models.market_data import PricePoint, PriceSeries
++from tests.fixtures.backtesting import (
++    fx_series,
++    price_point,
++    trading_days,
++    us_instrument,
++)
++
++DAYS = trading_days(140, start=date(2024, 10, 1))
++START = date(2025, 1, 6)          # first US session of January
++END = date(2025, 4, 9)
++CAPITAL = 100_000.0
++
++
++class GuardCase(unittest.TestCase):
++    """A real SQLite store plus helpers to seed prices and build specs."""
++
++    def setUp(self) -> None:
++        self._tmp = TemporaryDirectory()
++        self.addCleanup(self._tmp.cleanup)
++        self.repository = Repository(Path(self._tmp.name) / "guard.sqlite")
++        self.addCleanup(self.repository.close)
++        self.access = DataAccess(self.repository)
++        self.repository.save_fx(
++            fx_series("USD", DAYS, {day: 7.0 for day in DAYS}))
++
++    # ------------------------------------------------------------------ setup
++    def seed(self, ticker: str = "AAA", *, count: int | None = None,
++             base: float = 100.0, step: float = 1.0,
++             publish: datetime | None = None) -> Instrument:
++        instrument = us_instrument(ticker)
++        days = DAYS if count is None else DAYS[:count]
++        points = [price_point(day, base + index * step, ticker=ticker)
++                  for index, day in enumerate(days)]
++        if publish is not None:
++            points = [
++                PricePoint(
++                    price_date=point.price_date,
++                    close=point.close,
++                    adj_close=point.adj_close,
++                    available_at=publish,
++                    availability_source=point.availability_source,
++                    available_price_type=point.available_price_type,
++                    used_price_type=point.used_price_type,
++                    market=point.market,
++                    currency=point.currency,
++                    source=point.source,
++                )
++                for point in points
++            ]
++        self.repository.save_prices(PriceSeries.from_points(
++            ticker, points, market="US", currency="USD", source="fixture"))
++        return instrument
++
++    def spec(self, *instruments: Instrument, start: date = START,
++             end: date = END, frequency: str = "monthly", anchor: int = 1,
++             window: int = 20) -> StrategySpec:
++        return StrategySpec(
++            spec_id="f1-3b",
++            universe=instruments,
++            weighting=Weighting.MOMENTUM,
++            start=start,
++            end=end,
++            initial_capital=CAPITAL,
++            rebalance=RebalanceRule(frequency=frequency, anchor=anchor),
++            momentum_window=window,
++            drift_threshold=0.0,
++        )
++
++    # ---------------------------------------------------------------- helpers
++    @staticmethod
++    def insufficient(ticker: str = "AAA") -> MomentumInstrumentSignal:
++        return MomentumInstrumentSignal(
++            ticker=ticker, market="US", signal_state=MOMENTUM_INSUFFICIENT,
++            history_status=HISTORY_INSUFFICIENT, visible_sessions=10,
++            required_sessions=21, momentum=None, raw_weight=None)
++
++    def unavailable(self, *tickers: str) -> MomentumEvaluation:
++        return MomentumEvaluation(
++            signals=tuple(self.insufficient(ticker) for ticker in tickers),
++            coverage_state=COVERAGE_ALL_INSUFFICIENT,
++            signal_state=SIGNAL_UNAVAILABLE,
++            target_weights=None)
++
++    def patch_sessions(self, fake_tail):
++        """Patch the module-level evaluation, delegating to the real one."""
++        real = engine_module.evaluate_momentum_signals
++        seen: list[date] = []
++
++        def fake(spec, data_access, session, **kwargs):
++            seen.append(session)
++            replacement = fake_tail(session)
++            if replacement is not None:
++                return replacement
++            return real(spec, data_access, session, **kwargs)
++
++        patcher = mock.patch.object(engine_module, "evaluate_momentum_signals",
++                                    fake)
++        patcher.start()
++        self.addCleanup(patcher.stop)
++        return seen
++
++    # ------------------------------------------------------- F1-B01…F1-B07
++    def test_b01_first_decision_without_history_aborts(self) -> None:
++        instrument = self.seed(count=0)
++        with self.assertRaises(MomentumHistoryUnavailableError) as caught:
++            run_engine(self.spec(instrument), self.access)
++        message = str(caught.exception)
++        self.assertIn("Momentum 回測無法開始", message)
++        self.assertIn("Decision date: 2025-01-06", message)
++        self.assertIn("Momentum window: 20", message)
++        self.assertIn("Required observations: 21", message)
++        self.assertIn("回測已中止，沒有建立回測結果。", message)
++
++    def test_b02_message_lists_every_instrument(self) -> None:
++        aaa = self.seed("AAA", count=0)
++        bbb = self.seed("BBB", count=0)
++        with self.assertRaises(MomentumHistoryUnavailableError) as caught:
++            run_engine(self.spec(aaa, bbb), self.access)
++        message = str(caught.exception)
++        self.assertIn("AAA (US): 0 / 21", message)
++        self.assertIn("BBB (US): 0 / 21", message)
++
++    def test_b03_rows_without_pit_visibility_are_reported(self) -> None:
++        instrument = self.seed(publish=datetime(2099, 1, 1, tzinfo=timezone.utc))
++        with self.assertRaises(MomentumHistoryUnavailableError) as caught:
++            run_engine(self.spec(instrument), self.access)
++        self.assertIn("no_pit_visible_records", str(caught.exception))
++
++    def test_b04_short_history_aborts_at_the_first_decision(self) -> None:
++        instrument = self.seed(count=10)
++        with self.assertRaises(MomentumHistoryUnavailableError) as caught:
++            run_engine(self.spec(instrument), self.access)
++        self.assertIn("insufficient_history", str(caught.exception))
++
++    def test_b05_one_ready_instrument_is_enough_to_run(self) -> None:
++        aaa = self.seed("AAA")
++        bbb = self.seed("BBB", count=10)
++        result = run_engine(self.spec(aaa, bbb), self.access)
++        self.assertTrue(result.trades)
++        self.assertTrue(all(trade.ticker == "AAA" for trade in result.trades))
++        self.assertTrue(any("momentum-excluded: BBB" in item
++                            for item in result.anomalies))
++        self.assertTrue(any("insufficient_history" in item
++                            for item in result.anomalies))
++
++    def test_b06_ready_but_non_positive_momentum_is_valid_cash(self) -> None:
++        instrument = self.seed(base=300.0, step=-2.0)
++        result = run_engine(self.spec(instrument), self.access)
++        self.assertFalse(result.trades)
++        self.assertAlmostEqual(result.equity_curve[-1].cash_base, CAPITAL, places=2)
++        self.assertEqual(result.final_positions, ())
++
++    def test_b07_the_guard_runs_only_at_a_real_rebalance_decision(self) -> None:
++        instrument = self.seed()
++        spec = self.spec(instrument, start=date(2025, 1, 1), frequency="weekly",
++                         anchor=4)
++        seen = self.patch_sessions(lambda session: None)
++        result = run_engine(spec, self.access)
++        self.assertTrue(result.equity_curve)
++        self.assertEqual(seen[0], date(2025, 1, 3))     # Thursday is not the anchor day
++        self.assertNotIn(date(2025, 1, 2), seen)
++
++    # ------------------------------------------------------ F1-B14…F1-B19
++    def _february_is(self, replacement):
++        def tail(session: date):
++            return replacement if session.month == 2 else None
++        return tail
++
++    def test_b14_later_all_insufficient_skips_the_rebalance(self) -> None:
++        aaa = self.seed("AAA")
++        bbb = self.seed("BBB", base=80.0, step=1.0)
++        self.patch_sessions(self._february_is(self.unavailable("AAA", "BBB")))
++        result = run_engine(self.spec(aaa, bbb), self.access)
++        self.assertFalse([trade for trade in result.trades if trade.session.month == 2])
++        self.assertTrue(any("momentum-decision-skipped: 2025-02-03" in item
++                            for item in result.anomalies))
++        self.assertTrue(any(item.startswith("momentum-excluded:")
++                            for item in result.anomalies))
++
++    def test_b15_later_all_insufficient_keeps_positions_and_cash(self) -> None:
++        aaa = self.seed("AAA")
++        spec = self.spec(aaa, end=date(2025, 2, 28))
++        self.patch_sessions(self._february_is(self.unavailable("AAA")))
++        result = run_engine(spec, self.access)
++        self.assertTrue(result.trades)
++        self.assertTrue(all(trade.session.month == 1 for trade in result.trades))
++        self.assertFalse([trade for trade in result.trades
++                          if trade.side == "sell"])
++        self.assertGreater(result.final_positions[0].quantity, 0)
++        self.assertGreater(result.equity_curve[-1].total_base, 0.0)
++        february = [point for point in result.equity_curve
++                    if point.session.month == 2]
++        self.assertGreater(len(february), 10)
++        self.assertEqual({round(point.cash_base, 2) for point in february},
++                         {round(february[0].cash_base, 2)})
++
++    def test_b16_a_later_decision_that_recovers_rebalances_again(self) -> None:
++        aaa = self.seed("AAA")
++        bbb = self.seed("BBB", base=80.0, step=1.0)
++        self.patch_sessions(self._february_is(self.unavailable("AAA", "BBB")))
++        result = run_engine(self.spec(aaa, bbb), self.access)
++        self.assertTrue([trade for trade in result.trades if trade.session.month == 3])
++
++    def test_b17_later_ready_cash_is_a_real_decision(self) -> None:
++        aaa = self.seed("AAA")
++        bbb = self.seed("BBB", base=80.0, step=1.0)
++        cash = MomentumEvaluation(
++            signals=(MomentumInstrumentSignal(
++                ticker="AAA", market="US", signal_state=MOMENTUM_READY_NON_POSITIVE,
++                history_status="sufficient", visible_sessions=21,
++                required_sessions=21, momentum=-0.1, raw_weight=0.0),),
++            coverage_state=COVERAGE_ALL_READY, signal_state=SIGNAL_READY_CASH,
++            target_weights={})
++        self.patch_sessions(self._february_is(cash))
++        result = run_engine(self.spec(aaa, bbb, end=date(2025, 2, 28)),
++                            self.access)
++        self.assertTrue([trade for trade in result.trades
++                         if trade.session.month == 2 and trade.side == "sell"])
++        last = result.equity_curve[-1]
++        self.assertAlmostEqual(last.holdings_base, 0.0, places=2)
++        self.assertAlmostEqual(last.total_base, last.cash_base, places=2)
++
++    def test_b18_later_partial_decision_still_calculates_ready_ones(self) -> None:
++        aaa = self.seed("AAA")
++        bbb = self.seed("BBB", base=80.0, step=1.0)
++        partial = MomentumEvaluation(
++            signals=(self.insufficient("BBB"),),
++            coverage_state=COVERAGE_PARTIALLY_READY,
++            signal_state=SIGNAL_READY_POSITIVE,
++            target_weights={"AAA": 1.0})
++        self.patch_sessions(self._february_is(partial))
++        result = run_engine(self.spec(aaa, bbb, end=date(2025, 2, 28)),
++                            self.access)
++        february = [trade for trade in result.trades if trade.session.month == 2]
++        self.assertTrue(february)
++        self.assertTrue(any(trade.ticker == "AAA" for trade in february))
++        self.assertEqual({position.ticker for position in result.final_positions},
++                         {"AAA"})
++
++    def test_b19_a_pending_order_still_executes_on_a_skipped_decision(self) -> None:
++        aaa = self.seed("AAA")
++        bbb = self.seed("BBB", base=80.0, step=1.0)
++        def tail(session: date):
++            return self.unavailable("AAA", "BBB") if session == date(2025, 1, 8) else None
++        self.patch_sessions(tail)
++        result = run_engine(self.spec(aaa, bbb, frequency="daily"), self.access)
++        self.assertTrue([trade for trade in result.trades
++                         if trade.session == date(2025, 1, 8)])
++        self.assertTrue(any("momentum-decision-skipped: 2025-01-08" in item
++                            for item in result.anomalies))
++
++    # ------------------------------------------------------ F1-B40…F1-B44
++    def test_b40_first_decision_ready_cash_is_persisted(self) -> None:
++        instrument = self.seed(base=300.0, step=-2.0)
++        run, created = run_backtest(self.spec(instrument), self.repository)
++        self.assertTrue(created)
++        self.assertEqual(run.trades, ())
++        self.assertEqual(run.metrics.trades, 0)
++
++    def test_b41_first_decision_partially_ready_is_persisted(self) -> None:
++        aaa = self.seed("AAA", base=300.0, step=-2.0)
++        bbb = self.seed("BBB", count=10)
++        run, created = run_backtest(self.spec(aaa, bbb), self.repository)
++        self.assertTrue(created)
++        self.assertEqual(run.trades, ())
++
++    def test_b42_a_guard_failure_is_not_converted_into_a_run(self) -> None:
++        instrument = self.seed(count=0)
++        with self.assertRaises(MomentumHistoryUnavailableError):
++            run_backtest(self.spec(instrument), self.repository)
++        self.assertEqual(self.repository.count_backtest_runs(), 0)
++
++    def test_b43_guard_success_keeps_the_run_id_stable(self) -> None:
++        instrument = self.seed(base=300.0, step=-2.0)
++        first, created = run_backtest(self.spec(instrument), self.repository)
++        second, created_again = run_backtest(self.spec(instrument), self.repository)
++        self.assertTrue(created)
++        self.assertFalse(created_again)
++        self.assertEqual(first.run_id, second.run_id)
++
++    def test_b44_calendar_fallback_is_still_refused(self) -> None:
++        instrument = self.seed()
++        spec = self.spec(instrument, start=date(2022, 12, 15),
++                         end=date(2023, 1, 20), window=252)
++        with self.assertRaises(ValueError) as caught:
++            run_backtest(spec, self.repository)
++        self.assertIn("日曆", str(caught.exception))
++        self.assertEqual(self.repository.count_backtest_runs(), 0)
++
++    def test_b48_the_flag_is_per_run_not_module_global(self) -> None:
++        instrument = self.seed("AAA")
++        run_engine(self.spec(instrument), self.access)
++        with mock.patch.object(engine_module, "evaluate_momentum_signals",
++                               lambda *args, **kwargs: self.unavailable("AAA")):
++            with self.assertRaises(MomentumHistoryUnavailableError):
++                run_engine(self.spec(instrument), self.access)
++
++
++if __name__ == "__main__":                                    # pragma: no cover
++    unittest.main()
+diff --git a/tests/test_f1_warmup.py b/tests/test_f1_warmup.py
+index 391f25d..a11d8b4 100644
+--- a/tests/test_f1_warmup.py
++++ b/tests/test_f1_warmup.py
+@@ -473,10 +473,16 @@ class RunnerRefusalTests(_TempRepository, unittest.TestCase):
+         spec = _spec(sessions[0], sessions[-1])
+         from fa.backtesting import run_backtest
+ 
+-        run, created = run_backtest(
+-            spec, self.repository, now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+-        self.assertTrue(created)
+-        self.assertTrue(run.run_id)
++        from fa.backtesting.engine import MomentumHistoryUnavailableError
++
++        # F1-3B: the covered calendar only makes the run *possible*; the first
++        # momentum decision still needs PIT history before it, which this store
++        # does not have, so the run aborts instead of silently holding cash.
++        with self.assertRaises(MomentumHistoryUnavailableError):
++            run_backtest(
++                spec, self.repository,
++                now=datetime(2026, 1, 1, tzinfo=timezone.utc))
++        self.assertEqual(self.repository.count_backtest_runs(), 0)
+ 
+ 
+ if __name__ == "__main__":  # pragma: no cover
