@@ -127,6 +127,10 @@ def run_engine(
 
 
 # --- F1-3A signal-state model -------------------------------------------------
+class MomentumHistoryUnavailableError(BacktestDataMissingError):
+    """No instrument has enough PIT-visible history for the first signal."""
+
+
 MOMENTUM_INSUFFICIENT = "insufficient_history"
 MOMENTUM_READY_POSITIVE = "ready_positive"
 MOMENTUM_READY_NON_POSITIVE = "ready_non_positive"
@@ -368,6 +372,10 @@ class _Engine:
         self.curve: list[EquityPoint] = []
         self.anomalies: list[str] = []
 
+        # F1-3B: has this run produced at least one valid momentum decision?
+        # ``ready_cash`` counts as valid; ``unavailable`` does not.
+        self._has_valid_momentum_decision = False
+
         self._point_cache: dict[tuple[str, date], object] = {}
         self._fx_cache: dict[tuple[str, date], tuple[float, date] | None] = {}
         self._last_price: dict[str, tuple[float, date, str]] = {}
@@ -569,11 +577,14 @@ class _Engine:
             self.spec, self.data, session, calendars=self.calendars,
             lag_minutes=int(self.lag.total_seconds() // 60))
 
-    def _momentum_weights(self, session: date) -> dict[str, float]:
-        """Return the momentum target, preserving the pre-F1-3 outcome.
+    def _momentum_weights(self, session: date) -> dict[str, float] | None:
+        """Return the momentum target, or ``None`` when no decision was made.
 
-        F1-3A only separates the states: the anomaly text and the returned
-        weights are unchanged.  F1-3B turns ``coverage_state`` into behaviour.
+        ``ready_positive``/``ready_cash`` are real decisions; an all-zero dict is
+        a legitimate instruction to hold cash.  ``all_insufficient`` is missing
+        data: at the first decision it aborts the run, and at a later decision it
+        skips the rebalance so existing positions are never liquidated by a data
+        gap.
         """
         evaluation = self._evaluate_momentum_signals(session)
         for signal in evaluation.signals:
@@ -581,17 +592,37 @@ class _Engine:
                 self._anomaly(
                     f"momentum-excluded: {signal.ticker} 在 {session} 只有 "
                     f"{signal.visible_sessions} 個可見價格，需要 "
-                    f"{signal.required_sessions} 個")
-        as_of = self._decision_instant(session)
+                    f"{signal.required_sessions} 個 ({signal.history_status})")
+        if evaluation.coverage_state == COVERAGE_ALL_INSUFFICIENT:
+            if not self._has_valid_momentum_decision:
+                raise MomentumHistoryUnavailableError(
+                    self._momentum_history_message(session, evaluation))
+            self._anomaly(
+                f"momentum-decision-skipped: {session}; "
+                "all instruments have insufficient PIT-visible history; "
+                "existing positions are retained.")
+            return None
+        self._has_valid_momentum_decision = True
+        return dict(evaluation.target_weights or {})
+
+    def _momentum_history_message(self, session: date,
+                                  evaluation: MomentumEvaluation) -> str:
+        window = int(self.spec.momentum_window or 0)
+        required = window + 1
+        lines = [
+            "Momentum 回測無法開始：第一個決策時點沒有任何標的具備足夠的 PIT 歷史。",
+            "",
+            f"Decision date: {session.isoformat()}",
+            f"Momentum window: {window}",
+            f"Required observations: {required}",
+            "",
+        ]
         for signal in evaluation.signals:
-            if signal.history_status in (HISTORY_NO_RECORDS, HISTORY_NO_PIT_VISIBLE):
-                # Pre-F1-3 behaviour: a completely invisible instrument still
-                # aborts.  F1-3B replaces this with the first-decision guard.
-                raise BacktestDataMissingError(
-                    f"{signal.ticker}: 在 {as_of.isoformat()} 沒有可見的 PIT 價格")
-        if evaluation.target_weights is None:
-            return {ticker: 0.0 for ticker in self.tickers}
-        return dict(evaluation.target_weights)
+            lines.append(
+                f"{signal.ticker} ({signal.market}): "
+                f"{signal.visible_sessions} / {required} — {signal.history_status}")
+        lines.extend(["", "回測已中止，沒有建立回測結果。"])
+        return "\n".join(lines)
 
     def _current_weights(self, session: date, equity: float) -> dict[str, float]:
         weights = {}

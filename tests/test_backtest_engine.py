@@ -18,7 +18,11 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from fa.backtesting.data_access import DataAccess
-from fa.backtesting.engine import EngineResult, run_engine
+from fa.backtesting.engine import (
+    EngineResult,
+    MomentumHistoryUnavailableError,
+    run_engine,
+)
 from fa.backtesting.models import (
     CostModel,
     Instrument,
@@ -216,13 +220,13 @@ class WeightingTests(unittest.TestCase):
         self.assertIn("0700", buys)
         self.assertGreater(buys["LLY"].gross_base, buys["0700"].gross_base)
 
-    def test_momentum_without_enough_history_holds_cash(self):
+    def test_momentum_without_enough_history_aborts_the_first_decision(self):
+        # F1-3B: an all-insufficient first momentum decision is a data failure,
+        # not a legitimate all-cash strategy, so the run must not be produced.
         spec = make_spec(sessions=60, weighting=Weighting.MOMENTUM, momentum_window=20,
                          start=START, end=START + timedelta(days=10))
-        result = run_engine(spec, self.data)
-        self.assertEqual(result.trades, ())
-        self.assertTrue(any("momentum-excluded" in note for note in result.anomalies))
-        self.assertAlmostEqual(result.equity_curve[-1].exposure, 0.0, delta=1e-12)
+        with self.assertRaises(MomentumHistoryUnavailableError):
+            run_engine(spec, self.data)
 
 
 class RebalanceTests(unittest.TestCase):

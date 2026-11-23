@@ -473,10 +473,16 @@ class RunnerRefusalTests(_TempRepository, unittest.TestCase):
         spec = _spec(sessions[0], sessions[-1])
         from fa.backtesting import run_backtest
 
-        run, created = run_backtest(
-            spec, self.repository, now=datetime(2026, 1, 1, tzinfo=timezone.utc))
-        self.assertTrue(created)
-        self.assertTrue(run.run_id)
+        from fa.backtesting.engine import MomentumHistoryUnavailableError
+
+        # F1-3B: the covered calendar only makes the run *possible*; the first
+        # momentum decision still needs PIT history before it, which this store
+        # does not have, so the run aborts instead of silently holding cash.
+        with self.assertRaises(MomentumHistoryUnavailableError):
+            run_backtest(
+                spec, self.repository,
+                now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+        self.assertEqual(self.repository.count_backtest_runs(), 0)
 
 
 if __name__ == "__main__":  # pragma: no cover

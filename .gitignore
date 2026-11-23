@@ -60,3 +60,9 @@ _scratch/
 
 # 保留空的 cache 目錄
 !data/cache/.gitkeep
+
+# F1 review delivery artefacts (built from git archive)
+fund_analyzer_F1-*_review.zip
+SHA256SUMS_F1-*.txt
+CHANGES_*.diff
+README_F1-3B.txt

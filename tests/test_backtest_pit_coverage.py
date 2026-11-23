@@ -25,6 +25,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from fa.backtesting.data_access import BacktestDataMissingError, DataAccess
+from fa.backtesting.engine import MomentumHistoryUnavailableError
 from fa.backtesting.engine import run_engine
 from fa.backtesting.models import RebalanceRule, StrategySpec, Weighting
 from fa.data.database.repository import Repository
@@ -95,34 +96,38 @@ class CoverageVersusVisibilityTests(_RepositoryCase):
 
 class EngineCoverageFailureTests(_RepositoryCase):
     def test_engine_aborts_when_coverage_starts_after_the_backtest_start(self) -> None:
-        """The reported error is a coverage gap surfaced as a PIT miss."""
+        """The reported error is a coverage gap surfaced at the first decision.
+
+        F1-3B replaced the generic "no PIT price" message with the momentum
+        history guard, so the failure now names the decision, the window and the
+        per-ticker history status.
+        """
         spec = _momentum_spec(start=date(2024, 1, 3), end=date(2024, 12, 31))
-        with self.assertRaises(BacktestDataMissingError) as caught:
+        with self.assertRaises(MomentumHistoryUnavailableError) as caught:
             run_engine(spec, DataAccess(self.repository))
         message = str(caught.exception)
-        self.assertIn("LLY", message)
-        self.assertIn("沒有可見的 PIT 價格", message)
+        self.assertIn("Momentum 回測無法開始", message)
+        self.assertIn("Decision date: 2024-01-03", message)
+        self.assertIn("LLY (US): 0 / 21", message)
+        # Rows exist in the store but were published long after the decision.
+        self.assertIn("no_pit_visible_records", message)
 
 
 class MomentumWithoutWarmupTests(_RepositoryCase):
-    def test_first_decision_has_no_warm_up_and_excludes_every_instrument(self) -> None:
-        """Starting at the first stored session leaves no history for momentum.
+    def test_first_decision_without_warm_up_aborts_instead_of_holding_cash(self) -> None:
+        """Starting at the first stored session leaves no momentum history.
 
-        Today that produces an all-cash result without an error; the audit
-        records it as a defect to fix in F1-3 (``insufficient_history`` must not
-        masquerade as "all momentum ≤ 0").
+        Before F1-3 this produced a silent all-cash result that was
+        indistinguishable from "all momentum ≤ 0"; F1-3B makes the very first
+        decision abort with the dedicated error.
         """
         spec = _momentum_spec(start=SESSIONS[0], end=SESSIONS[-1])
-        result = run_engine(spec, DataAccess(self.repository))
-        self.assertEqual(result.trades, ())
-        self.assertTrue(result.equity_curve)
-        self.assertEqual(result.equity_curve[-1].holdings_base, 0.0)
-        self.assertEqual(result.equity_curve[-1].cash_base, spec.initial_capital)
-        excluded = [a for a in result.anomalies if a.startswith("momentum-excluded")]
-        self.assertTrue(excluded, result.anomalies)
-        self.assertIn("需要 21 個", excluded[0])
-        self.assertFalse([a for a in result.anomalies if a.startswith("missing-price")])
-
+        with self.assertRaises(MomentumHistoryUnavailableError) as caught:
+            run_engine(spec, DataAccess(self.repository))
+        message = str(caught.exception)
+        self.assertIn("Required observations: 21", message)
+        self.assertIn("LLY (US)", message)
+        self.assertIn("回測已中止，沒有建立回測結果。", message)
 
 if __name__ == "__main__":
     unittest.main()
