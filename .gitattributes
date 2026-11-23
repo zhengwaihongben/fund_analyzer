@@ -1,0 +1,4 @@
+# Review checksums are recorded in the repository, never inside the archive
+# (a ZIP cannot carry a digest of itself).
+SHA256SUMS_F1-*.txt export-ignore
+fund_analyzer_F1-*_review.zip export-ignore
