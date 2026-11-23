@@ -1,10 +1,10 @@
 F1-3C review package
 
-Source commit : 46faeff (all F1-3C changes since the rejected package)
+Source commit : 184f572 (all F1-3C changes since the rejected package)
 Archive       : fund_analyzer_F1-3C_review.zip, built with `git archive` from the
                 packaging commit that follows this README.
 
-Contents      : the full source tree, CHANGES_F1-3C.diff (net diff 838a5b6..46faeff)
+Contents      : the full source tree, CHANGES_F1-3C.diff (net diff 838a5b6..184f572)
                 and README_F1-3C.txt (this file).  Earlier checksums
                 (SHA256SUMS_F1-1/2/3A/3B/3_spec.txt) travel with the tree; only
                 SHA256SUMS_F1-3C.txt itself is export-ignored, because an archive
@@ -29,7 +29,7 @@ Responses to the review of the rejected package
 
 Verification (Python 3.10.9, Windows)
   tests.test_f1_momentum_observations : Ran 15 tests ... OK
-  seven-module focused regression     : Ran 149 tests in 11.762s ... OK
+  seven-module focused regression     : Ran 130 tests ... OK (32+18+19+15+30+13+3)
   unittest discover                   : Ran 1220 tests in 81.010s ... OK
   compileall                          : exit 0
   git diff --check                    : exit 0
