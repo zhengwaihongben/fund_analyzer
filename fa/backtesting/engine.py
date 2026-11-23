@@ -237,20 +237,24 @@ def _history_status(data_access, instrument, as_of, visible: int,
 def _momentum_price(point) -> float | None:
     """The momentum observation price (F1-3A §5.3).
 
-    ``adj_close`` is preferred; when it is absent the raw close is the
-    documented fallback.  A value that is not finite and strictly positive is
-    unusable -- the observation is dropped rather than replaced.
+    ``adj_close`` is preferred.  The rules are ordered and not a fallback
+    chain: when ``adj_close`` is present it decides the observation, and an
+    invalid adjusted close drops the whole observation rather than silently
+    substituting the raw close.  Only an absent ``adj_close`` falls back.
     """
-    for candidate in (getattr(point, "adj_close", None), getattr(point, "close", None)):
-        if candidate is None:
-            continue
+    adj_close = getattr(point, "adj_close", None)
+    if adj_close is not None:
         try:
-            value = float(candidate)
-        except (TypeError, ValueError):                  # pragma: no cover - typed model
-            continue
-        if math.isfinite(value) and value > 0.0:
-            return value
-    return None
+            value = float(adj_close)
+        except (TypeError, ValueError):
+            return None
+        return value if math.isfinite(value) and value > 0.0 else None
+    close = getattr(point, "close", None)
+    try:
+        value = float(close)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) and value > 0.0 else None
 
 
 def evaluate_momentum_signals(spec, data_access, session: date, *,

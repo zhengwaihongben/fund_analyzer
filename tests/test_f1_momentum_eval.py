@@ -252,6 +252,41 @@ class MomentumEvaluationCase(unittest.TestCase):
         self.assertGreater(signal.momentum, 0.0)
 
 
+class MomentumPriceRuleTests(unittest.TestCase):
+    """§5.3: an invalid ``adj_close`` must never fall back to ``close``."""
+
+    @staticmethod
+    def point(close: float, adj_close) -> PricePoint:
+        return PricePoint(price_date=date(2026, 1, 2), close=close, adj_close=adj_close)
+
+    def test_absent_adjusted_close_falls_back_to_close(self) -> None:
+        from fa.backtesting.engine import _momentum_price
+
+        self.assertEqual(_momentum_price(self.point(100.0, None)), 100.0)
+
+    def test_valid_adjusted_close_wins(self) -> None:
+        from fa.backtesting.engine import _momentum_price
+
+        self.assertEqual(_momentum_price(self.point(100.0, 95.0)), 95.0)
+
+    def test_zero_adjusted_close_drops_the_observation(self) -> None:
+        from fa.backtesting.engine import _momentum_price
+
+        point = PricePoint.__new__(PricePoint)
+        object.__setattr__(point, "close", 100.0)
+        object.__setattr__(point, "adj_close", 0.0)
+        self.assertIsNone(_momentum_price(point))
+
+    def test_non_finite_adjusted_close_drops_the_observation(self) -> None:
+        from fa.backtesting.engine import _momentum_price
+
+        for broken in (float("nan"), float("inf"), float("-inf")):
+            point = PricePoint.__new__(PricePoint)
+            object.__setattr__(point, "close", 100.0)
+            object.__setattr__(point, "adj_close", broken)
+            self.assertIsNone(_momentum_price(point), broken)
+
+
 def _close_plus(day: date) -> datetime:
     from fa.data.price_pipeline import infer_availability
 
