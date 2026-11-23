@@ -32,8 +32,10 @@ scales the held quantity; such a series is reported once per ticker as a
 """
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone, timedelta
 from math import floor
 
 from fa.backtesting.costs import calculate_trade_costs, round_money, round_quantity
@@ -122,6 +124,215 @@ def run_engine(
         fractional_shares=fractional_shares,
     )
     return engine.run()
+
+
+# --- F1-3A signal-state model -------------------------------------------------
+MOMENTUM_INSUFFICIENT = "insufficient_history"
+MOMENTUM_READY_POSITIVE = "ready_positive"
+MOMENTUM_READY_NON_POSITIVE = "ready_non_positive"
+MOMENTUM_SIGNAL_STATES = (
+    MOMENTUM_INSUFFICIENT,
+    MOMENTUM_READY_POSITIVE,
+    MOMENTUM_READY_NON_POSITIVE,
+)
+
+HISTORY_NO_RECORDS = "no_historical_records"
+HISTORY_NO_PIT_VISIBLE = "no_pit_visible_records"
+HISTORY_INSUFFICIENT = "insufficient_history"
+HISTORY_SUFFICIENT = "sufficient"
+HISTORY_STATUSES = (
+    HISTORY_NO_RECORDS,
+    HISTORY_NO_PIT_VISIBLE,
+    HISTORY_INSUFFICIENT,
+    HISTORY_SUFFICIENT,
+)
+
+COVERAGE_ALL_INSUFFICIENT = "all_insufficient"
+COVERAGE_PARTIALLY_READY = "partially_ready"
+COVERAGE_ALL_READY = "all_ready"
+
+SIGNAL_UNAVAILABLE = "unavailable"
+SIGNAL_READY_POSITIVE = "ready_positive"
+SIGNAL_READY_CASH = "ready_cash"
+
+LEGAL_COMBINATIONS = frozenset(
+    {
+        (COVERAGE_ALL_INSUFFICIENT, SIGNAL_UNAVAILABLE),
+        (COVERAGE_PARTIALLY_READY, SIGNAL_READY_POSITIVE),
+        (COVERAGE_PARTIALLY_READY, SIGNAL_READY_CASH),
+        (COVERAGE_ALL_READY, SIGNAL_READY_POSITIVE),
+        (COVERAGE_ALL_READY, SIGNAL_READY_CASH),
+    }
+)
+
+
+@dataclass(frozen=True)
+class MomentumInstrumentSignal:
+    """One instrument's momentum state at one decision instant."""
+
+    ticker: str
+    market: str
+    signal_state: str
+    history_status: str
+    visible_sessions: int
+    required_sessions: int
+    momentum: float | None
+    raw_weight: float | None
+    message: str = ""
+
+    def __post_init__(self) -> None:
+        if self.signal_state not in MOMENTUM_SIGNAL_STATES:
+            raise ValueError(f"未知的 signal_state: {self.signal_state!r}")
+        if self.history_status not in HISTORY_STATUSES:
+            raise ValueError(f"未知的 history_status: {self.history_status!r}")
+        insufficient = self.signal_state == MOMENTUM_INSUFFICIENT
+        if insufficient != (self.history_status != HISTORY_SUFFICIENT):
+            raise ValueError("signal_state 與 history_status 不一致")
+        if insufficient and self.visible_sessions >= self.required_sessions:
+            raise ValueError("不足歷史卻有足夠觀測數")
+        if not insufficient and self.visible_sessions < self.required_sessions:
+            raise ValueError("有信號卻不足觀測數")
+
+
+@dataclass(frozen=True)
+class MomentumEvaluation:
+    """The two-dimension result of one momentum decision."""
+
+    signals: tuple[MomentumInstrumentSignal, ...]
+    coverage_state: str
+    signal_state: str
+    target_weights: dict[str, float] | None
+
+    def __post_init__(self) -> None:
+        if (self.coverage_state, self.signal_state) not in LEGAL_COMBINATIONS:
+            raise ValueError(
+                f"不合法的狀態組合: {self.coverage_state}/{self.signal_state}")
+
+
+def _history_status(data_access, instrument, as_of, visible: int,
+                    required: int) -> str:
+    """Classify *why* an instrument has no usable momentum signal."""
+    if visible >= required:
+        return HISTORY_INSUFFICIENT
+    try:
+        counts = data_access.repository.price_history_counts(instrument.ticker)
+    except Exception:                                    # pragma: no cover - defensive
+        return HISTORY_INSUFFICIENT
+    if not counts or int(counts.get("rows") or 0) == 0:
+        return HISTORY_NO_RECORDS
+    first = counts.get("first_available_at")
+    if not first:
+        return HISTORY_NO_PIT_VISIBLE
+    try:
+        stamp = datetime.fromisoformat(str(first).replace("Z", "+00:00"))
+    except ValueError:
+        return HISTORY_NO_PIT_VISIBLE
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    if as_of is None or stamp > as_of:
+        return HISTORY_NO_PIT_VISIBLE
+    return HISTORY_INSUFFICIENT
+
+
+def _momentum_price(point) -> float | None:
+    """The momentum observation price (F1-3A §5.3).
+
+    ``adj_close`` is preferred; when it is absent the raw close is the
+    documented fallback.  A value that is not finite and strictly positive is
+    unusable -- the observation is dropped rather than replaced.
+    """
+    for candidate in (getattr(point, "adj_close", None), getattr(point, "close", None)):
+        if candidate is None:
+            continue
+        try:
+            value = float(candidate)
+        except (TypeError, ValueError):                  # pragma: no cover - typed model
+            continue
+        if math.isfinite(value) and value > 0.0:
+            return value
+    return None
+
+
+def evaluate_momentum_signals(spec, data_access, session: date, *,
+                              calendars=None,
+                              lag_minutes: int = DEFAULT_DECISION_LAG_MINUTES,
+                              ) -> MomentumEvaluation:
+    """Compute the momentum state at one session without touching engine state.
+
+    This is the F1-3A surface: it only reads PIT prices and returns the two
+    dimensions.  It never records anomalies, never moves weights and never
+    decides whether a backtest may continue -- that is F1-3B's job.
+    """
+    window = int(spec.momentum_window or 0)
+    required = window + 1
+    if calendars is None:
+        calendars = {market: calendar_for(market) for market in
+                     {instrument.market for instrument in spec.universe}}
+    closes = []
+    for calendar in calendars.values():
+        entry = calendar.session(session)
+        if entry is not None:
+            closes.append(entry.close)
+    as_of = max(closes) + timedelta(minutes=lag_minutes) if closes else None
+
+    signals = []
+    positive: dict[str, float] = {}
+    for instrument in spec.universe:
+        ticker = instrument.ticker
+        visible = 0
+        momentum = None
+        message = ""
+        if as_of is not None:
+            try:
+                series = data_access.prices(instrument, as_of, end=session)
+            except BacktestDataMissingError:
+                points = []
+            else:
+                points = list(series.points)
+            visible = len(points)
+            if visible >= required:
+                start_price = _momentum_price(points[-required])
+                latest_price = _momentum_price(points[-1])
+                if start_price is not None and latest_price is not None:
+                    momentum = latest_price / start_price - 1.0
+                else:
+                    message = f"{ticker}: 動能觀測價格不可用（非有限正數）"
+        if momentum is None:
+            status = _history_status(data_access, instrument, as_of, visible, required)
+            signals.append(MomentumInstrumentSignal(
+                ticker=ticker, market=instrument.market,
+                signal_state=MOMENTUM_INSUFFICIENT, history_status=status,
+                visible_sessions=visible, required_sessions=required,
+                momentum=None, raw_weight=None, message=message))
+            continue
+        state = MOMENTUM_READY_POSITIVE if momentum > 0.0 else MOMENTUM_READY_NON_POSITIVE
+        signals.append(MomentumInstrumentSignal(
+            ticker=ticker, market=instrument.market, signal_state=state,
+            history_status=HISTORY_SUFFICIENT, visible_sessions=visible,
+            required_sessions=required, momentum=momentum,
+            raw_weight=max(momentum, 0.0)))
+        if momentum > 0.0:
+            positive[ticker] = momentum
+
+    ready = [signal for signal in signals
+             if signal.signal_state != MOMENTUM_INSUFFICIENT]
+    if not ready:
+        coverage = COVERAGE_ALL_INSUFFICIENT
+        signal_state = SIGNAL_UNAVAILABLE
+        weights = None
+    else:
+        coverage = (COVERAGE_ALL_READY if len(ready) == len(signals)
+                    else COVERAGE_PARTIALLY_READY)
+        total = sum(positive.values())
+        if total <= 0.0:
+            signal_state = SIGNAL_READY_CASH
+            weights = {instrument.ticker: 0.0 for instrument in spec.universe}
+        else:
+            signal_state = SIGNAL_READY_POSITIVE
+            weights = {instrument.ticker: positive.get(instrument.ticker, 0.0) / total
+                       for instrument in spec.universe}
+    return MomentumEvaluation(signals=tuple(signals), coverage_state=coverage,
+                              signal_state=signal_state, target_weights=weights)
 
 
 class _Engine:
@@ -349,33 +560,34 @@ class _Engine:
                     for ticker in self.tickers}
         return self._momentum_weights(session)
 
+    def _evaluate_momentum_signals(self, session: date) -> MomentumEvaluation:
+        return evaluate_momentum_signals(
+            self.spec, self.data, session, calendars=self.calendars,
+            lag_minutes=int(self.lag.total_seconds() // 60))
+
     def _momentum_weights(self, session: date) -> dict[str, float]:
-        window = int(self.spec.momentum_window or 0)
-        as_of = self._decision_instant(session)
-        positive: dict[str, float] = {}
-        if as_of is None:
-            return {ticker: 0.0 for ticker in self.tickers}
-        for ticker in self.tickers:
-            instrument = self.instruments[ticker]
-            series = self.data.prices(instrument, as_of, end=session)
-            points = list(series.points)
-            if len(points) < window + 1:
+        """Return the momentum target, preserving the pre-F1-3 outcome.
+
+        F1-3A only separates the states: the anomaly text and the returned
+        weights are unchanged.  F1-3B turns ``coverage_state`` into behaviour.
+        """
+        evaluation = self._evaluate_momentum_signals(session)
+        for signal in evaluation.signals:
+            if signal.signal_state == MOMENTUM_INSUFFICIENT:
                 self._anomaly(
-                    f"momentum-excluded: {ticker} 在 {session} 只有 {len(points)} 個可見價格，"
-                    f"需要 {window + 1} 個")
-                continue
-            start = points[-(window + 1)]
-            latest = points[-1]
-            start_price, _ = self._valuation_price(start)
-            latest_price, _ = self._valuation_price(latest)
-            if not start_price:
-                continue
-            momentum = latest_price / start_price - 1.0
-            positive[ticker] = max(momentum, 0.0)
-        total = sum(positive.values())
-        if total <= 0.0:
+                    f"momentum-excluded: {signal.ticker} 在 {session} 只有 "
+                    f"{signal.visible_sessions} 個可見價格，需要 "
+                    f"{signal.required_sessions} 個")
+        as_of = self._decision_instant(session)
+        for signal in evaluation.signals:
+            if signal.history_status in (HISTORY_NO_RECORDS, HISTORY_NO_PIT_VISIBLE):
+                # Pre-F1-3 behaviour: a completely invisible instrument still
+                # aborts.  F1-3B replaces this with the first-decision guard.
+                raise BacktestDataMissingError(
+                    f"{signal.ticker}: 在 {as_of.isoformat()} 沒有可見的 PIT 價格")
+        if evaluation.target_weights is None:
             return {ticker: 0.0 for ticker in self.tickers}
-        return {ticker: positive.get(ticker, 0.0) / total for ticker in self.tickers}
+        return dict(evaluation.target_weights)
 
     def _current_weights(self, session: date, equity: float) -> dict[str, float]:
         weights = {}
