@@ -20,7 +20,9 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from fa import config
 from fa.backtesting import run_backtest
+from fa.backtesting.data_access import DataAccess
 from fa.backtesting.models import (
     COST_MODEL_DEFAULT,
     BacktestRun,
@@ -31,6 +33,16 @@ from fa.backtesting.models import (
     StrategySpec,
     Weighting,
 )
+from fa.backtesting.runner import decision_instant
+from fa.backtesting.warmup import (
+    CALENDAR_FALLBACK,
+    NO_HISTORICAL_RECORDS,
+    InstrumentHistory,
+    MomentumPreflight,
+    WarmupPlan,
+    plan_warmups,
+    required_sessions,
+)
 from fa.config import PROJECT_ROOT
 from fa.data.database.repository import Repository
 
@@ -38,6 +50,10 @@ DEFAULT_DATABASE = PROJECT_ROOT / "data" / "database" / "fund_analyzer.db"
 COST_SOURCE_DEFAULT = "default"
 COST_SOURCE_CUSTOM = "custom"
 UNKNOWN_COST_SOURCE_TEXT = "成本來源未持久化（此紀錄無法確認原始模式）"
+
+
+def _config_value(name: str, default: Any) -> Any:
+    return getattr(config, name, default)
 
 
 @dataclass(frozen=True)
@@ -60,6 +76,106 @@ def request_cost_source(spec: StrategySpec) -> str:
 
 def _database_path(value: Path | str | None) -> Path:
     return Path(value) if value is not None else DEFAULT_DATABASE
+
+
+def preflight_momentum(
+    spec: StrategySpec,
+    repository_path: str | Path | None = None,
+    *,
+    now: datetime | None = None,
+    repository_factory: Callable[..., Repository] = Repository,
+) -> MomentumPreflight:
+    """Inspect warm-up history for every instrument **without** running a backtest.
+
+    Read-only: the repository is opened and closed here, no price is written and
+    no run is created.  The decision instant is the first session's
+    ``close + DECISION_LAG`` — the same rule the engine uses — so "ready" means
+    "the engine could compute a signal there", not "the data exists somewhere".
+
+    A calendar year without a verified holiday table turns the plan into
+    ``calendar-fallback`` for that instrument: no session count is promised
+    (Stage F1 decision, m14646).
+    """
+    if not isinstance(spec, StrategySpec):
+        raise TypeError(f"spec 必須是 StrategySpec: {spec!r}")
+    if now is not None and (not isinstance(now, datetime) or now.tzinfo is None):
+        raise ValueError("now 必須是帶時區的 datetime")
+    plans = plan_warmups(spec)
+    required = required_sessions(spec)
+    messages: list[str] = []
+    if not required:
+        return MomentumPreflight(
+            strategy_ready=False,
+            required_sessions=0,
+            instruments=(),
+            plans=plans,
+            messages=("此策略不使用動能權重，沒有 warm-up 需求",),
+        )
+    path = Path(repository_path) if repository_path else DEFAULT_DATABASE
+    repository = repository_factory(path)
+    try:
+        data_access = DataAccess(repository)
+        lag = _config_value("BACKTEST_DECISION_LAG_MINUTES", 30)
+        histories: list[InstrumentHistory] = []
+        for plan in plans:
+            if not plan.ready:
+                histories.append(InstrumentHistory(
+                    ticker=plan.ticker,
+                    market=plan.market,
+                    historical_record_count=0,
+                    pit_visible_count=0,
+                    pit_visible_in_warmup=0,
+                    earliest_price_date=None,
+                    earliest_available_at=None,
+                    decision_start=plan.decision_start,
+                    warmup_start=plan.warmup_start,
+                    required_sessions=required,
+                    state=CALENDAR_FALLBACK,
+                    message=plan.note or plan.coverage.describe(),
+                ))
+                continue
+            try:
+                instant = decision_instant(spec, plan.first_session, lag_minutes=lag)
+            except ValueError as exc:
+                histories.append(InstrumentHistory(
+                    ticker=plan.ticker,
+                    market=plan.market,
+                    historical_record_count=0,
+                    pit_visible_count=0,
+                    pit_visible_in_warmup=0,
+                    earliest_price_date=None,
+                    earliest_available_at=None,
+                    decision_start=plan.decision_start,
+                    warmup_start=plan.warmup_start,
+                    required_sessions=required,
+                    state=NO_HISTORICAL_RECORDS,
+                    message=str(exc),
+                ))
+                continue
+            instrument = next(
+                item for item in spec.universe if item.ticker == plan.ticker)
+            histories.append(data_access.inspect_price_history(
+                instrument, instant,
+                warmup_start=plan.warmup_start,
+                required_sessions=required,
+            ))
+    finally:
+        repository.close()
+    ready = [item for item in histories if item.ready]
+    for item in histories:
+        if not item.ready and item.message:
+            messages.append(item.message)
+    if not ready:
+        messages.append(
+            "沒有任何標的能在第一個決策時點取得足夠的動能回看歷史，"
+            "回測不會以全現金靜默結束，請先補齊歷史資料或縮短動能窗口")
+    return MomentumPreflight(
+        strategy_ready=bool(ready),
+        required_sessions=required,
+        instruments=tuple(histories),
+        plans=plans,
+        messages=tuple(messages),
+    )
 
 
 def run_strategy(
@@ -239,3 +355,21 @@ def spec_from_json(payload: Mapping[str, Any]) -> StrategySpec:
         benchmark=payload.get("benchmark") or None,
         costs=_cost_model_from_json(payload.get("costs")),
     )
+
+
+__all__ = [
+    "BacktestRunResult",
+    "COST_SOURCE_CUSTOM",
+    "COST_SOURCE_DEFAULT",
+    "DEFAULT_DATABASE",
+    "UNKNOWN_COST_SOURCE_TEXT",
+    "cost_model_from_json",
+    "cost_model_to_json",
+    "count_runs",
+    "load_run",
+    "preflight_momentum",
+    "request_cost_source",
+    "run_strategy",
+    "spec_from_json",
+    "spec_to_json",
+]

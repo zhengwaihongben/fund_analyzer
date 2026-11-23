@@ -50,6 +50,7 @@ from fa.backtesting.models import (
 from fa.data.database.schema import SCHEMA_VERSION
 from fa.models.market_data import iso_utc
 from fa.utils.calendars import calendar_for
+from fa.backtesting.warmup import plan_warmups, warmup_payload
 
 log = logging.getLogger(__name__)
 
@@ -325,6 +326,7 @@ def data_fingerprint(
     sessions: Sequence[date],
     lag_minutes: int,
     benchmark: BenchmarkSeries | None = None,
+    warmup_plans: Sequence[Any] = (),
 ) -> str:
     """Content hash of the PIT inputs seen at *each* decision instant.
 
@@ -363,6 +365,14 @@ def data_fingerprint(
 
     ``benchmark`` contributes the price and FX inputs its curve consumed,
     session by session (review P1-6/P1-7), without the revision bookkeeping.
+
+    ``warmup_plans`` (Stage F1) hash the moment the warm-up changed: the first
+    session block already hashes the whole non-rebalance history (see
+    :func:`fingerprint_session_payload`), and this leading block records the
+    warm-up start, the required session count and the calendar coverage.  Two
+    databases whose warm-up start differs by one session therefore cannot share
+    a ``run_id``.  Plans are empty for non-momentum strategies and the block is
+    then omitted, which keeps every pre-F1 ``run_id`` byte-identical.
     """
     ordered = tuple(sessions)
     if not ordered:
@@ -378,6 +388,8 @@ def data_fingerprint(
     )
 
     lines: list[str] = []
+    if warmup_plans:
+        lines.append(canonical_json(warmup_payload(spec, warmup_plans)))
     for session in ordered:
         instant = decision_instant(spec, session, lag_minutes=lag_minutes)
         lines.append(canonical_json(fingerprint_session_payload(
@@ -487,6 +499,13 @@ def run_backtest(
         raise ValueError(
             f"{spec.start}–{spec.end} 之間沒有任何交易日，無法回測")
     data_access = DataAccess(repository)
+    plans = plan_warmups(spec) if spec.momentum_window else ()
+    blocked = [plan for plan in plans if not plan.ready]
+    if blocked:
+        reasons = "；".join(
+            plan.note or plan.coverage.describe() for plan in blocked)
+        raise ValueError(
+            f"動能回看所需的日曆未涵蓋整個期間，拒絕承諾交易日數: {reasons}")
     # The benchmark is read session by session, each as of that session's own
     # decision instant (review P1-6), and its price/FX rows join the fingerprint
     # (review P1-7).  It is therefore built before the identity is computed.
@@ -494,7 +513,8 @@ def run_backtest(
         spec, data_access, grid, lag_minutes=runtime.decision_lag_minutes)
     fingerprint = data_fingerprint(
         spec, data_access, sessions=grid,
-        lag_minutes=runtime.decision_lag_minutes, benchmark=benchmark)
+        lag_minutes=runtime.decision_lag_minutes, benchmark=benchmark,
+        warmup_plans=plans)
     base_run_id = run_id_for(spec, fingerprint, runtime)
 
     existing = repository.load_backtest_run(base_run_id)

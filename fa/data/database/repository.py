@@ -1142,6 +1142,62 @@ class Repository:
                 return market, currency
         return None
 
+    def price_history_counts(
+        self,
+        ticker: str,
+        start: date | None = None,
+        end: date | None = None,
+    ) -> dict[str, Any]:
+        """How much price history ``ticker`` holds, and when it was published.
+
+        Read-only and *not* PIT filtered: the momentum preflight needs to tell
+        "the database never held 2023 prices" apart from "it does, but they were
+        not public at the decision instant" (F1-1).  A backtest never uses this
+        to price anything — it only labels the failure.
+
+        Returns ``rows`` (all stored versions in the date window),
+        ``first_price_date``, ``first_available_at`` (earliest verified
+        availability instant, or ``None`` when every row is still ``unknown``),
+        ``markets`` and ``currencies`` as sorted distinct lists.
+        """
+        filters = ["ticker = ?"]
+        params: list[Any] = [str(ticker or "").strip().upper()]
+        if start is not None:
+            filters.append("price_date >= ?")
+            params.append(start.isoformat())
+        if end is not None:
+            filters.append("price_date <= ?")
+            params.append(end.isoformat())
+        where = " AND ".join(filters)
+        row = self._conn.execute(
+            f"SELECT COUNT(*) AS rows, MIN(price_date) AS first_date "
+            f"FROM market_prices WHERE {where}", params).fetchone()
+        first_available = None
+        for candidate in self._conn.execute(
+            "SELECT available_at FROM market_prices "
+            f"WHERE {where} AND available_at IS NOT NULL "
+            "ORDER BY available_at LIMIT 1", params).fetchall():
+            first_available = _as_dt(candidate["available_at"])
+            if first_available is not None:
+                break
+        markets = [str(item["market"]) for item in self._conn.execute(
+            f"SELECT DISTINCT market FROM market_prices WHERE {where} "
+            "AND market IS NOT NULL AND market <> '' ORDER BY market", params)]
+        currencies = [str(item["currency"]) for item in self._conn.execute(
+            f"SELECT DISTINCT currency FROM market_prices WHERE {where} "
+            "AND currency IS NOT NULL AND currency <> '' ORDER BY currency", params)]
+        first_date = row["first_date"] if row is not None else None
+        return {
+            "ticker": params[0],
+            "rows": int(row["rows"]) if row is not None else 0,
+            "first_price_date": (
+                date.fromisoformat(str(first_date)) if first_date else None
+            ),
+            "first_available_at": first_available,
+            "markets": markets,
+            "currencies": currencies,
+        }
+
     def save_backtest_run(self, run: Any) -> None:
         """Persist one strategy backtest and all of its rows atomically.
 

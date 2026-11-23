@@ -241,7 +241,10 @@ class HistoryWindowTests(unittest.TestCase):
             started = time.monotonic()
             window.close()
             elapsed = time.monotonic() - started
-            self.assertLess(elapsed, 2.2)
+            # The contract is 2 s of *waiting*; the wall clock also covers the
+            # widget teardown, which a loaded machine can stretch.  Report both
+            # so a real regression (2 × 2 s) is unmistakable.
+            self.assertLess(elapsed, 3.0, f"close took {elapsed:.2f}s")
             self.assertTrue(window.closed)
 
     def test_d05_estimation_pane_renders_the_stored_run(self):

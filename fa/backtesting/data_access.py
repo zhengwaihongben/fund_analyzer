@@ -35,6 +35,13 @@ from fa.models.market_data import FxSeries, PricePoint, PriceSeries
 from fa.utils.calendars import normalise_exchange
 
 from .models import Instrument
+from .warmup import (
+    INSUFFICIENT_HISTORY,
+    NO_HISTORICAL_RECORDS,
+    NO_PIT_VISIBLE_RECORDS,
+    READY,
+    InstrumentHistory,
+)
 
 
 class BacktestDataError(RuntimeError):
@@ -241,6 +248,70 @@ class DataAccess:
         if not code:
             raise BacktestDataIntegrityError("official_nav_history() 需要基金代碼")
         return self._repository.load_official_nav(code)
+
+    # -- history inspection (Stage F1) ---------------------------------------
+    def inspect_price_history(
+        self,
+        instrument: Instrument,
+        as_of: datetime,
+        *,
+        warmup_start: date,
+        required_sessions: int,
+    ) -> "InstrumentHistory":
+        """How warm-up history stands for ``instrument`` at ``as_of``.
+
+        Read-only.  Counts every stored row in ``warmup_start``–``as_of``'s date
+        and the subset that ``prices_as_of`` would serve, so the caller can say
+        *why* a momentum run cannot start instead of only that it raised.  The
+        availability filter is the repository's own; nothing here relaxes it.
+        """
+        if not isinstance(as_of, datetime) or as_of.tzinfo is None:
+            raise BacktestDataIntegrityError("inspect_price_history 需要帶時區的 as_of")
+        decision = as_of.astimezone(timezone.utc).date()
+        counts = self._repository.price_history_counts(
+            instrument.ticker, warmup_start, decision)
+        visible = self._repository.prices_as_of(
+            instrument.ticker, as_of, start=warmup_start, end=decision)
+        in_warmup = sum(
+            1 for point in visible.points if point.price_date >= warmup_start
+        )
+        stored = int(counts["rows"])
+        if stored == 0:
+            state = NO_HISTORICAL_RECORDS
+            message = (
+                f"{instrument.ticker}: 資料庫沒有 {warmup_start.isoformat()} 至 "
+                f"{decision.isoformat()} 的歷史價格（需要 {required_sessions} 個交易日）"
+            )
+        elif not visible.points:
+            state = NO_PIT_VISIBLE_RECORDS
+            message = (
+                f"{instrument.ticker}: 有 {stored} 筆歷史價格，但在 "
+                f"{as_of.isoformat()} 都尚未公布"
+            )
+        elif in_warmup < required_sessions:
+            state = INSUFFICIENT_HISTORY
+            message = (
+                f"{instrument.ticker}: 在決策時點只有 {in_warmup} 個 PIT 可見交易日，"
+                f"需要 {required_sessions} 個（動能窗口回看起點 {warmup_start.isoformat()}）"
+            )
+        else:
+            state = READY
+            message = ""
+        return InstrumentHistory(
+            ticker=instrument.ticker,
+            market=instrument.market,
+            historical_record_count=stored,
+            pit_visible_count=len(visible.points),
+            pit_visible_in_warmup=in_warmup,
+            earliest_price_date=counts["first_price_date"],
+            earliest_available_at=counts["first_available_at"],
+            decision_start=decision,
+            warmup_start=warmup_start,
+            required_sessions=required_sessions,
+            state=state,
+            message=message,
+        )
+
 
     # -- helpers for the fingerprint (Stage D) -------------------------------
     @staticmethod

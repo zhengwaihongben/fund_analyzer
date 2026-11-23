@@ -185,7 +185,14 @@ def available_markets() -> list[str]:
     return ["CN", "US", "HK", "JP"]
 
 
+from fa.utils.calendars.coverage import (  # noqa: E402  (needs the helpers above)
+    CalendarCoverage,
+    calendar_coverage,
+    years_between,
+)
+
 __all__ = [
+    "CalendarCoverage",
     "CalendarError",
     "HolidayCalendar",
     "Session",
@@ -195,6 +202,8 @@ __all__ = [
     "JapanCalendar",
     "USCalendar",
     "FallbackCalendar",
+    "calendar_coverage",
+    "years_between",
     "get_calendar",
     "calendar_for",
     "calendar_is_fallback",

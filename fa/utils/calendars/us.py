@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """US (NYSE / NASDAQ) calendar with a simple DST rule.
 
-Holiday coverage is 2025–2026 only.  A new year must be added deliberately
-(and checked against the exchange calendar), because a missing year would
-otherwise turn exchange holidays into trading days.
+Holiday coverage is **2023–2026**.  A new year must be added deliberately (and
+checked against the exchange calendar), because a missing year would otherwise
+turn exchange holidays into trading days.  A Momentum warm-up that starts in
+2024 reaches back into December 2023, so 2023 is not optional.
 """
 from __future__ import annotations
 
@@ -12,6 +13,32 @@ from datetime import date, time, timedelta, timezone
 from fa.utils.calendars.base import HolidayCalendar, _days
 
 HOLIDAYS_US: dict[int, frozenset[date]] = {
+    2023: _days(
+        2023,
+        (1, 2),    # New Year's Day observed (1 January was a Sunday)
+        (1, 16),   # Martin Luther King Jr. Day
+        (2, 20),   # Presidents' Day
+        (4, 7),    # Good Friday
+        (5, 29),   # Memorial Day
+        (6, 19),   # Juneteenth
+        (7, 4),    # Independence Day
+        (9, 4),    # Labor Day
+        (11, 23),  # Thanksgiving
+        (12, 25),  # Christmas
+    ),
+    2024: _days(
+        2024,
+        (1, 1),    # New Year's Day
+        (1, 15),   # Martin Luther King Jr. Day
+        (2, 19),   # Presidents' Day
+        (3, 29),   # Good Friday
+        (5, 27),   # Memorial Day
+        (6, 19),   # Juneteenth
+        (7, 4),    # Independence Day
+        (9, 2),    # Labor Day
+        (11, 28),  # Thanksgiving
+        (12, 25),  # Christmas
+    ),
     2025: _days(
         2025,
         (1, 1),    # New Year's Day
