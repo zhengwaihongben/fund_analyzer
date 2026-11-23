@@ -292,6 +292,18 @@ class ObservationCase(unittest.TestCase):
         self.assertIn("duplicate-date", kinds)
         self.assertIn("5 observations", observation_summary(observations.observations))
 
+    def test_excluded_rows_are_reported_once_per_date(self) -> None:
+        """A holiday row seen at several decisions yields one anomaly, not one per day."""
+        instrument = self.seed(days=DAYS)
+        spec = self.spec(instrument, start=date(2025, 1, 6),
+                         end=date(2025, 1, 31), frequency="daily")
+        result = run_engine(spec, self.access)
+        holiday = date(2024, 12, 25)      # a US holiday inside the seeded weekdays
+        matches = [item for item in result.anomalies
+                   if item.startswith("momentum-non-session-price-excluded: AAA")
+                   and holiday.isoformat() in item]
+        self.assertEqual(len(matches), 1, matches)
+
     # ------------------------------------------------------------------ B19b
     def test_b19b_a_pending_order_not_yet_due_survives_a_skipped_decision(
             self) -> None:
