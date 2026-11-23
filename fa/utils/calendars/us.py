@@ -42,6 +42,7 @@ HOLIDAYS_US: dict[int, frozenset[date]] = {
     2025: _days(
         2025,
         (1, 1),    # New Year's Day
+        (1, 9),    # national day of mourning for President Carter
         (1, 20),   # Martin Luther King Jr. Day
         (2, 17),   # Presidents' Day
         (4, 18),   # Good Friday

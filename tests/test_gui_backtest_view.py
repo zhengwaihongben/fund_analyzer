@@ -284,5 +284,109 @@ class WindowValidationTests(_TkCase):
                 self.assertIn(error_type.__name__,
                               self.window.status_var.get())
 
+class PreflightTests(_TkCase):
+    """F1-3D: the read-only data preflight surface."""
+
+    def _preflight(self, ready: bool = False):
+        from datetime import date, datetime, timedelta, timezone
+
+        from fa.backtesting.warmup import (
+            CALENDAR_FALLBACK,
+            READY,
+            InstrumentHistory,
+            MomentumPreflight,
+        )
+
+        history = InstrumentHistory(
+            ticker="LLL",
+            market="US",
+            historical_record_count=30,
+            pit_visible_count=30,
+            pit_visible_in_warmup=21 if ready else 5,
+            earliest_price_date=date(2025, 1, 6),
+            earliest_available_at=datetime(2025, 1, 6, 21, 30, tzinfo=timezone.utc),
+            decision_start=date(2025, 1, 29),
+            warmup_start=date(2024, 12, 30),
+            required_sessions=21,
+            state=READY if ready else CALENDAR_FALLBACK,
+            message="" if ready else "日曆未涵蓋 warm-up 起點",
+        )
+        return MomentumPreflight(
+            strategy_ready=ready,
+            required_sessions=21,
+            instruments=(history,),
+            plans=(),
+            messages=("策略錨點 2025-01-29、as_of 2025-01-29T16:30:00+08:00",),
+            anchor=date(2025, 1, 29),
+            decision_instant=datetime(2025, 1, 29, 16, 30,
+                                      tzinfo=timezone(timedelta(hours=8))),
+        )
+
+    def test_preflight_button_calls_the_application_service(self):
+        fake = self._preflight(ready=False)
+        with mock.patch.object(window_module.service, "preflight_momentum",
+                               return_value=fake) as spy:
+            self.window.start_preflight()
+            self.window.worker._thread.join(5.0)
+            self.window.worker._poll()
+        self.assertEqual(spy.call_count, 1)
+        self.assertFalse(self.window._closed)
+        self.assertIs(self.window.preflight, fake)
+
+    def test_preflight_panel_shows_states_anchor_and_as_of(self):
+        fake = self._preflight(ready=False)
+        with mock.patch.object(window_module.service, "preflight_momentum",
+                               return_value=fake):
+            self.window.start_preflight()
+            self.window.worker._thread.join(5.0)
+            self.window.worker._poll()
+        text = self.window.preflight_text.get("1.0", "end")
+        for needle in ("預檢未通過", "2025-01-29", "16:30",
+                       "LLL", "US", "5/21", "日曆未涵蓋"):
+            self.assertIn(needle, text)
+
+    def test_not_ready_preflight_warns_and_requires_confirmation(self):
+        fake = self._preflight(ready=False)
+        self.window.preflight = fake
+        self.window._preflight_key = window_module._form_key(
+            self.window.form_values())
+        with mock.patch.object(window_module.messagebox, "askyesno",
+                               return_value=False) as ask, \
+                mock.patch.object(window_module, "_run_job") as job:
+            self.window.submit()
+        self.assertEqual(ask.call_count, 1)
+        self.assertEqual(job.call_count, 0)
+        self.assertIn("取消", self.window.status_var.get())
+
+    def test_ready_preflight_runs_without_a_dialog(self):
+        self.window.preflight = self._preflight(ready=True)
+        self.window._preflight_key = window_module._form_key(
+            self.window.form_values())
+        with mock.patch.object(window_module.messagebox, "askyesno") as ask, \
+                mock.patch.object(window_module, "_run_job",
+                                  return_value=window_module.RunOutcome(
+                                      result=service.BacktestRunResult(
+                                          run=object(), created=True,
+                                          request_cost_source="default"))):
+            self.window.submit()
+        self.assertEqual(ask.call_count, 0)
+
+    def test_preflight_worker_closed_on_window_close(self):
+        import time as _time
+
+        def slow(*args, **kwargs):
+            _time.sleep(0.4)
+            return self._preflight()
+
+        with mock.patch.object(window_module.service, "preflight_momentum",
+                               side_effect=slow):
+            self.window.start_preflight()
+            started = _time.monotonic()
+            self.window.close(timeout=2.0)
+            elapsed = _time.monotonic() - started
+        self.assertLess(elapsed, 2.2)
+        self.assertTrue(self.window._closed)
+
+
 if __name__ == "__main__":
     unittest.main()

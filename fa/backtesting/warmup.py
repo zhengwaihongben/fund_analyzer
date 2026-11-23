@@ -109,6 +109,8 @@ class MomentumPreflight:
     instruments: tuple[InstrumentHistory, ...]
     plans: tuple[WarmupPlan, ...]
     messages: tuple[str, ...] = ()
+    anchor: date | None = None
+    decision_instant: datetime | None = None
 
     @property
     def states(self) -> dict[str, str]:
@@ -145,6 +147,37 @@ def _first_trading_day(calendar: HolidayCalendar, start: date, end: date) -> dat
     return None
 
 
+def strategy_anchor(spec: StrategySpec) -> date | None:
+    """The strategy's first decision day: the earliest session of the union grid.
+
+    The engine evaluates the union of every instrument's trading calendar, so the
+    first decision it can take is the earliest session any market offers inside
+    ``[spec.start, spec.end]``.  A single-market strategy gets exactly its own
+    first session; a US+HK strategy gets the earlier of the two (the 2025 Lunar
+    New Year case: Hong Kong closed 01-29…01-31 while the US trades, so the
+    anchor is 01-29, not Hong Kong's 02-03).  Returns ``None`` when no market
+    trades inside the range.
+    """
+    earliest: date | None = None
+    for instrument in spec.universe:
+        calendar = _decision_calendar(instrument)
+        day = _first_trading_day(calendar, spec.start, spec.end)
+        if day is not None and (earliest is None or day < earliest):
+            earliest = day
+    return earliest
+
+
+def _last_trading_day_on_or_before(
+        calendar: HolidayCalendar, day: date, floor: date) -> date | None:
+    """The last session at or before ``day``, not earlier than ``floor``."""
+    cursor = day
+    while cursor >= floor:
+        if calendar.is_trading_day(cursor):
+            return cursor
+        cursor = cursor - timedelta(days=1)
+    return None
+
+
 def _walk_back(calendar: HolidayCalendar, last: date, count: int) -> date | None:
     """The first of ``count`` sessions ending at ``last`` (inclusive)."""
     if count <= 0:
@@ -162,11 +195,32 @@ def _walk_back(calendar: HolidayCalendar, last: date, count: int) -> date | None
     return last
 
 
-def plan_warmup(spec: StrategySpec, instrument: Instrument) -> WarmupPlan:
-    """Plan ``instrument``'s warm-up window on its own market calendar."""
+def plan_warmup(
+    spec: StrategySpec,
+    instrument: Instrument,
+    *,
+    anchor: date | None = None,
+) -> WarmupPlan:
+    """Plan ``instrument``'s warm-up window on its own market calendar.
+
+    ``anchor`` is the strategy-level first decision day
+    (:func:`strategy_anchor`).  When given, the back-walk starts from that market's
+    last session on or before the anchor — the same day the engine's decision
+    instant belongs to.  ``anchor=None`` keeps the historical behaviour (the
+    instrument's own first session) for callers that still need it.
+    """
     calendar = _decision_calendar(instrument)
     count = required_sessions(spec)
-    decision = _first_trading_day(calendar, spec.start, spec.end)
+    if anchor is None:
+        decision = _first_trading_day(calendar, spec.start, spec.end)
+    else:
+        # Warm-up deliberately reaches before spec.start: the floor only
+        # guards the walk, it never truncates the warm-up window.
+        decision = _last_trading_day_on_or_before(
+            calendar, anchor, date(2000, 1, 1))
+        if decision is None:
+            decision = _first_trading_day(calendar, anchor, spec.end)
+    decision_start = decision if anchor is None else anchor
     if decision is None:
         # No session inside the range: report the start itself and let the
         # preflight say the range is unusable, rather than guessing a session.
@@ -176,7 +230,7 @@ def plan_warmup(spec: StrategySpec, instrument: Instrument) -> WarmupPlan:
             first_session=spec.start,
             required_sessions=count,
             warmup_start=None,
-            decision_start=spec.start,
+            decision_start=spec.start if anchor is None else anchor,
             coverage=calendar_coverage(calendar, spec.start, spec.end),
             note="回測區間內沒有交易日",
         )
@@ -189,7 +243,7 @@ def plan_warmup(spec: StrategySpec, instrument: Instrument) -> WarmupPlan:
             first_session=decision,
             required_sessions=count,
             warmup_start=None,
-            decision_start=decision,
+            decision_start=decision_start,
             coverage=coverage,
             note="無法在日曆上回溯足夠的交易日",
         )
@@ -203,13 +257,15 @@ def plan_warmup(spec: StrategySpec, instrument: Instrument) -> WarmupPlan:
         first_session=decision,
         required_sessions=count,
         warmup_start=warmup_start,
-        decision_start=decision,
+        decision_start=decision_start,
         coverage=coverage,
     )
 
 
 def plan_warmups(spec: StrategySpec) -> tuple[WarmupPlan, ...]:
-    return tuple(plan_warmup(spec, item) for item in spec.universe)
+    """Plan every instrument against the strategy's single first decision day."""
+    anchor = strategy_anchor(spec)
+    return tuple(plan_warmup(spec, item, anchor=anchor) for item in spec.universe)
 
 
 def warmup_payload(spec: StrategySpec, plans: Sequence[WarmupPlan]) -> dict[str, object]:

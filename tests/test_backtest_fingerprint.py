@@ -275,7 +275,11 @@ class StrategyFxInputTests(unittest.TestCase):
         self.repository = Repository(Path(self._tmp.name) / "fx-inputs.db")
         self.addCleanup(self.repository.close)
         self.access = DataAccess(self.repository)
-        self.days = trading_days(12)
+        # 2025-01-09 was a US market holiday (national day of mourning);
+        # keep only real sessions so every fingerprint instant is open.
+        us_calendar = calendar_for("US")
+        self.days = [day for day in trading_days(15)
+                     if us_calendar.is_trading_day(day)][:12]
         self.us = us_instrument("LLY")
         self.repository.save_prices(price_series(self.us, self.days))
         self.spec = StrategySpec(

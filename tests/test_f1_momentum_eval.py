@@ -182,7 +182,8 @@ class MomentumEvaluationCase(unittest.TestCase):
         evaluation = self.evaluate(self.spec(aaa))
         signal = evaluation.signals[0]
         self.assertEqual(signal.history_status, HISTORY_INSUFFICIENT)
-        self.assertEqual(signal.visible_sessions, 10)
+        # 10 seeded weekdays, minus 2025-01-09 (US market holiday).
+        self.assertEqual(signal.visible_sessions, 9)
         self.assertEqual(signal.required_sessions, 21)
         self.assertEqual(signal.momentum, None)
 

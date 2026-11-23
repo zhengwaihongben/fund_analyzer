@@ -42,6 +42,7 @@ from fa.backtesting.warmup import (
     WarmupPlan,
     plan_warmups,
     required_sessions,
+    strategy_anchor,
 )
 from fa.config import PROJECT_ROOT
 from fa.data.database.repository import Repository
@@ -103,9 +104,9 @@ def preflight_momentum(
         raise TypeError(f"spec 必須是 StrategySpec: {spec!r}")
     if now is not None and (not isinstance(now, datetime) or now.tzinfo is None):
         raise ValueError("now 必須是帶時區的 datetime")
+    anchor = strategy_anchor(spec)
     plans = plan_warmups(spec)
     required = required_sessions(spec)
-    messages: list[str] = []
     if not required:
         return MomentumPreflight(
             strategy_ready=False,
@@ -113,12 +114,37 @@ def preflight_momentum(
             instruments=(),
             plans=plans,
             messages=("此策略不使用動能權重，沒有 warm-up 需求",),
+            anchor=anchor,
         )
+    if anchor is None:
+        return MomentumPreflight(
+            strategy_ready=False,
+            required_sessions=required,
+            instruments=(),
+            plans=plans,
+            messages=("回測區間內沒有任何市場交易日",),
+            anchor=None,
+        )
+    lag = _config_value("BACKTEST_DECISION_LAG_MINUTES", 30)
+    try:
+        instant = decision_instant(spec, anchor, lag_minutes=lag)
+    except ValueError as exc:              # pragma: no cover - anchor implies a session
+        return MomentumPreflight(
+            strategy_ready=False,
+            required_sessions=required,
+            instruments=(),
+            plans=plans,
+            messages=(f"無法計算策略錨點 {anchor.isoformat()} 的決策時點: {exc}",),
+            anchor=anchor,
+        )
+    messages: list[str] = [
+        f"策略錨點 {anchor.isoformat()}、as_of {instant.isoformat()}"
+        f"（required sessions {required}）"
+    ]
     path = Path(repository_path) if repository_path else DEFAULT_DATABASE
     repository = repository_factory(path)
     try:
         data_access = DataAccess(repository)
-        lag = _config_value("BACKTEST_DECISION_LAG_MINUTES", 30)
         histories: list[InstrumentHistory] = []
         for plan in plans:
             if not plan.ready:
@@ -135,24 +161,6 @@ def preflight_momentum(
                     required_sessions=required,
                     state=CALENDAR_FALLBACK,
                     message=plan.note or plan.coverage.describe(),
-                ))
-                continue
-            try:
-                instant = decision_instant(spec, plan.first_session, lag_minutes=lag)
-            except ValueError as exc:
-                histories.append(InstrumentHistory(
-                    ticker=plan.ticker,
-                    market=plan.market,
-                    historical_record_count=0,
-                    pit_visible_count=0,
-                    pit_visible_in_warmup=0,
-                    earliest_price_date=None,
-                    earliest_available_at=None,
-                    decision_start=plan.decision_start,
-                    warmup_start=plan.warmup_start,
-                    required_sessions=required,
-                    state=NO_HISTORICAL_RECORDS,
-                    message=str(exc),
                 ))
                 continue
             instrument = next(
@@ -172,12 +180,18 @@ def preflight_momentum(
         messages.append(
             "沒有任何標的能在第一個決策時點取得足夠的動能回看歷史，"
             "回測不會以全現金靜默結束，請先補齊歷史資料或縮短動能窗口")
+    elif len(ready) < len(histories):
+        messages.append(
+            f"只有 {len(ready)}/{len(histories)} 個標的在錨點具備足夠歷史；"
+            "引擎仍會以其餘標的計算動能")
     return MomentumPreflight(
-        strategy_ready=bool(ready),
+        strategy_ready=bool(histories) and len(ready) == len(histories),
         required_sessions=required,
         instruments=tuple(histories),
         plans=plans,
         messages=tuple(messages),
+        anchor=anchor,
+        decision_instant=instant,
     )
 
 

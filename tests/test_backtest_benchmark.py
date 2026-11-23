@@ -98,6 +98,12 @@ class BenchmarkTestCase(unittest.TestCase):
     def instant(self, day: date) -> datetime:
         return infer_availability(day, "US")[0]
 
+    def sessions(self) -> list[date]:
+        """Fixture days that are real US sessions (2025-01-09 is a holiday)."""
+        from fa.utils.calendars import calendar_for
+        us = calendar_for("US")
+        return [day for day in self.days if us.is_trading_day(day)]
+
 
 class BenchmarkPitTests(BenchmarkTestCase):
     """Review P1-6: the curve never borrows a bar from the future."""
@@ -184,9 +190,9 @@ class BenchmarkFingerprintTests(BenchmarkTestCase):
         self.save_prices("SPX", "US", "GBP", [100.0] * 6)
         self.save_fx("GBP", {day: 8.0 for day in self.days})
         series = self.curve()
-        self.assertEqual(len(series.fx_rows), len(self.days))
+        self.assertEqual(len(series.fx_rows), len(self.sessions()))
         fx_rows = [row for row in series.rows() if row.get("kind") == "benchmark_fx"]
-        self.assertEqual(len(fx_rows), len(self.days))
+        self.assertEqual(len(fx_rows), len(self.sessions()))
         self.assertTrue(all(row["rate"] == 8.0 for row in fx_rows))
         with_benchmark = self._fingerprint(self.days)
         without = data_fingerprint(self.spec, self.access, sessions=tuple(self.days),
@@ -204,7 +210,7 @@ class BenchmarkFingerprintTests(BenchmarkTestCase):
     def test_a_shared_currency_keeps_every_consumed_rate(self) -> None:
         self.save_prices("SPY", "US", "USD", [100.0] * 6)
         series = self.curve()
-        self.assertEqual(len(series.fx_rows), len(self.days))
+        self.assertEqual(len(series.fx_rows), len(self.sessions()))
         for row in series.fx_rows:
             self.assertEqual(row["currency"], "USD")
             self.assertIsNotNone(row["rate"])
@@ -224,7 +230,7 @@ class BenchmarkFingerprintTests(BenchmarkTestCase):
         self.assertEqual(rows[0], {"benchmark": "SPY", "market": "US",
                                    "currency": "USD"})
         prices = [row for row in rows if row.get("kind") == "benchmark_price"]
-        self.assertEqual(len(prices), len(self.days))
+        self.assertEqual(len(prices), len(self.sessions()))
         for row in prices:
             self.assertEqual(row["price_source"], "close")
             self.assertEqual(row["price"], row["close"])

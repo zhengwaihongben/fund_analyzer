@@ -22,8 +22,9 @@ from datetime import date
 import json
 from typing import Any, Iterable, Mapping, Sequence
 
+import json
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 from fa.application import backtesting as service
 from fa.backtesting.models import (
@@ -380,6 +381,22 @@ def _run_job(reporter, form_values: Mapping[str, Any],
     return outcome
 
 
+def _preflight_job(reporter, form_values: Mapping[str, Any],
+                   repository_path: str | None):
+    """Check momentum history only — no run, no write, no estimator."""
+    form = BacktestForm(**form_values)
+    spec = form.to_spec()
+    reporter.report("檢查動能歷史…")
+    return service.preflight_momentum(spec, repository_path)
+
+
+def _form_key(form: BacktestForm) -> str:
+    """Stable snapshot of the form, so a stale preflight is never reused."""
+    return json.dumps(
+        {key: getattr(form, key) for key in form.__dataclass_fields__},
+        sort_keys=True, default=str)
+
+
 class BacktestWindow(tk.Toplevel):
     """Strategy configuration + persisted results."""
 
@@ -393,6 +410,8 @@ class BacktestWindow(tk.Toplevel):
         self.on_close = on_close
         self.state = IDLE_STATE
         self.result: service.BacktestRunResult | None = None
+        self.preflight = None
+        self._preflight_key: str | None = None
         self.worker = WorkerBridge(self)
         self._closed = False
         self.entries: dict[str, ttk.Entry] = {}
@@ -432,6 +451,9 @@ class BacktestWindow(tk.Toplevel):
         self.run_button = ttk.Button(actions, text="執行回測",
                                      command=self.submit)
         self.run_button.pack(side="left", padx=4, pady=4)
+        self.preflight_button = ttk.Button(
+            actions, text="資料預檢", command=self.start_preflight)
+        self.preflight_button.pack(side="left", padx=4, pady=4)
         self.status_var = tk.StringVar(value="Idle")
         ttk.Label(actions, textvariable=self.status_var).pack(side="left", padx=10)
 
@@ -457,6 +479,8 @@ class BacktestWindow(tk.Toplevel):
              "匯率來源", "成交額", "佣金", "滑價", "匯差", "淨額", "原因"),
             (100, 80, 60, 100, 90, 80, 80, 80, 110, 80, 80, 80, 110, 140))
         self.anomaly_text = self._text_tab("異常")
+        self.preflight_text = self._text_tab("資料預檢")
+        self._fill_text(self.preflight_text, [("狀態", "尚未預檢")])
         for key in ("weighting", "cost_mode"):
             self.vars[key].trace_add("write", lambda *_: self._sync_field_state())
         self._sync_field_state()
@@ -547,6 +571,15 @@ class BacktestWindow(tk.Toplevel):
         except BacktestSpecError as exc:
             self.status_var.set(f"設定錯誤：{exc}")
             return
+        key = _form_key(form)
+        if (self.preflight is not None and self._preflight_key == key
+                and not self.preflight.strategy_ready):
+            if not messagebox.askyesno(
+                    "預檢未通過",
+                    "策略在第一個決策時點缺少足夠的動能歷史，"
+                    "引擎會中止且不會建立回測結果。\n\n仍要執行嗎？"):
+                self.status_var.set("已取消：預檢未通過")
+                return
         self.state = RUNNING_STATE
         self.status_var.set("Running 執行中…")
         self.run_button.state(["disabled"])
@@ -557,6 +590,67 @@ class BacktestWindow(tk.Toplevel):
             on_result=self._on_result,
             on_progress=self._on_progress,
         )
+
+    # -- preflight ----------------------------------------------------
+    def start_preflight(self) -> None:
+        """Run the read-only data preflight in the shared worker."""
+        if self._closed or self.state == RUNNING_STATE or self.worker.is_running:
+            return
+        try:
+            form = self.form_values()
+            form.to_spec()
+        except BacktestSpecError as exc:
+            self.status_var.set(f"設定錯誤：{exc}")
+            return
+        self.preflight_button.state(["disabled"])
+        self.status_var.set("檢查資料中…")
+        self.worker.submit(
+            _preflight_job,
+            {key: getattr(form, key) for key in form.__dataclass_fields__},
+            self.repository_path,
+            on_result=self._on_preflight,
+        )
+
+    def _on_preflight(self, ok: bool, payload: Any) -> None:
+        if self._closed:
+            return
+        self.preflight_button.state(["!disabled"])
+        if not ok:
+            self.preflight = None
+            self._preflight_key = None
+            self.status_var.set(f"預檢失敗：{type(payload).__name__}: {payload}")
+            self._fill_text(self.preflight_text,
+                            [("狀態", "預檢失敗，未取得結果")])
+            return
+        self.preflight = payload
+        try:
+            self._preflight_key = _form_key(self.form_values())
+        except BacktestSpecError:
+            self._preflight_key = None
+        self.status_var.set(
+            "預檢通過" if payload.strategy_ready else "預檢未通過")
+        self._render_preflight(payload)
+
+    def _render_preflight(self, preflight) -> None:
+        header = ("預檢通過" if preflight.strategy_ready
+                  else "預檢未通過：引擎會在第一個決策日中止")
+        lines: list[tuple[str, str]] = [("狀態", header)]
+        lines.append(("策略錨點",
+                      preflight.anchor.isoformat() if preflight.anchor else "—"))
+        lines.append(("as_of",
+                      preflight.decision_instant.isoformat()
+                      if preflight.decision_instant else "—"))
+        lines.append(("required sessions", str(preflight.required_sessions)))
+        for item in preflight.instruments:
+            lines.append((
+                item.ticker,
+                f"{item.market} · {item.state} · "
+                f"{item.pit_visible_in_warmup}/{item.required_sessions}"
+                f" · warm-up {item.warmup_start.isoformat() if item.warmup_start else '—'}"
+                + (f" · {item.message}" if item.message else "")))
+        for index, message in enumerate(preflight.messages, start=1):
+            lines.append((f"訊息 {index}", message))
+        self._fill_text(self.preflight_text, lines)
 
     def _on_progress(self, payload: Any) -> None:
         if not self._closed:

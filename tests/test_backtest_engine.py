@@ -153,9 +153,15 @@ class GridAndValuationTests(unittest.TestCase):
     def test_eng_01_session_grid_covers_the_requested_window(self):
         spec = make_spec(sessions=20)
         result = run_engine(spec, self.data)
+        from fa.utils.calendars import calendar_for
+        us, hk = calendar_for("US"), calendar_for("HK")
+        # The grid is the union of the venues' sessions; 2025-01-09 is a US
+        # holiday but Hong Kong trades, so it stays in the union.
+        expected = [day for day in trading_days(20)
+                    if us.is_trading_day(day) or hk.is_trading_day(day)]
         sessions = [point.session for point in result.equity_curve]
-        self.assertEqual(sessions, trading_days(20))
-        self.assertEqual(len(result.equity_curve), 20)
+        self.assertEqual(sessions, expected)
+        self.assertEqual(len(result.equity_curve), len(expected))
 
     def test_eng_18_equity_curve_is_cash_plus_holdings(self):
         result = run_engine(make_spec(sessions=30), self.data)
@@ -342,7 +348,7 @@ class CorporateActionTests(unittest.TestCase):
         points = [
             raw_price_point(day, 100.0, ticker="AAA",
                             dividend=(1.0 if day == days[2] else None),
-                            split=(2.0 if day == days[3] else None))
+                            split=(2.0 if day == days[4] else None))
             for day in days
         ]
         self.repository.save_prices(PriceSeries.from_points(
