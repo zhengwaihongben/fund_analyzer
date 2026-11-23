@@ -1,12 +1,14 @@
 diff --git a/.gitattributes b/.gitattributes
 new file mode 100644
-index 0000000..f403ac4
+index 0000000..1f835ba
 --- /dev/null
 +++ b/.gitattributes
-@@ -0,0 +1,4 @@
+@@ -0,0 +1,6 @@
 +# Review checksums are recorded in the repository, never inside the archive
 +# (a ZIP cannot carry a digest of itself).
-+SHA256SUMS_F1-*.txt export-ignore
++# Only the checksum of the archive being built is excluded; earlier
++# checksums travel with the tree.
++SHA256SUMS_F1-3C.txt export-ignore
 +fund_analyzer_F1-*_review.zip export-ignore
 diff --git a/.gitignore b/.gitignore
 index e6916cb..34f7323 100644
@@ -25,8 +27,424 @@ index e6916cb..34f7323 100644
 -README_F1-3B.txt
 diff --git a/CHANGES_F1-3C.diff b/CHANGES_F1-3C.diff
 new file mode 100644
-index 0000000..fb2005f
-Binary files /dev/null and b/CHANGES_F1-3C.diff differ
+index 0000000..7ee635e
+--- /dev/null
++++ b/CHANGES_F1-3C.diff
+@@ -0,0 +1,414 @@
++diff --git a/.gitattributes b/.gitattributes
++new file mode 100644
++index 0000000..f403ac4
++--- /dev/null
+++++ b/.gitattributes
++@@ -0,0 +1,4 @@
+++# Review checksums are recorded in the repository, never inside the archive
+++# (a ZIP cannot carry a digest of itself).
+++SHA256SUMS_F1-*.txt export-ignore
+++fund_analyzer_F1-*_review.zip export-ignore
++diff --git a/.gitignore b/.gitignore
++index e6916cb..34f7323 100644
++--- a/.gitignore
+++++ b/.gitignore
++@@ -61,8 +61,6 @@ _scratch/
++ # 保留空的 cache 目錄
++ !data/cache/.gitkeep
++ 
++-# F1 review delivery artefacts (built from git archive)
+++# F1 review archives are built from git archive; their companion diff and
+++# README files are tracked so the archive itself can carry them.
++ fund_analyzer_F1-*_review.zip
++-SHA256SUMS_F1-*.txt
++-CHANGES_*.diff
++-README_F1-3B.txt
++diff --git a/CHANGES_F1-3C.diff b/CHANGES_F1-3C.diff
++new file mode 100644
++index 0000000..fb2005f
++Binary files /dev/null and b/CHANGES_F1-3C.diff differ
++diff --git a/README_F1-3B.txt b/README_F1-3B.txt
++new file mode 100644
++index 0000000..0240639
++--- /dev/null
+++++ b/README_F1-3B.txt
++@@ -0,0 +1,8 @@
+++Stage F1-3B review package
+++commit: b2a6eff
+++changed files: fa/backtesting/engine.py (guard, flag, error),
+++  tests/test_f1_momentum_engine_guard.py (new, 19 tests),
+++  tests/test_backtest_engine.py and tests/test_backtest_pit_coverage.py
+++  (two superseded expectations updated),
+++  docs/development/v24_evidence/F1-3B.md (new evidence).
+++scope: engine only; no preflight, DataAccess, GUI, cost or spec changes.
++diff --git a/README_F1-3C.txt b/README_F1-3C.txt
++new file mode 100644
++index 0000000..baf9293
++--- /dev/null
+++++ b/README_F1-3C.txt
++@@ -0,0 +1,32 @@
+++F1-3C review package
+++====================
+++This archive is a plain ``git archive`` of the packaging commit on branch
+++``main``.  It contains the implementation and evidence of Stage F1-3C:
+++
+++  fa/backtesting/momentum_observations.py   new shared observation predicate
+++  fa/backtesting/engine.py                  evaluation + anomaly de-duplication
+++  fa/backtesting/data_access.py             warm-up count uses the predicate
+++  fa/application/backtesting.py             accurate preflight docstring
+++  tests/test_f1_momentum_observations.py    12 tests (B19b real data, B20..B30)
+++  docs/development/v24_evidence/F1-3.md     consolidated Stage F1-3 evidence
+++  docs/development/v24_evidence/F1-3B.md    accepted batch record
+++  docs/development/v24_evidence/F1-3C.md    batch record
+++
+++Companion files in the archive root:
+++
+++  CHANGES_F1-3C.diff  - the net diff of the whole F1-3C rework
+++                        (git diff 838a5b6..packaging commit)
+++  README_F1-3C.txt    - this file
+++
+++Verification in the tree at that commit (Python 3.10.9):
+++
+++  python -m unittest tests.test_f1_momentum_observations      -> 12 tests OK
+++  focused regression (7 modules)                              -> 126 tests OK
+++  python -m unittest discover -s tests -t .                   -> 1217 tests OK (92.7 s)
+++  python -m compileall -q fa tests scripts fund_analyzer.py \
+++      fund_analyzer_gui.py                                    -> exit 0
+++  git diff --check (new files staged with git add -N)         -> exit 0
+++
+++A ZIP cannot contain its own SHA-256; the digest is recorded in
+++``SHA256SUMS_F1-3C.txt`` in the source repository at the commit that
+++follows this packaging commit.
++diff --git a/SHA256SUMS_F1-3B.txt b/SHA256SUMS_F1-3B.txt
++new file mode 100644
++index 0000000..822648a
++--- /dev/null
+++++ b/SHA256SUMS_F1-3B.txt
++@@ -0,0 +1 @@
+++84dfb13a6607168d7254b70add5ced1cb267a187981af76f8097fbda63dfaf59  fund_analyzer_F1-3B_review.zip
++diff --git a/SHA256SUMS_F1-3C.txt b/SHA256SUMS_F1-3C.txt
++new file mode 100644
++index 0000000..41d3b7b
++--- /dev/null
+++++ b/SHA256SUMS_F1-3C.txt
++@@ -0,0 +1 @@
+++b970c80da23d9d24bf034986a3d1352e52abd03b276fa9ef87b7ffd2ff8d88c3  fund_analyzer_F1-3C_review.zip
++diff --git a/docs/development/v24_evidence/F1-3.md b/docs/development/v24_evidence/F1-3.md
++new file mode 100644
++index 0000000..6b56392
++--- /dev/null
+++++ b/docs/development/v24_evidence/F1-3.md
++@@ -0,0 +1,81 @@
+++# F1-3 — momentum engine guard, valid observations and preflight alignment
+++
+++Status: **F1-3A accepted, F1-3B accepted, F1-3C delivered 2026-11-23 and awaiting review.**
+++Specification: `docs/technical_specification/V2/12_f1_momentum_engine_guard.md`.
+++This file is the single evidence entry point required by spec §12 and §14; the
+++per-batch files (`F1-3B.md`, `F1-3C.md`) carry the implementation detail.
+++
+++## 1. Why the stage exists
+++
+++A Momentum strategy that starts before the stored PIT history reaches
+++`window + 1` valid sessions used to end as a silent all-cash backtest, and the
+++error "no price is public yet" was indistinguishable from "the vendor has no
+++rows".  F1-3 separates those states and refuses to promise a result it cannot
+++compute.
+++
+++## 2. Batches
+++
+++| Batch | Scope | State |
+++| --- | --- | --- |
+++| F1-3A | pure evaluation surface `evaluate_momentum_signals()`, two-dimension states (`coverage_state` × `signal_state`), ordered price rule, history status | **accepted** (commit `084dc7b`, price-rule fix `63d948f`) |
+++| F1-3B | first-decision guard `MomentumHistoryUnavailableError`, per-run `_has_valid_momentum_decision`, later-decision retention (`None` + `momentum-decision-skipped`), pending-order ordering | **accepted** (commit `b2a6eff`) |
+++| F1-3C | one shared valid-observation predicate (`momentum_observations.collect_observations`) used by the engine and `inspect_price_history()`, session filter, revision de-duplication, price validity, anomaly reporting, data-caused skip test | **delivered** (rework commit below) |
+++| F1-3D | preflight/decision-instant alignment and GUI surface | not started |
+++
+++## 3. Behaviour contract
+++
+++| Situation | Engine result |
+++| --- | --- |
+++| first momentum decision, no usable history anywhere | raise `MomentumHistoryUnavailableError`; no run, trades or equity curve is persisted |
+++| first momentum decision, at least one instrument ready | normal weights (or all-cash when every ready momentum is ≤ 0) |
+++| later decision, all instruments insufficient | no rebalance, positions kept, anomaly `momentum-decision-skipped: <session>` |
+++| later decision, valid but non-positive momentum | valid all-cash decision — **not** an anomaly |
+++| venue closed inside the union grid | skipped quietly; a closed venue is never asked for a price |
+++
+++Observation rules (F1-3C §2): session of the instrument's own market, finite and
+++strictly positive price, `adj_close` decides when present (invalid ⇒ excluded, no
+++fallback), missing `adj_close` ⇒ `close` + one `raw-price-fallback`, one row per
+++date.
+++
+++## 4. Test inventory
+++
+++| File | Tests | Covers |
+++| --- | --- | --- |
+++| `tests/test_f1_warmup.py` | 32 | holiday tables 2023–2026, coverage/`calendar-fallback`, warm-up planning, preflight states, fingerprint |
+++| `tests/test_f1_momentum_eval.py` | 18 | F1-B08…B13 evaluation surface, history statuses, purity, price rule (B45/B46) |
+++| `tests/test_f1_momentum_engine_guard.py` | 19 | F1-B01…B07 guard, B14…B19 retention, B40…B44 runner, B48 per-run flag |
+++| `tests/test_f1_momentum_observations.py` | 12 | B19b pending order over a data-caused skip, B20…B30 observation rules, duplicate-date and summary helpers |
+++
+++## 5. Verification (2026-11-23, Python 3.10.9)
+++
+++| Command | Result |
+++| --- | --- |
+++| `python -m unittest tests.test_f1_momentum_observations` | `Ran 12 tests … OK` |
+++| four F1 modules (`f1_warmup`, `f1_momentum_eval`, `f1_momentum_engine_guard`, `f1_momentum_observations`) | part of the 126-test focused run below |
+++| focused regression: `test_f1_warmup test_f1_momentum_eval test_f1_momentum_engine_guard test_f1_backtest_engine test_backtest_runner test_backtest_pit_coverage` | `Ran 126 tests … OK` |
+++| `python -m unittest discover -s tests -t .` | `Ran 1217 tests … OK` |
+++| `python -m compileall -q fa tests scripts fund_analyzer.py fund_analyzer_gui.py` | exit 0 |
+++| `git diff --check` (new files staged with `git add -N`) | exit 0 |
+++
+++## 6. Delivery record
+++
+++| Batch | Commit | Archive | SHA-256 |
+++| --- | --- | --- | --- |
+++| F1-3A (fixed) | `63d948f` | `fund_analyzer_F1-3A_review.zip` | `9A56327816B9DB55C8945AD28147D6E09F675B3E596597C3BCCF5A8AFBF7D375` |
+++| F1-3B | `b2a6eff` | `fund_analyzer_F1-3B_review.zip` | `84dfb13a6607168d7254b70add5ced1cb267a187981af76f8097fbda63dfaf59` |
+++| F1-3C | the commit described in `README_F1-3C.txt` | `fund_analyzer_F1-3C_review.zip` | recorded in `SHA256SUMS_F1-3C.txt` at the closing commit |
+++
+++Every archive is a plain `git archive` of its commit plus the companion
+++`CHANGES_<commit>.diff` and `README_<batch>.txt`; the checksum file is tracked
+++separately because a ZIP cannot contain its own digest.
+++
+++## 7. Known limits
+++
+++- `visible_sessions` counts every valid observation visible at the decision
+++  instant; the preflight counts only the warm-up window.  Same predicate,
+++  different spans — documented in `F1-3C.md` §3/§6.
+++- Holiday tables cover 2023–2026 only; any warm-up reaching an earlier year is
+++  refused as `calendar-fallback` before a session count is promised.
+++- Revision de-duplication assumes `prices_as_of()` returns one row per date.
+++- F1-3D (preflight/GUI alignment) is not started; no GUI surface reads the new
+++  states yet.
++diff --git a/docs/development/v24_evidence/F1-3B.md b/docs/development/v24_evidence/F1-3B.md
++index baa1362..7b1a50d 100644
++--- a/docs/development/v24_evidence/F1-3B.md
+++++ b/docs/development/v24_evidence/F1-3B.md
++@@ -1,6 +1,7 @@
++ # F1-3B — momentum engine guard and later-decision retention
++ 
++-Status: **delivered 2026-11-23**, pending independent review.
+++Status: **delivered 2026-11-23, accepted** (review m15245).  Kept as the batch
+++record; the consolidated Stage F1-3 evidence is `F1-3.md`.
++ Batch authority: m15103 (`Stage F1-3B`), on top of the accepted F1-3A
++ evaluation surface.
++ 
++@@ -94,7 +95,7 @@ temporary SQLite file.
++ | --- | --- |
++ | Full suite | `Ran 1205 tests in 127.770s` — `OK` (Python 3.10.9) |
++ | Commit | recorded by `git rev-parse --short HEAD`; the unified diff is saved next to the archive as `CHANGES_<commit>.diff` (the ZIP itself is a `git archive`, so it carries no `.diff`) |
++-| Review archive | `fund_analyzer_F1-3B_review.zip` + `SHA256SUMS_F1-3B.txt` (entries/size/SHA-256 in the delivery message) |
+++| Review archive | `fund_analyzer_F1-3B_review.zip` + `SHA256SUMS_F1-3B.txt` (289 entries / 2,962,931 B / `84dfb13a…dfaf59`) — the checksum file is tracked from 2026-11-24 on |
++ 
++ ## 7. Known limits and follow-ups (owned by later batches)
++ 
++diff --git a/docs/development/v24_evidence/F1-3C.md b/docs/development/v24_evidence/F1-3C.md
++index 8f8c068..b8446e2 100644
++--- a/docs/development/v24_evidence/F1-3C.md
+++++ b/docs/development/v24_evidence/F1-3C.md
++@@ -56,7 +56,8 @@ preflight counts only the window it planned.
++ | F1-B27 | `test_b27_each_market_filters_with_its_own_calendar` | the same date is a session for HK and a holiday for the US, and both helpers agree |
++ | F1-B28 | `test_b28_a_closed_market_session_is_not_demanded` | a venue closed inside the union grid never triggers a missing price |
++ | F1-B29 | `test_b29_preflight_and_engine_use_the_same_first_instant` | preflight decision date and engine instant agree; counts agree |
++-| F1-B19b | `test_b19b_a_pending_order_not_yet_due_survives_a_skipped_decision` | with `execution_lag_sessions=2`, a pending order not yet due survives an intervening `all_insufficient` decision and executes on its original session |
+++| F1-B19b | `test_b19b_a_pending_order_not_yet_due_survives_a_skipped_decision` | with `execution_lag_sessions=2`, rows up to the first decision are **really deleted** (ingestion rollback) so the engine itself evaluates `all_insufficient`; the pending order survives and executes on its original session |
+++| — | `test_duplicate_dates_are_one_observation_and_reported` | duplicate rows are one observation plus a `duplicate-date` exclusion, and `observation_summary()` renders the count |
++ 
++ ## 5. Verification
++ 
++@@ -78,8 +79,13 @@ temporary SQLite file.
++   window filter removed; `pit_visible_in_warmup` is the observation count.
++ - The engine's `visible_sessions` and the preflight's window count use the same
++   predicate but different spans (see §3); no code path compares them directly.
++-- Holiday tables cover 2023–2026 (F1-2); a warm-up reaching an uncovered year is
++-  refused as `calendar-fallback` before any count is promised.
+++- Holiday tables cover 2023–2026 (F1-2).  With an **empty** database the first
+++  error is missing data, not a calendar problem: a 2024 start reports
+++  `no_historical_records` with 「資料庫沒有 2023-12-04 至 2024-01-03 的歷史價格」
+++  and the message does not mention the warm-up back-walk.  `calendar-fallback`
+++  is what a *preflight* returns when the plan itself cannot be trusted — a
+++  warm-up start in an uncovered year such as 2022 (F1-A13) — and
+++  `run_backtest()` refuses that plan with a `ValueError` about the calendar.
++ - Revision de-duplication relies on `prices_as_of()` returning one row per date;
++   if a future read path returns several versions, the helper keeps the first and
++   records `duplicate-date` rather than guessing which one is correct.
++diff --git a/fa/application/backtesting.py b/fa/application/backtesting.py
++index ffe116d..a825ba9 100644
++--- a/fa/application/backtesting.py
+++++ b/fa/application/backtesting.py
++@@ -88,9 +88,12 @@ def preflight_momentum(
++     """Inspect warm-up history for every instrument **without** running a backtest.
++ 
++     Read-only: the repository is opened and closed here, no price is written and
++-    no run is created.  The decision instant is the first session's
++-    ``close + DECISION_LAG`` — the same rule the engine uses — so "ready" means
++-    "the engine could compute a signal there", not "the data exists somewhere".
+++    no run is created.  The decision instant comes from ``decision_instant()``
+++    (the last market close of that session plus ``DECISION_LAG``), the same
+++    helper ``_Engine._decision_instant()`` calls, so "ready" means "the engine
+++    could compute a signal there", not "the data exists somewhere".  The warm-up
+++    count itself uses ``collect_observations()`` — the same predicate the
+++    engine's momentum evaluation uses.
++ 
++     A calendar year without a verified holiday table turns the plan into
++     ``calendar-fallback`` for that instrument: no session count is promised
++diff --git a/fa/backtesting/engine.py b/fa/backtesting/engine.py
++index 1843671..e0ae81c 100644
++--- a/fa/backtesting/engine.py
+++++ b/fa/backtesting/engine.py
++@@ -249,7 +249,12 @@ def _history_status(data_access, instrument, as_of, visible: int,
++ 
++ 
++ def _momentum_price(point) -> float | None:
++-    """The momentum observation price (F1-3A §5.3).
+++    """Single-point price under the momentum rule (F1-3A §5.3).
+++
+++    **Test double — production does not call this.**  The live rule is
+++    ``fa.backtesting.momentum_observations.collect_observations``; this mirror
+++    only keeps the F1-3B per-point price tests meaningful.  Keep the two in step
+++    or delete both together.
++ 
++     ``adj_close`` is preferred.  The rules are ordered and not a fallback
++     chain: when ``adj_close`` is present it decides the observation, and an
++@@ -393,6 +398,9 @@ class _Engine:
++         # F1-3C: raw-price fallback is reported once per ticker, like the
++         # corporate-action raw mode above.
++         self._reported_momentum_raw: set[str] = set()
+++        # F1-3C: non-session / invalid-price rows are reported once per
+++        # (ticker, kind, date) instead of at every decision.
+++        self._reported_momentum_exclusions: set[tuple[str, str, date]] = set()
++ 
++         self._point_cache: dict[tuple[str, date], object] = {}
++         self._fx_cache: dict[tuple[str, date], tuple[float, date] | None] = {}
++@@ -606,6 +614,10 @@ class _Engine:
++         """
++         evaluation = self._evaluate_momentum_signals(session)
++         for ticker, exclusion in evaluation.exclusions:
+++            key = (ticker, exclusion.kind, exclusion.price_date)
+++            if key in self._reported_momentum_exclusions:
+++                continue
+++            self._reported_momentum_exclusions.add(key)
++             if exclusion.kind == NON_SESSION:
++                 self._anomaly(
++                     f"momentum-non-session-price-excluded: {ticker} "
++diff --git a/tests/test_f1_momentum_observations.py b/tests/test_f1_momentum_observations.py
++index 547d09b..d7f4841 100644
++--- a/tests/test_f1_momentum_observations.py
+++++ b/tests/test_f1_momentum_observations.py
++@@ -12,18 +12,12 @@ import unittest
++ from datetime import date, datetime, timedelta, timezone
++ from pathlib import Path
++ from tempfile import TemporaryDirectory
++-from unittest import mock
++ 
++ from fa.application.backtesting import preflight_momentum
++-from fa.backtesting import engine as engine_module
++ from fa.backtesting.data_access import DataAccess
++ from fa.backtesting.engine import (
++-    COVERAGE_ALL_INSUFFICIENT,
++     HISTORY_INSUFFICIENT,
++     MOMENTUM_INSUFFICIENT,
++-    SIGNAL_UNAVAILABLE,
++-    MomentumEvaluation,
++-    MomentumInstrumentSignal,
++     evaluate_momentum_signals,
++     run_engine,
++ )
++@@ -31,6 +25,7 @@ from fa.backtesting.models import Instrument, RebalanceRule, StrategySpec, Weigh
++ from fa.backtesting.momentum_observations import (
++     NON_SESSION,
++     collect_observations,
+++    observation_summary,
++     required_observations,
++ )
++ from fa.backtesting.runner import decision_instant
++@@ -284,36 +279,71 @@ class ObservationCase(unittest.TestCase):
++         self.assertEqual(history.pit_visible_in_warmup, signal.visible_sessions)
++         self.assertTrue(preflight.strategy_ready)
++ 
+++    # ------------------------------------------------------- extra helpers
+++    def test_duplicate_dates_are_one_observation_and_reported(self) -> None:
+++        instrument = self.seed(days=DAYS[:5])
+++        points = self.repository.load_prices("AAA").points
+++        duplicated = [*points, points[2]]
+++        observations = collect_observations(
+++            instrument, duplicated, session=points[-1].price_date,
+++            calendar=calendar_for("US"))
+++        self.assertEqual(observations.count, 5)
+++        kinds = [item.kind for item in observations.exclusions]
+++        self.assertIn("duplicate-date", kinds)
+++        self.assertIn("5 observations", observation_summary(observations.observations))
+++
+++    def test_excluded_rows_are_reported_once_per_date(self) -> None:
+++        """A holiday row seen at several decisions yields one anomaly, not one per day."""
+++        instrument = self.seed(days=DAYS)
+++        spec = self.spec(instrument, start=date(2025, 1, 6),
+++                         end=date(2025, 1, 31), frequency="daily")
+++        result = run_engine(spec, self.access)
+++        holiday = date(2024, 12, 25)      # a US holiday inside the seeded weekdays
+++        matches = [item for item in result.anomalies
+++                   if item.startswith("momentum-non-session-price-excluded: AAA")
+++                   and holiday.isoformat() in item]
+++        self.assertEqual(len(matches), 1, matches)
+++
++     # ------------------------------------------------------------------ B19b
++     def test_b19b_a_pending_order_not_yet_due_survives_a_skipped_decision(
++             self) -> None:
++         instrument = self.seed(days=DAYS)
++         spec = self.spec(instrument, start=date(2025, 1, 6),
++                          end=date(2025, 1, 21), frequency="daily")
++-        skipped = date(2025, 1, 7)
++-        unav = MomentumEvaluation(
++-            signals=(MomentumInstrumentSignal(
++-                ticker="AAA", market="US", signal_state=MOMENTUM_INSUFFICIENT,
++-                history_status=HISTORY_INSUFFICIENT, visible_sessions=10,
++-                required_sessions=21, momentum=None, raw_weight=None),),
++-            coverage_state=COVERAGE_ALL_INSUFFICIENT,
++-            signal_state=SIGNAL_UNAVAILABLE, target_weights=None)
++-        real = engine_module.evaluate_momentum_signals
+++        first, skipped, due = date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)
+++        repository = self.repository
+++
+++        class RolledBackAccess(DataAccess):
+++            """Real queries; the database itself loses the old history once.
++ 
++-        def fake(spec_, access_, session, **kwargs):
++-            if session == skipped:
++-                return unav
++-            return real(spec_, access_, session, **kwargs)
+++            This models an ingestion rollback: after the first decision the rows
+++            up to that session are really deleted, so the engine's own
+++            evaluation finds one visible observation at the next decision and
+++            reports ``all_insufficient``.  Nothing patches the evaluator.
+++            """
++ 
++-        with mock.patch.object(engine_module, "evaluate_momentum_signals", fake):
++-            result = run_engine(spec, self.access, execution_lag_sessions=2)
+++            dropped = False
+++
+++            def prices(self_inner, instrument_, as_of, start=None, end=None):
+++                if not self_inner.dropped and as_of.date() > first:
+++                    repository._conn.execute(
+++                        "DELETE FROM market_prices "
+++                        "WHERE ticker = ? AND price_date <= ?",
+++                        (instrument_.ticker, first.isoformat()))
+++                    repository._conn.commit()
+++                    self_inner.dropped = True
+++                return super().prices(instrument_, as_of, start=start, end=end)
+++
+++        access = RolledBackAccess(repository)
+++        result = run_engine(spec, access, execution_lag_sessions=2)
++         self.assertTrue(result.trades)
++         sessions = {trade.session for trade in result.trades}
++-        self.assertIn(date(2025, 1, 8), sessions)
+++        self.assertIn(due, sessions)
++         self.assertNotIn(skipped, sessions)
++-        self.assertTrue(any("momentum-decision-skipped: 2025-01-07" in item
+++        self.assertTrue(any(f"momentum-decision-skipped: {skipped}" in item
++                             for item in result.anomalies))
++-
+++        self.assertTrue(any("all instruments have insufficient PIT-visible"
+++                            in item for item in result.anomalies))
++ 
++ if __name__ == "__main__":
++     unittest.main()
 diff --git a/README_F1-3B.txt b/README_F1-3B.txt
 new file mode 100644
 index 0000000..0240639
@@ -43,42 +461,40 @@ index 0000000..0240639
 +scope: engine only; no preflight, DataAccess, GUI, cost or spec changes.
 diff --git a/README_F1-3C.txt b/README_F1-3C.txt
 new file mode 100644
-index 0000000..baf9293
+index 0000000..37885bc
 --- /dev/null
 +++ b/README_F1-3C.txt
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,30 @@
 +F1-3C review package
-+====================
-+This archive is a plain ``git archive`` of the packaging commit on branch
-+``main``.  It contains the implementation and evidence of Stage F1-3C:
 +
-+  fa/backtesting/momentum_observations.py   new shared observation predicate
-+  fa/backtesting/engine.py                  evaluation + anomaly de-duplication
-+  fa/backtesting/data_access.py             warm-up count uses the predicate
-+  fa/application/backtesting.py             accurate preflight docstring
-+  tests/test_f1_momentum_observations.py    12 tests (B19b real data, B20..B30)
-+  docs/development/v24_evidence/F1-3.md     consolidated Stage F1-3 evidence
-+  docs/development/v24_evidence/F1-3B.md    accepted batch record
-+  docs/development/v24_evidence/F1-3C.md    batch record
++Source commit : 8d1832b (implementation) / 84e549e (evidence counts)
++Archive       : fund_analyzer_F1-3C_review.zip, built with `git archive` from the
++                packaging commit that follows 84e549e.
++Contents      : the full source tree plus CHANGES_F1-3C.diff (net diff 838a5b6..8d1832b)
++                and README_F1-3C.txt (this file).
 +
-+Companion files in the archive root:
++What changed since the rejected package
++ 1. tests/test_f1_momentum_observations.py - F1-B19b now causes the insufficiency
++    with real data (RolledBackAccess deletes the pre-start rows once), and the
++    new test pins one anomaly per (ticker, kind, date).
++ 2. docs/development/v24_evidence/F1-3.md - consolidated F1-3A/B/C evidence.
++ 3. SHA256SUMS_F1-3B.txt is tracked; .gitignore no longer hides delivery files.
++ 4. fa/application/backtesting.py - docstring states the shared decision_instant
++    predicate and collect_observations for the warm-up count.
++ 5. docs/development/v24_evidence/F1-3C.md - section 6 now separates
++    no_historical_records from calendar-fallback correctly.
++ 6. fa/backtesting/engine.py - _momentum_price() is documented as a test double;
++    excluded-row anomalies are de-duplicated per (ticker, kind, date).
 +
-+  CHANGES_F1-3C.diff  - the net diff of the whole F1-3C rework
-+                        (git diff 838a5b6..packaging commit)
-+  README_F1-3C.txt    - this file
++Verification (Python 3.10.9, Windows)
++  tests.test_f1_momentum_observations : Ran 13 tests ... OK
++  seven-module focused regression     : Ran 147 tests ... OK
++  unittest discover                   : Ran 1218 tests in 85.140s ... OK
++  compileall                          : exit 0
++  git diff --check                    : exit 0
 +
-+Verification in the tree at that commit (Python 3.10.9):
-+
-+  python -m unittest tests.test_f1_momentum_observations      -> 12 tests OK
-+  focused regression (7 modules)                              -> 126 tests OK
-+  python -m unittest discover -s tests -t .                   -> 1217 tests OK (92.7 s)
-+  python -m compileall -q fa tests scripts fund_analyzer.py \
-+      fund_analyzer_gui.py                                    -> exit 0
-+  git diff --check (new files staged with git add -N)         -> exit 0
-+
-+A ZIP cannot contain its own SHA-256; the digest is recorded in
-+``SHA256SUMS_F1-3C.txt`` in the source repository at the commit that
-+follows this packaging commit.
++The SHA-256 of this archive is recorded in SHA256SUMS_F1-3C.txt in the repository
++(a ZIP cannot contain a digest of itself), together with the source commit.
 diff --git a/SHA256SUMS_F1-3B.txt b/SHA256SUMS_F1-3B.txt
 new file mode 100644
 index 0000000..822648a
@@ -88,14 +504,14 @@ index 0000000..822648a
 +84dfb13a6607168d7254b70add5ced1cb267a187981af76f8097fbda63dfaf59  fund_analyzer_F1-3B_review.zip
 diff --git a/SHA256SUMS_F1-3C.txt b/SHA256SUMS_F1-3C.txt
 new file mode 100644
-index 0000000..41d3b7b
+index 0000000..e1de3a1
 --- /dev/null
 +++ b/SHA256SUMS_F1-3C.txt
 @@ -0,0 +1 @@
-+b970c80da23d9d24bf034986a3d1352e52abd03b276fa9ef87b7ffd2ff8d88c3  fund_analyzer_F1-3C_review.zip
++ca95887ae71041918d659eecbff870c1caf9981ebc8df0b96cd5d54322fffd4c  fund_analyzer_F1-3C_review.zip
 diff --git a/docs/development/v24_evidence/F1-3.md b/docs/development/v24_evidence/F1-3.md
 new file mode 100644
-index 0000000..6b56392
+index 0000000..1414708
 --- /dev/null
 +++ b/docs/development/v24_evidence/F1-3.md
 @@ -0,0 +1,81 @@
@@ -151,10 +567,10 @@ index 0000000..6b56392
 +
 +| Command | Result |
 +| --- | --- |
-+| `python -m unittest tests.test_f1_momentum_observations` | `Ran 12 tests … OK` |
++| `python -m unittest tests.test_f1_momentum_observations` | `Ran 13 tests … OK` |
 +| four F1 modules (`f1_warmup`, `f1_momentum_eval`, `f1_momentum_engine_guard`, `f1_momentum_observations`) | part of the 126-test focused run below |
 +| focused regression: `test_f1_warmup test_f1_momentum_eval test_f1_momentum_engine_guard test_f1_backtest_engine test_backtest_runner test_backtest_pit_coverage` | `Ran 126 tests … OK` |
-+| `python -m unittest discover -s tests -t .` | `Ran 1217 tests … OK` |
++| `python -m unittest discover -s tests -t .` | `Ran 1218 tests in 85.140s … OK` |
 +| `python -m compileall -q fa tests scripts fund_analyzer.py fund_analyzer_gui.py` | exit 0 |
 +| `git diff --check` (new files staged with `git add -N`) | exit 0 |
 +
@@ -291,11 +707,33 @@ index 1843671..e0ae81c 100644
              if exclusion.kind == NON_SESSION:
                  self._anomaly(
                      f"momentum-non-session-price-excluded: {ticker} "
+diff --git a/fa/backtesting/momentum_observations.py b/fa/backtesting/momentum_observations.py
+index d72f435..2518ccc 100644
+--- a/fa/backtesting/momentum_observations.py
++++ b/fa/backtesting/momentum_observations.py
+@@ -25,6 +25,8 @@ from dataclasses import dataclass
+ from datetime import date
+ from typing import Any, Iterable, Sequence
+ 
++from fa.utils.calendars.base import HolidayCalendar
++
+ NON_SESSION = "non-session"
+ INVALID_PRICE = "invalid-price"
+ DUPLICATE_DATE = "duplicate-date"
+@@ -96,7 +98,7 @@ def collect_observations(
+     points: Iterable[Any],
+     *,
+     session: date,
+-    calendar,
++    calendar: HolidayCalendar,
+ ) -> ObservationSet:
+     """Select the valid observations from ``points`` at ``session``.
+ 
 diff --git a/tests/test_f1_momentum_observations.py b/tests/test_f1_momentum_observations.py
-index 547d09b..d7f4841 100644
+index 547d09b..5990f03 100644
 --- a/tests/test_f1_momentum_observations.py
 +++ b/tests/test_f1_momentum_observations.py
-@@ -12,18 +12,12 @@ import unittest
+@@ -12,25 +12,21 @@ import unittest
  from datetime import date, datetime, timedelta, timezone
  from pathlib import Path
  from tempfile import TemporaryDirectory
@@ -314,15 +752,16 @@ index 547d09b..d7f4841 100644
      evaluate_momentum_signals,
      run_engine,
  )
-@@ -31,6 +25,7 @@ from fa.backtesting.models import Instrument, RebalanceRule, StrategySpec, Weigh
+ from fa.backtesting.models import Instrument, RebalanceRule, StrategySpec, Weighting
  from fa.backtesting.momentum_observations import (
++    DUPLICATE_DATE,
      NON_SESSION,
      collect_observations,
 +    observation_summary,
      required_observations,
  )
  from fa.backtesting.runner import decision_instant
-@@ -284,36 +279,71 @@ class ObservationCase(unittest.TestCase):
+@@ -284,36 +280,97 @@ class ObservationCase(unittest.TestCase):
          self.assertEqual(history.pit_visible_in_warmup, signal.visible_sessions)
          self.assertTrue(preflight.strategy_ready)
  
@@ -351,6 +790,32 @@ index 547d09b..d7f4841 100644
 +                   and holiday.isoformat() in item]
 +        self.assertEqual(len(matches), 1, matches)
 +
++    def test_duplicate_rows_are_counted_once_and_reported(self) -> None:
++        """Two rows for one date are one observation plus a duplicate-date record."""
++        calendar = calendar_for("US")
++        day = date(2025, 1, 6)
++        points = [
++            price_point(date(2025, 1, 2), 100.0, ticker="AAA"),
++            price_point(date(2025, 1, 3), 101.0, ticker="AAA"),
++            price_point(date(2025, 1, 3), 999.0, ticker="AAA"),
++        ]
++        result = collect_observations(
++            Instrument("AAA", "US", "USD"), points, session=day, calendar=calendar)
++        self.assertEqual(result.count, 2)
++        self.assertEqual([item.kind for item in result.exclusions], [DUPLICATE_DATE])
++        self.assertEqual(result.observations[1].value, 101.0)
++
++    def test_observation_summary_lists_the_window(self) -> None:
++        calendar = calendar_for("US")
++        points = [price_point(date(2024, 12, 31), 100.0, ticker="AAA"), price_point(date(2025, 1, 2), 101.0, ticker="AAA")]
++        result = collect_observations(
++            Instrument("AAA", "US", "USD"), points, session=date(2025, 1, 3),
++            calendar=calendar)
++        summary = observation_summary(result.observations)
++        self.assertIn("2 observations", summary)
++        self.assertIn("2024-12-31", summary)
++        self.assertIn("2025-01-02", summary)
++
      # ------------------------------------------------------------------ B19b
      def test_b19b_a_pending_order_not_yet_due_survives_a_skipped_decision(
              self) -> None:
@@ -368,22 +833,22 @@ index 547d09b..d7f4841 100644
 -        real = engine_module.evaluate_momentum_signals
 +        first, skipped, due = date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)
 +        repository = self.repository
-+
-+        class RolledBackAccess(DataAccess):
-+            """Real queries; the database itself loses the old history once.
  
 -        def fake(spec_, access_, session, **kwargs):
 -            if session == skipped:
 -                return unav
 -            return real(spec_, access_, session, **kwargs)
++        class RolledBackAccess(DataAccess):
++            """Real queries; the database itself loses the old history once.
+ 
+-        with mock.patch.object(engine_module, "evaluate_momentum_signals", fake):
+-            result = run_engine(spec, self.access, execution_lag_sessions=2)
 +            This models an ingestion rollback: after the first decision the rows
 +            up to that session are really deleted, so the engine's own
 +            evaluation finds one visible observation at the next decision and
 +            reports ``all_insufficient``.  Nothing patches the evaluator.
 +            """
- 
--        with mock.patch.object(engine_module, "evaluate_momentum_signals", fake):
--            result = run_engine(spec, self.access, execution_lag_sessions=2)
++
 +            dropped = False
 +
 +            def prices(self_inner, instrument_, as_of, start=None, end=None):
