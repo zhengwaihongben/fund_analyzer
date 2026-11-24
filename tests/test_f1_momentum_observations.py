@@ -106,6 +106,7 @@ class ObservationCase(unittest.TestCase):
 
     # ------------------------------------------------------------------ F1-B20
     def test_b20_a_row_published_after_the_decision_is_not_visible(self) -> None:
+        """F1-B20."""
         instrument = self.seed(publish=datetime(2099, 1, 1, tzinfo=timezone.utc))
         series = self.repository.prices_as_of(
             "AAA", NOW, start=DAYS[0], end=START)
@@ -119,6 +120,7 @@ class ObservationCase(unittest.TestCase):
 
     # ------------------------------------------------------------------ F1-B21
     def test_b21_rows_after_the_decision_session_are_ignored(self) -> None:
+        """F1-B21."""
         instrument = self.seed()
         session = DAYS[20]
         instant = datetime.combine(session, datetime.min.time(),
@@ -134,6 +136,7 @@ class ObservationCase(unittest.TestCase):
 
     # ------------------------------------------------------------------ F1-B22
     def test_b22_non_session_rows_are_excluded_and_reported(self) -> None:
+        """F1-B22."""
         instrument = self.seed()
         saturday = date(2025, 1, 4)
         stray = price_point(saturday, 55.0)
@@ -155,6 +158,7 @@ class ObservationCase(unittest.TestCase):
 
     # ------------------------------------------------------------------ F1-B23
     def test_b23_a_revised_date_counts_once_at_each_instant(self) -> None:
+        """F1-B23."""
         instrument = self.seed(days=DAYS[:21], step=1.0)
         before = self.repository.prices_as_of(
             "AAA", NOW, start=DAYS[0], end=DAYS[20])
@@ -180,6 +184,7 @@ class ObservationCase(unittest.TestCase):
 
     # ------------------------------------------------------------------ F1-B24
     def test_b24_exactly_window_plus_one_is_ready(self) -> None:
+        """F1-B24."""
         sessions = self.us_sessions_to(START)
         instrument = self.seed(days=sessions)
         required = len(sessions)
@@ -194,6 +199,7 @@ class ObservationCase(unittest.TestCase):
 
     # ------------------------------------------------------------------ F1-B25
     def test_b25_one_short_is_insufficient_history(self) -> None:
+        """F1-B25."""
         sessions = self.us_sessions_to(START)
         instrument = self.seed(days=sessions)
         required = len(sessions) + 1

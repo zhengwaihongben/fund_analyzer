@@ -160,6 +160,7 @@ class GuardCase(unittest.TestCase):
         self.assertIn("回測已中止，沒有建立回測結果。", message)
 
     def test_b02_message_lists_every_instrument(self) -> None:
+        """F1-B02."""
         aaa = self.seed("AAA", count=0)
         bbb = self.seed("BBB", count=0)
         with self.assertRaises(MomentumHistoryUnavailableError) as caught:
@@ -169,18 +170,21 @@ class GuardCase(unittest.TestCase):
         self.assertIn("BBB (US): 0 / 21", message)
 
     def test_b03_rows_without_pit_visibility_are_reported(self) -> None:
+        """F1-B03."""
         instrument = self.seed(publish=datetime(2099, 1, 1, tzinfo=timezone.utc))
         with self.assertRaises(MomentumHistoryUnavailableError) as caught:
             run_engine(self.spec(instrument), self.access)
         self.assertIn("no_pit_visible_records", str(caught.exception))
 
     def test_b04_short_history_aborts_at_the_first_decision(self) -> None:
+        """F1-B04."""
         instrument = self.seed(count=10)
         with self.assertRaises(MomentumHistoryUnavailableError) as caught:
             run_engine(self.spec(instrument), self.access)
         self.assertIn("insufficient_history", str(caught.exception))
 
     def test_b05_one_ready_instrument_is_enough_to_run(self) -> None:
+        """F1-B05."""
         aaa = self.seed("AAA")
         bbb = self.seed("BBB", count=10)
         result = run_engine(self.spec(aaa, bbb), self.access)
@@ -192,6 +196,7 @@ class GuardCase(unittest.TestCase):
                             for item in result.anomalies))
 
     def test_b06_ready_but_non_positive_momentum_is_valid_cash(self) -> None:
+        """F1-B06."""
         instrument = self.seed(base=300.0, step=-2.0)
         result = run_engine(self.spec(instrument), self.access)
         self.assertFalse(result.trades)
@@ -199,6 +204,7 @@ class GuardCase(unittest.TestCase):
         self.assertEqual(result.final_positions, ())
 
     def test_b07_the_guard_runs_only_at_a_real_rebalance_decision(self) -> None:
+        """F1-B07."""
         instrument = self.seed()
         spec = self.spec(instrument, start=date(2025, 1, 1), frequency="weekly",
                          anchor=4)
@@ -215,6 +221,7 @@ class GuardCase(unittest.TestCase):
         return tail
 
     def test_b14_later_all_insufficient_skips_the_rebalance(self) -> None:
+        """F1-B14."""
         aaa = self.seed("AAA")
         bbb = self.seed("BBB", base=80.0, step=1.0)
         self.patch_sessions(self._february_is(self.unavailable("AAA", "BBB")))
@@ -226,6 +233,7 @@ class GuardCase(unittest.TestCase):
                             for item in result.anomalies))
 
     def test_b15_later_all_insufficient_keeps_positions_and_cash(self) -> None:
+        """F1-B15."""
         aaa = self.seed("AAA")
         spec = self.spec(aaa, end=date(2025, 2, 28))
         self.patch_sessions(self._february_is(self.unavailable("AAA")))
@@ -243,6 +251,7 @@ class GuardCase(unittest.TestCase):
                          {round(february[0].cash_base, 2)})
 
     def test_b16_a_later_decision_that_recovers_rebalances_again(self) -> None:
+        """F1-B16."""
         aaa = self.seed("AAA")
         bbb = self.seed("BBB", base=80.0, step=1.0)
         self.patch_sessions(self._february_is(self.unavailable("AAA", "BBB")))
@@ -250,6 +259,7 @@ class GuardCase(unittest.TestCase):
         self.assertTrue([trade for trade in result.trades if trade.session.month == 3])
 
     def test_b17_later_ready_cash_is_a_real_decision(self) -> None:
+        """F1-B17."""
         aaa = self.seed("AAA")
         bbb = self.seed("BBB", base=80.0, step=1.0)
         cash = MomentumEvaluation(
@@ -269,6 +279,7 @@ class GuardCase(unittest.TestCase):
         self.assertAlmostEqual(last.total_base, last.cash_base, places=2)
 
     def test_b18_later_partial_decision_still_calculates_ready_ones(self) -> None:
+        """F1-B18."""
         aaa = self.seed("AAA")
         bbb = self.seed("BBB", base=80.0, step=1.0)
         partial = MomentumEvaluation(
@@ -286,6 +297,7 @@ class GuardCase(unittest.TestCase):
                          {"AAA"})
 
     def test_b19_a_pending_order_still_executes_on_a_skipped_decision(self) -> None:
+        """F1-B19."""
         aaa = self.seed("AAA")
         bbb = self.seed("BBB", base=80.0, step=1.0)
         def tail(session: date):
@@ -299,6 +311,7 @@ class GuardCase(unittest.TestCase):
 
     # ------------------------------------------------------ F1-B40…F1-B44
     def test_b40_first_decision_ready_cash_is_persisted(self) -> None:
+        """F1-B40."""
         instrument = self.seed(base=300.0, step=-2.0)
         run, created = run_backtest(self.spec(instrument), self.repository)
         self.assertTrue(created)
@@ -306,6 +319,7 @@ class GuardCase(unittest.TestCase):
         self.assertEqual(run.metrics.trades, 0)
 
     def test_b41_first_decision_partially_ready_is_persisted(self) -> None:
+        """F1-B41."""
         aaa = self.seed("AAA", base=300.0, step=-2.0)
         bbb = self.seed("BBB", count=10)
         run, created = run_backtest(self.spec(aaa, bbb), self.repository)
@@ -313,12 +327,14 @@ class GuardCase(unittest.TestCase):
         self.assertEqual(run.trades, ())
 
     def test_b42_a_guard_failure_is_not_converted_into_a_run(self) -> None:
+        """F1-B42."""
         instrument = self.seed(count=0)
         with self.assertRaises(MomentumHistoryUnavailableError):
             run_backtest(self.spec(instrument), self.repository)
         self.assertEqual(self.repository.count_backtest_runs(), 0)
 
     def test_b43_guard_success_keeps_the_run_id_stable(self) -> None:
+        """F1-B43."""
         instrument = self.seed(base=300.0, step=-2.0)
         first, created = run_backtest(self.spec(instrument), self.repository)
         second, created_again = run_backtest(self.spec(instrument), self.repository)
@@ -327,6 +343,7 @@ class GuardCase(unittest.TestCase):
         self.assertEqual(first.run_id, second.run_id)
 
     def test_b44_calendar_fallback_is_still_refused(self) -> None:
+        """F1-B44."""
         instrument = self.seed()
         spec = self.spec(instrument, start=date(2022, 12, 15),
                          end=date(2023, 1, 20), window=252)

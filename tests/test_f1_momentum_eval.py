@@ -112,6 +112,7 @@ class MomentumEvaluationCase(unittest.TestCase):
             self.assertEqual(signal.history_status, HISTORY_INSUFFICIENT)
 
     def test_b09_all_ready_all_negative_is_a_cash_signal(self) -> None:
+        """F1-B09."""
         aaa = self.seed("AAA", step=-0.5)
         bbb = self.seed("BBB", step=-0.25)
         evaluation = self.evaluate(self.spec(aaa, bbb))
@@ -123,12 +124,14 @@ class MomentumEvaluationCase(unittest.TestCase):
             for signal in evaluation.signals))
 
     def test_b10_zero_momentum_is_a_cash_signal(self) -> None:
+        """F1-B10."""
         aaa = self.seed("AAA", step=0.0)
         evaluation = self.evaluate(self.spec(aaa))
         self.assertEqual(evaluation.signal_state, SIGNAL_READY_CASH)
         self.assertEqual(evaluation.target_weights, {"AAA": 0.0})
 
     def test_b11_positive_momentum_is_normalised(self) -> None:
+        """F1-B11."""
         aaa = self.seed("AAA", step=2.0)
         bbb = self.seed("BBB", step=1.0)
         evaluation = self.evaluate(self.spec(aaa, bbb))
@@ -140,6 +143,7 @@ class MomentumEvaluationCase(unittest.TestCase):
         self.assertGreater(weights["BBB"], 0.0)
 
     def test_b12_partial_coverage_with_a_positive_signal(self) -> None:
+        """F1-B12."""
         aaa = self.seed("AAA", step=2.0)
         bbb = self.seed("BBB", count=5)
         evaluation = self.evaluate(self.spec(aaa, bbb))
@@ -150,6 +154,7 @@ class MomentumEvaluationCase(unittest.TestCase):
                          MOMENTUM_INSUFFICIENT)
 
     def test_b13_partial_coverage_with_a_cash_signal(self) -> None:
+        """F1-B13."""
         aaa = self.seed("AAA", step=-1.0)
         bbb = self.seed("BBB", count=5)
         evaluation = self.evaluate(self.spec(aaa, bbb))
@@ -261,16 +266,19 @@ class MomentumPriceRuleTests(unittest.TestCase):
         return PricePoint(price_date=date(2026, 1, 2), close=close, adj_close=adj_close)
 
     def test_absent_adjusted_close_falls_back_to_close(self) -> None:
+        """F1-B46."""
         from fa.backtesting.engine import _momentum_price
 
         self.assertEqual(_momentum_price(self.point(100.0, None)), 100.0)
 
     def test_valid_adjusted_close_wins(self) -> None:
+        """F1-B45."""
         from fa.backtesting.engine import _momentum_price
 
         self.assertEqual(_momentum_price(self.point(100.0, 95.0)), 95.0)
 
     def test_zero_adjusted_close_drops_the_observation(self) -> None:
+        """F1-B45."""
         from fa.backtesting.engine import _momentum_price
 
         point = PricePoint.__new__(PricePoint)
@@ -279,6 +287,7 @@ class MomentumPriceRuleTests(unittest.TestCase):
         self.assertIsNone(_momentum_price(point))
 
     def test_non_finite_adjusted_close_drops_the_observation(self) -> None:
+        """F1-B45."""
         from fa.backtesting.engine import _momentum_price
 
         for broken in (float("nan"), float("inf"), float("-inf")):
