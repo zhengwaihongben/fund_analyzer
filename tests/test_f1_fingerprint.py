@@ -147,51 +147,72 @@ class WarmupFingerprintTests(WarmupFingerprintCase):
                          self._engine_dates()[-WINDOW - 1:])
         self.assertEqual(len(self._fingerprint_dates()), WINDOW + 1)
 
-    def test_f1_5_an_invalid_adj_close_row_does_not_move_the_fingerprint(self):
-        """A row whose ``adj_close`` is invalid never reaches the hash.
+class InvalidAdjCloseTests(WarmupFingerprintCase):
+    """The invalid-``adj_close`` case needs a **clean** fixture.
 
-        ``PricePoint`` rejects such a value, so the repository cannot store it,
-        but a vendor payload can still carry it: the stub replays what
-        ``DataAccess.prices()`` would have returned.
-        """
+    The broken day has to sit inside the last 21 sessions. With the dirty
+    fixture the non-session row already changes the payload, so a failure here
+    would prove defect B (non-session) rather than the invalid-price branch.
+    """
+
+    dirty = False
+
+    _POINT_FIELDS = (
+        "price_date", "close", "adj_close", "market_timestamp", "available_at",
+        "availability_source", "availability_note", "fetched_at", "market",
+        "currency", "available_price_type", "used_price_type", "source",
+        "dividend", "split", "revision_id",
+    )
+
+    def _access(self, broken_day=None, dropped_day=None):
         from fa.models.market_data import PricePoint, PriceSeries
 
-        broken_day = SESSIONS[-3]
+        outer = self
 
-        class _BrokenAccess(DataAccess):
+        class _Access(DataAccess):
             def prices(self, instrument, as_of, start=None, end=None):
                 series = super().prices(instrument, as_of, start=start, end=end)
                 points = []
                 for point in series.points:
+                    if point.price_date == dropped_day:
+                        continue
                     if point.price_date != broken_day:
                         points.append(point)
                         continue
                     broken = PricePoint.__new__(PricePoint)
-                    for field in ("price_date", "close", "adj_close",
-                                  "market_timestamp", "available_at",
-                                  "availability_source", "availability_note",
-                                  "fetched_at", "market", "currency",
-                                  "available_price_type", "used_price_type",
-                                  "source", "dividend", "split",
-                                  "revision_id"):
-                        object.__setattr__(broken, field,
-                                           getattr(point, field))
+                    for field in outer._POINT_FIELDS:
+                        object.__setattr__(broken, field, getattr(point, field))
                     object.__setattr__(broken, "adj_close", 0.0)
                     points.append(broken)
                 return PriceSeries.from_points(
                     series.ticker, points, market=series.market,
                     currency=series.currency, source=series.source)
 
-        access = _BrokenAccess(self.repository)
-        window = _window_points(Instrument(TICKER, "US", "USD"),
-                                access.prices(
-                                    Instrument(TICKER, "US", "USD"),
-                                    self._instant(), end=START).points,
-                                START, WINDOW)
-        self.assertNotIn(broken_day, [point.price_date for point in window])
+        return _Access(self.repository)
+
+    def test_f1_5_an_invalid_adj_close_row_is_excluded_and_not_hashed(self):
+        broken_day = self._used_warmup_day()
+        self.assertEqual(broken_day, date(2024, 12, 5))
+        self.assertIn(broken_day, self._engine_dates()[-WINDOW - 1:])
+
+        access = self._access(broken_day=broken_day)
+        instrument = Instrument(TICKER, "US", "USD")
+        window = _window_points(
+            instrument,
+            access.prices(instrument, self._instant(), end=START).points,
+            START, WINDOW)
+
+        # The engine drops the row and reaches one session further back, so the
+        # window still holds 21 valid observations and no longer starts at the
+        # clean window's first day.
         self.assertEqual(len(window), WINDOW + 1)
-        self.assertEqual(self._fingerprint(access=access),
-                         CLEAN_MOMENTUM_PAYLOAD)
+        self.assertNotIn(broken_day, [point.price_date for point in window])
+        self.assertEqual(window[0].price_date, self._engine_dates()[-WINDOW - 2])
+
+        broken_hash = self._fingerprint(access=access)
+        dropped_hash = self._fingerprint(access=self._access(dropped_day=broken_day))
+        self.assertEqual(broken_hash, dropped_hash)
+        self.assertNotEqual(broken_hash, CLEAN_MOMENTUM_PAYLOAD)
 
 
 class CleanWarmupFingerprintTests(WarmupFingerprintCase):
