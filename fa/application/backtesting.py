@@ -159,7 +159,12 @@ def preflight_momentum(
                     decision_start=plan.decision_start,
                     warmup_start=plan.warmup_start,
                     required_sessions=required,
-                    state=CALENDAR_FALLBACK,
+                    # A plan is only not-ready when its calendar cannot
+                    # promise a session count, or no session exists before the
+                    # anchor.  Label the second case honestly instead of
+                    # blaming the calendar.
+                    state=(CALENDAR_FALLBACK if plan.warmup_start is not None
+                           else NO_HISTORICAL_RECORDS),
                     message=plan.note or plan.coverage.describe(),
                 ))
                 continue

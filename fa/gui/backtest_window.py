@@ -390,6 +390,28 @@ def _preflight_job(reporter, form_values: Mapping[str, Any],
     return service.preflight_momentum(spec, repository_path)
 
 
+def _preflight_header(preflight: Any) -> str:
+    """One sentence per real situation — never promise a different outcome."""
+    if preflight.required_sessions == 0:
+        return "此策略不使用動能權重，無需動能預檢"
+    if preflight.strategy_ready:
+        return "預檢通過"
+    if preflight.blocked:
+        return "預檢未通過：引擎會在第一個決策日中止"
+    ready = len(preflight.ready_tickers)
+    total = len(preflight.instruments)
+    return (f"預檢部分通過：僅 {ready}/{total} 標的具備歷史，"
+            "引擎會以可用標的計算動能")
+
+
+def _preflight_status(preflight: Any) -> str:
+    if preflight.required_sessions == 0:
+        return "無需動能預檢"
+    if preflight.strategy_ready:
+        return "預檢通過"
+    return "預檢未通過" if preflight.blocked else "預檢部分通過"
+
+
 def _form_key(form: BacktestForm) -> str:
     """Stable snapshot of the form, so a stale preflight is never reused."""
     return json.dumps(
@@ -573,10 +595,11 @@ class BacktestWindow(tk.Toplevel):
             return
         key = _form_key(form)
         if (self.preflight is not None and self._preflight_key == key
-                and not self.preflight.strategy_ready):
+                and self.preflight.required_sessions > 0
+                and self.preflight.blocked):
             if not messagebox.askyesno(
                     "預檢未通過",
-                    "策略在第一個決策時點缺少足夠的動能歷史，"
+                    "沒有任何標的能在第一個決策時點取得足夠的動能歷史，"
                     "引擎會中止且不會建立回測結果。\n\n仍要執行嗎？"):
                 self.status_var.set("已取消：預檢未通過")
                 return
@@ -627,13 +650,11 @@ class BacktestWindow(tk.Toplevel):
             self._preflight_key = _form_key(self.form_values())
         except BacktestSpecError:
             self._preflight_key = None
-        self.status_var.set(
-            "預檢通過" if payload.strategy_ready else "預檢未通過")
+        self.status_var.set(_preflight_status(payload))
         self._render_preflight(payload)
 
     def _render_preflight(self, preflight) -> None:
-        header = ("預檢通過" if preflight.strategy_ready
-                  else "預檢未通過：引擎會在第一個決策日中止")
+        header = _preflight_header(preflight)
         lines: list[tuple[str, str]] = [("狀態", header)]
         lines.append(("策略錨點",
                       preflight.anchor.isoformat() if preflight.anchor else "—"))

@@ -371,6 +371,87 @@ class PreflightTests(_TkCase):
             self.window.submit()
         self.assertEqual(ask.call_count, 0)
 
+    def _partial(self):
+        from datetime import date, datetime, timedelta, timezone
+
+        from fa.backtesting.warmup import (
+            INSUFFICIENT_HISTORY,
+            READY,
+            InstrumentHistory,
+            MomentumPreflight,
+        )
+
+        def history(ticker, ready):
+            return InstrumentHistory(
+                ticker=ticker,
+                market="US",
+                historical_record_count=30,
+                pit_visible_count=30,
+                pit_visible_in_warmup=21 if ready else 4,
+                earliest_price_date=date(2025, 1, 6),
+                earliest_available_at=datetime(2025, 1, 6, 21, 30, tzinfo=timezone.utc),
+                decision_start=date(2025, 1, 29),
+                warmup_start=date(2024, 12, 30),
+                required_sessions=21,
+                state=READY if ready else INSUFFICIENT_HISTORY,
+                message="" if ready else "只有 4 個 PIT 可見交易日，需要 21 個",
+            )
+
+        return MomentumPreflight(
+            strategy_ready=False,
+            required_sessions=21,
+            instruments=(history("AAA", True), history("BBB", False)),
+            plans=(),
+            messages=("策略錨點 2025-01-29、as_of 2025-01-29T16:30:00+08:00",
+                      "只有 1/2 個標的在錨點具備足夠歷史；引擎仍會以其餘標的計算動能"),
+            anchor=date(2025, 1, 29),
+            decision_instant=datetime(2025, 1, 29, 16, 30,
+                                      tzinfo=timezone(timedelta(hours=8))),
+        )
+
+    def test_partial_preflight_says_the_engine_still_runs(self):
+        self.window.preflight = self._partial()
+        self.window._preflight_key = window_module._form_key(
+            self.window.form_values())
+        self.window._render_preflight(self.window.preflight)
+        text = self.window.preflight_text.get("1.0", "end")
+        self.assertIn("預檢部分通過", text)
+        self.assertIn("1/2", text)
+        self.assertIn("引擎會以可用標的計算", text)
+        self.assertNotIn("中止", text)
+        with mock.patch.object(window_module.messagebox, "askyesno") as ask, \
+                mock.patch.object(window_module, "_run_job",
+                                  return_value=window_module.RunOutcome(
+                                      result=service.BacktestRunResult(
+                                          run=object(), created=True,
+                                          request_cost_source="default"))):
+            self.window.submit()
+        self.assertEqual(ask.call_count, 0)
+        self.assertEqual(self.window.state, "running")
+
+    def test_non_momentum_preflight_does_not_warn_about_an_abort(self):
+        from datetime import date, datetime, timezone
+
+        from fa.backtesting.warmup import MomentumPreflight
+
+        self.window.preflight = MomentumPreflight(
+            strategy_ready=False, required_sessions=0, instruments=(), plans=(),
+            messages=("此策略不使用動能權重，沒有 warm-up 需求",),
+            anchor=date(2025, 1, 6),
+            decision_instant=datetime(2025, 1, 6, 16, 30, tzinfo=timezone.utc),
+        )
+        self.window._preflight_key = window_module._form_key(
+            self.window.form_values())
+        self.window._render_preflight(self.window.preflight)
+        text = self.window.preflight_text.get("1.0", "end")
+        self.assertIn("不使用動能權重", text)
+        self.assertNotIn("中止", text)
+        with mock.patch.object(window_module.messagebox, "askyesno") as ask, \
+                mock.patch.object(window_module, "_run_job") as job:
+            self.window.submit()
+        self.assertEqual(ask.call_count, 0)
+        self.assertEqual(job.call_count, 1)
+
     def test_preflight_worker_closed_on_window_close(self):
         import time as _time
 
