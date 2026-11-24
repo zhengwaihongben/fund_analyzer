@@ -19,7 +19,7 @@ from fa.backtesting.data_access import DataAccess
 from fa.backtesting.models import (Instrument, RebalanceRule, StrategySpec,
                                    Weighting)
 from fa.backtesting.momentum_observations import collect_observations
-from fa.backtesting.runner import fingerprint_session_payload
+from fa.backtesting.runner import _window_points, fingerprint_session_payload
 from fa.data.database.repository import Repository
 from fa.models.market_data import PriceSeries
 from fa.utils.calendars import calendar_for
@@ -34,14 +34,16 @@ END = START + timedelta(days=18)
 WEEKEND = date(2025, 1, 4)
 TICKER = "AAA"
 
-# Measured on the pre-fix rule (``points[-width-1:]``) with a clean fixture, and
-# reproduced by the fixed code: a clean window has no dropped rows, so the two
-# selections coincide and the fingerprint must not move.
-CLEAN_MOMENTUM_FINGERPRINT = "7e307ed9405f61806604265fa0067ee2f8661d59be850c3611b57579e8bc9ece"
+# These four constants are hashes of the *session payload*, not of
+# ``BacktestRun.data_fingerprint`` (which also covers spec/runtime/FX layout).
+# Measured on the pre-fix rule (``points[-width-1:]``) with a clean fixture and
+# reproduced by the fixed code: a clean window has no dropped rows, so both
+# selections coincide and the payload must not move.
+CLEAN_MOMENTUM_PAYLOAD = "7e307ed9405f61806604265fa0067ee2f8661d59be850c3611b57579e8bc9ece"
 # This fixture holds one instrument, so EQUAL and FIXED hash the same price
 # payload; what matters is that neither gains a ``momentum_window`` role.
-EQUAL_FINGERPRINT = "26e0f7a6b1aeaefecd7142d192309bf637e1d43f24ce2879a6ac66b0596ebdea"
-FIXED_FINGERPRINT = EQUAL_FINGERPRINT
+EQUAL_PAYLOAD = "26e0f7a6b1aeaefecd7142d192309bf637e1d43f24ce2879a6ac66b0596ebdea"
+FIXED_PAYLOAD = EQUAL_PAYLOAD
 
 
 def _spec() -> StrategySpec:
@@ -95,14 +97,14 @@ class WarmupFingerprintCase(unittest.TestCase):
     def _instant(self) -> datetime:
         return US.session(START).close + timedelta(minutes=30)
 
-    def _payload(self) -> dict:
+    def _payload(self, access=None) -> dict:
         return fingerprint_session_payload(
-            _spec(), DataAccess(self.repository), START,
+            _spec(), access or DataAccess(self.repository), START,
             instant=self._instant(), rebalance_days={START}, window=WINDOW)
 
-    def _fingerprint(self) -> str:
+    def _fingerprint(self, access=None) -> str:
         return hashlib.sha256(
-            json.dumps(self._payload(), sort_keys=True).encode()).hexdigest()
+            json.dumps(self._payload(access), sort_keys=True).encode()).hexdigest()
 
     def _engine_dates(self) -> list[date]:
         observations = collect_observations(
@@ -145,50 +147,63 @@ class WarmupFingerprintTests(WarmupFingerprintCase):
                          self._engine_dates()[-WINDOW - 1:])
         self.assertEqual(len(self._fingerprint_dates()), WINDOW + 1)
 
-    def test_f1_5_a_invalid_adj_close_row_does_not_move_the_fingerprint(self):
-        """An invalid ``adj_close`` is excluded without falling back to close.
+    def test_f1_5_an_invalid_adj_close_row_does_not_move_the_fingerprint(self):
+        """A row whose ``adj_close`` is invalid never reaches the hash.
 
-        ``PricePoint`` rejects such a row, so the repository cannot store it;
-        the filter is exercised on a series the database could not produce but
-        a vendor could still hand over.
+        ``PricePoint`` rejects such a value, so the repository cannot store it,
+        but a vendor payload can still carry it: the stub replays what
+        ``DataAccess.prices()`` would have returned.
         """
-        from fa.models.market_data import PricePoint
+        from fa.models.market_data import PricePoint, PriceSeries
 
-        invalid_day = SESSIONS[10]
-        series = self.repository.prices_as_of(
-            TICKER, self._instant(), end=START)
-        points = []
-        for point in series.points:
-            if point.price_date != invalid_day:
-                points.append(point)
-                continue
-            broken = PricePoint.__new__(PricePoint)
-            for field in ("price_date", "close", "market_timestamp",
-                          "available_at", "availability_source",
-                          "availability_note", "fetched_at", "market",
-                          "currency", "available_price_type",
-                          "used_price_type", "source", "dividend", "split",
-                          "revision_id"):
-                object.__setattr__(broken, field, getattr(point, field))
-            object.__setattr__(broken, "adj_close", 0.0)
-            points.append(broken)
-        observations = collect_observations(
-            Instrument(TICKER, "US", "USD"), points,
-            session=START, calendar=US)
-        self.assertNotIn(invalid_day,
-                         [item.price_date for item in observations.observations])
+        broken_day = SESSIONS[-3]
+
+        class _BrokenAccess(DataAccess):
+            def prices(self, instrument, as_of, start=None, end=None):
+                series = super().prices(instrument, as_of, start=start, end=end)
+                points = []
+                for point in series.points:
+                    if point.price_date != broken_day:
+                        points.append(point)
+                        continue
+                    broken = PricePoint.__new__(PricePoint)
+                    for field in ("price_date", "close", "adj_close",
+                                  "market_timestamp", "available_at",
+                                  "availability_source", "availability_note",
+                                  "fetched_at", "market", "currency",
+                                  "available_price_type", "used_price_type",
+                                  "source", "dividend", "split",
+                                  "revision_id"):
+                        object.__setattr__(broken, field,
+                                           getattr(point, field))
+                    object.__setattr__(broken, "adj_close", 0.0)
+                    points.append(broken)
+                return PriceSeries.from_points(
+                    series.ticker, points, market=series.market,
+                    currency=series.currency, source=series.source)
+
+        access = _BrokenAccess(self.repository)
+        window = _window_points(Instrument(TICKER, "US", "USD"),
+                                access.prices(
+                                    Instrument(TICKER, "US", "USD"),
+                                    self._instant(), end=START).points,
+                                START, WINDOW)
+        self.assertNotIn(broken_day, [point.price_date for point in window])
+        self.assertEqual(len(window), WINDOW + 1)
+        self.assertEqual(self._fingerprint(access=access),
+                         CLEAN_MOMENTUM_PAYLOAD)
 
 
 class CleanWarmupFingerprintTests(WarmupFingerprintCase):
     dirty = False
 
     def test_f1_5_clean_momentum_fingerprint_is_unchanged(self):
-        self.assertEqual(self._fingerprint(), CLEAN_MOMENTUM_FINGERPRINT)
+        self.assertEqual(self._fingerprint(), CLEAN_MOMENTUM_PAYLOAD)
 
     def test_f1_5_rule_weightings_hash_no_momentum_window(self):
         for weighting, expected in (
-                (Weighting.EQUAL, EQUAL_FINGERPRINT),
-                (Weighting.FIXED, FIXED_FINGERPRINT)):
+                (Weighting.EQUAL, EQUAL_PAYLOAD),
+                (Weighting.FIXED, FIXED_PAYLOAD)):
             with self.subTest(weighting=weighting):
                 spec = StrategySpec(
                     spec_id="f15-b37", universe=(Instrument(TICKER, "US", "USD"),),
