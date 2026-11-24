@@ -288,6 +288,19 @@ class SkipStatusTests(EventCase):
                         <= {"executed", "reduced_by_cash",
                             "skipped_zero_quantity", "skipped_market_closed"})
 
+    def test_a_target_below_one_share_records_zero_quantity(self) -> None:
+        """A 50 CNY book cannot buy a whole share of either holding."""
+        spec = make_spec(self.store, sessions=20,
+                         rebalance=RebalanceRule(frequency="daily"),
+                         drift_threshold=0.0, initial_capital=50.0)
+        result = self.engine(spec, fractional_shares=False)
+        zero = [order for order in result.orders
+                if order.status == "skipped_zero_quantity"]
+        self.assertTrue(zero, "a sub-share target must be recorded, not dropped")
+        self.assertEqual(zero[0].executed_quantity, 0.0)
+        self.assertGreater(zero[0].requested_quantity, 0.0)
+        self.assertEqual(result.trades, tuple())
+
 
 class PersistenceTests(EventCase):
     """F2-A10/A11: events survive the SQLite round trip unchanged."""
