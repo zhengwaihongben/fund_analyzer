@@ -263,10 +263,10 @@ class Migration004SelfHealTests(unittest.TestCase):
 
 
 class Migration004StatementTests(unittest.TestCase):
-    def test_migration_is_registered_last(self) -> None:
+    def test_migration_is_registered(self) -> None:
         registered = dict(MIGRATIONS)
         self.assertEqual(registered.get(4), MIGRATION_004)
-        self.assertTrue(all(version <= 5 for version in registered))
+        self.assertEqual(max(registered), 5)
 
     def test_migration_only_adds(self) -> None:
         lowered = MIGRATION_004.lower()

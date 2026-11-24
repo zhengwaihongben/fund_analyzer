@@ -195,5 +195,60 @@ class Migration005StatementTests(unittest.TestCase):
             self.assertIn(f"create table if not exists {name}", lowered)
 
 
+class LegacyRunCompatibilityTests(unittest.TestCase):
+    """F2-A18: a run written before Migration 005 loads with empty events.
+
+    The pre-005 state is reconstructed after the fact: the run is written at
+    version 5, then the two event tables are dropped and the schema version is
+    rewound to 4.  Re-opening the database re-applies Migration 005 exactly as
+    an old installation would, and the stored run must still load — with
+    trades and equity intact and no events.
+    """
+
+    def setUp(self) -> None:
+        from fa.backtesting import RebalanceRule, run_backtest
+        from fa.data.database.repository import Repository
+        from tests.fixtures.backtesting import NOW, build_store, make_spec
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.path = Path(self._tmp.name) / "legacy.db"
+        repository = Repository(self.path)
+        try:
+            store = build_store(repository, days=40)
+            spec = make_spec(store, sessions=40, drift_threshold=0.0)
+            self.run, _ = run_backtest(spec, repository, now=NOW)
+            self.assertNotEqual(self.run.orders, tuple())
+        finally:
+            repository.close()
+
+        conn = sqlite3.connect(str(self.path))
+        try:
+            with conn:
+                conn.execute("DROP TABLE strategy_backtest_rebalances")
+                conn.execute("DROP TABLE strategy_backtest_orders")
+                conn.execute("DELETE FROM schema_version WHERE version = 5")
+        finally:
+            conn.close()
+        self.assertEqual(_version(self.path), 4)
+
+    def test_the_upgrade_keeps_the_run_and_loads_empty_events(self) -> None:
+        from fa.data.database.repository import Repository
+
+        _upgrade_to(self.path, 5)
+        self.assertEqual(_version(self.path), 5)
+        repository = Repository(self.path)
+        try:
+            stored = repository.load_backtest_run(self.run.run_id)
+        finally:
+            repository.close()
+        self.assertIsNotNone(stored)
+        self.assertEqual(stored.run_id, self.run.run_id)
+        self.assertEqual(len(stored.trades), len(self.run.trades))
+        self.assertEqual(len(stored.equity_curve), len(self.run.equity_curve))
+        self.assertEqual(stored.rebalances, tuple())
+        self.assertEqual(stored.orders, tuple())
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

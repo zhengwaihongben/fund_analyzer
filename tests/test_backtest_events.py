@@ -16,10 +16,12 @@ from __future__ import annotations
 import sqlite3
 import tempfile
 import unittest
+from dataclasses import fields, replace
 from datetime import date, datetime
 from pathlib import Path
 
 from fa.backtesting import (
+    CostModel,
     OrderEvent,
     RebalanceEvent,
     RebalanceRule,
@@ -30,6 +32,7 @@ from fa.backtesting import (
 from fa.backtesting.data_access import DataAccess
 from fa.backtesting.engine import run_engine
 from fa.backtesting.models import BacktestSpecError
+from fa.data.database.connection import DatabaseError
 from fa.data.database.repository import Repository
 from tests.fixtures.backtesting import (
     NOW,
@@ -63,6 +66,25 @@ class EventCase(unittest.TestCase):
         options.update(kwargs)
         return run_engine(spec, DataAccess(repository or self.repository),
                           **options)
+
+    def custom_repository(self, name: str) -> Repository:
+        repository = Repository(Path(self._tmp.name) / f"{name}.db")
+        self.addCleanup(repository.close)
+        return repository
+
+    def assert_event_equal(self, left, right) -> None:
+        """Compare every persisted field, not a hand-picked subset (F2-A17)."""
+        self.assertIs(type(left), type(right))
+        for field in fields(left):
+            expected = getattr(left, field.name)
+            actual = getattr(right, field.name)
+            if isinstance(expected, float) or isinstance(actual, float):
+                self.assertAlmostEqual(expected, actual, places=9,
+                                       msg=field.name)
+            elif field.name == "target_weights":
+                self.assertEqual(dict(expected), dict(actual), field.name)
+            else:
+                self.assertEqual(expected, actual, field.name)
 
 
 class ModelValidationTests(unittest.TestCase):
@@ -278,15 +300,11 @@ class PersistenceTests(EventCase):
         self.assertIsNotNone(stored)
         self.assertEqual(len(stored.rebalances), len(run.rebalances))
         self.assertEqual(len(stored.orders), len(run.orders))
-        self.assertEqual(stored.rebalances[0].session, run.rebalances[0].session)
-        self.assertEqual(stored.rebalances[0].status, run.rebalances[0].status)
+        self.assertEqual(len(stored.orders), len(run.orders))
+        for left, right in zip(run.rebalances, stored.rebalances):
+            self.assert_event_equal(left, right)
         for left, right in zip(run.orders, stored.orders):
-            self.assertEqual(left.ticker, right.ticker)
-            self.assertEqual(left.status, right.status)
-            self.assertEqual(left.side, right.side)
-            self.assertAlmostEqual(left.executed_quantity,
-                                   right.executed_quantity, places=12)
-            self.assertEqual(left.note, right.note)
+            self.assert_event_equal(left, right)
 
     def test_a_run_without_events_loads_as_empty_tuples(self) -> None:
         spec = make_spec(self.store, sessions=20)
@@ -309,6 +327,129 @@ class PersistenceTests(EventCase):
         self.assertFalse(created)
         self.assertEqual(first.run_id, second.run_id)
         self.assertEqual(first.data_fingerprint, second.data_fingerprint)
+
+
+class CashPathTests(EventCase):
+    """F2-A03: the two reachable order outcomes that are not plain skips.
+
+    A high per-trade minimum commission makes both paths deterministic: the
+    second buy of the initial rebalance cannot be paid in full, and a later
+    sell's proceeds drop below its own commission.
+    """
+
+    def _result(self, commission: float):
+        days = trading_days(12)
+        rising = us_instrument()
+        flat = replace(us_instrument(), ticker="BBB")
+        repository = self.custom_repository(f"cash-{commission:g}")
+        repository.save_prices(price_series(rising, days, base=10.0, step=1.0))
+        repository.save_prices(price_series(flat, days, base=10.0, step=0.0))
+        repository.save_fx(fx_series("USD", days, {day: 7.10 for day in days}))
+        spec = StrategySpec(
+            spec_id=f"cash-{commission:g}",
+            universe=(rising, flat),
+            weighting=Weighting.EQUAL,
+            start=days[0],
+            end=days[6],
+            initial_capital=1_000.0,
+            rebalance=RebalanceRule(frequency="daily"),
+            drift_threshold=0.0,
+            costs=CostModel(min_commission=commission),
+        )
+        return self.engine(spec, repository=repository)
+
+    def test_a_cash_limited_buy_is_recorded_as_reduced(self) -> None:
+        result = self._result(30.0)
+        reduced = [order for order in result.orders
+                   if order.status == "reduced_by_cash"]
+        self.assertTrue(reduced)
+        event = reduced[0]
+        self.assertEqual(event.ticker, "BBB")
+        self.assertEqual(event.side, "buy")
+        self.assertGreater(event.executed_quantity, 0.0)
+        self.assertIsNotNone(event.requested_quantity)
+        self.assertGreater(event.requested_quantity, event.executed_quantity)
+        matching = [trade for trade in result.trades
+                    if trade.session == event.session
+                    and trade.ticker == event.ticker
+                    and trade.side == "buy"]
+        self.assertEqual(len(matching), 1)
+        self.assertAlmostEqual(matching[0].quantity, event.executed_quantity,
+                               places=9)
+        self.assertTrue(any(anomaly.startswith("cash-limited")
+                            for anomaly in result.anomalies))
+
+    def test_a_sell_whose_costs_exceed_proceeds_is_recorded(self) -> None:
+        result = self._result(120.0)
+        skipped = [order for order in result.orders
+                   if order.status == "skipped_costs_exceed"]
+        self.assertTrue(skipped)
+        event = skipped[0]
+        self.assertEqual(event.side, "sell")
+        self.assertEqual(event.executed_quantity, 0.0)
+        self.assertGreaterEqual(event.costs_base, event.gross_base)
+        self.assertFalse([trade for trade in result.trades
+                          if trade.session == event.session
+                          and trade.ticker == event.ticker
+                          and trade.side == "sell"])
+        self.assertTrue(any(anomaly.startswith("costs-exceed-proceeds")
+                            for anomaly in result.anomalies))
+
+
+class AtomicityTests(EventCase):
+    """F2-A09: a failed event insert leaves no part of the run behind."""
+
+    TABLES = (
+        "strategy_backtest_runs",
+        "strategy_backtest_metrics",
+        "strategy_backtest_trades",
+        "strategy_backtest_equity",
+        "strategy_backtest_rebalances",
+        "strategy_backtest_orders",
+    )
+
+    def test_an_order_insert_failure_rolls_the_run_back(self) -> None:
+        spec = make_spec(self.store, sessions=20,
+                         rebalance=RebalanceRule(frequency="daily"),
+                         drift_threshold=0.0)
+        run, _ = run_backtest(spec, self.repository, now=NOW)
+        self.assertNotEqual(run.orders, tuple())
+
+        path = Path(self._tmp.name) / "atomic.db"
+        repository = Repository(path)
+        self.addCleanup(repository.close)
+        self._execute(path, (
+            "CREATE TRIGGER f2_injected_failure "
+            "BEFORE INSERT ON strategy_backtest_orders "
+            "BEGIN SELECT f2_missing_function(); END"))
+        with self.assertRaises(DatabaseError):
+            repository.save_backtest_run(run)
+        self.assertEqual(self._counts(path, run.run_id),
+                         {name: 0 for name in self.TABLES})
+
+        self._execute(path, "DROP TRIGGER f2_injected_failure")
+        repository.save_backtest_run(run)
+        self.assertTrue(all(value > 0
+                            for value in self._counts(path, run.run_id).values()))
+
+    @classmethod
+    def _counts(cls, path: Path, run_id: str) -> dict[str, int]:
+        conn = sqlite3.connect(str(path))
+        try:
+            return {name: conn.execute(
+                f"SELECT COUNT(*) FROM {name} WHERE run_id = ?",
+                (run_id,)).fetchone()[0] for name in cls.TABLES}
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _execute(path: Path, sql: str) -> None:
+        conn = sqlite3.connect(str(path))
+        try:
+            with conn:
+                conn.execute(sql)
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

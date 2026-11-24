@@ -107,5 +107,20 @@ class F2EventSectionTests(unittest.TestCase):
         self.assertIn("strategy_backtest_orders", text)
 
 
+    def test_the_order_table_is_capped_at_two_hundred_rows(self) -> None:
+        from datetime import date
+
+        from fa.backtesting import OrderEvent
+
+        orders = tuple(
+            OrderEvent(session=date(2025, 1, 6), ticker=f"T{index:03d}",
+                       side="buy", status="skipped_missing_price")
+            for index in range(201))
+        text = reporting_render(replace(self.run, orders=orders))
+        section = text[text.index("## Orders"):text.index("## Provenance")]
+        self.assertEqual(section.count("| `T"), 200)
+        self.assertIn("> 1 more orders in the persisted run", section)
+
+
 if __name__ == "__main__":
     unittest.main()
