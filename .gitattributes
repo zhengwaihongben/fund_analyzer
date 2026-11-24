@@ -2,6 +2,5 @@
 # (a ZIP cannot carry a digest of itself).
 # Only the checksum of the archive being built is excluded; earlier
 # checksums travel with the tree.
-SHA256SUMS_F1-3C.txt export-ignore
 SHA256SUMS_F1-3D.txt export-ignore
 fund_analyzer_F1-*_review.zip export-ignore
