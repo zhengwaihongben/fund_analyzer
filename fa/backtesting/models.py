@@ -555,6 +555,327 @@ class OrderEvent:
         object.__setattr__(self, "note", str(self.note or ""))
 
 
+# --- F3 data-quality vocabulary ---------------------------------------------
+#: Grades, worst first: ``invalid`` < ``poor`` < ``warning`` < ``good``.
+QUALITY_GRADES = ("good", "warning", "poor", "invalid")
+
+#: Coverage thresholds for the grades above (F3 §2.1).  They are deliberately
+#: strict: 99.5 % means "under one missing session in 200".
+QUALITY_GOOD = 0.995
+QUALITY_WARNING = 0.95
+QUALITY_POOR = 0.80
+
+#: Order statuses caused by data (F3 §3.6).  A closed venue or a whole-share
+#: rounding is not a data-quality problem and is excluded.
+DATA_SKIP_STATUSES = (
+    "skipped_missing_price",
+    "skipped_missing_fx",
+    "skipped_invalid_price",
+)
+
+#: Fixed reason codes, in reporting order (F3 §2.3).  GUI and report never parse
+#: text, so a typo here is caught by validation instead of silently disappearing.
+QUALITY_REASONS = (
+    "price_below_good", "price_below_warning", "price_below_poor",
+    "fx_below_good", "fx_below_warning", "fx_below_poor",
+    "momentum_below_good", "momentum_below_warning", "momentum_below_poor",
+    "stale_valuations_present",
+    "data_orders_skipped",
+    "momentum_assets_excluded",
+    "no_pit_price",
+    "data_integrity_error",
+)
+
+EXCLUDED_REASONS = ("insufficient_momentum_history", "no_pit_price")
+
+
+def grade_for(coverage: float) -> str:
+    """Map a 0..1 coverage to its grade (F3 §2.1)."""
+    value = _require_finite(coverage, "coverage")
+    if value < 0.0 or value > 1.0:
+        raise BacktestSpecError(f"coverage 必須介於 0 與 1: {coverage!r}")
+    if value >= QUALITY_GOOD:
+        return "good"
+    if value >= QUALITY_WARNING:
+        return "warning"
+    if value >= QUALITY_POOR:
+        return "poor"
+    return "invalid"
+
+
+def _coverage(value: Any, label: str) -> float:
+    """A finite coverage ratio in ``[0, 1]``."""
+    number = _require_finite(value, label)
+    if number < 0.0 or number > 1.0:
+        raise BacktestSpecError(f"{label} 必須介於 0 與 1: {value!r}")
+    return number
+
+
+def _count(value: Any, label: str) -> int:
+    """A non-negative integer count (``bool`` is not a count)."""
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise BacktestSpecError(f"{label} 必須是非負整數: {value!r}")
+    return value
+
+
+@dataclass(frozen=True)
+class AssetQuality:
+    """One asset's data coverage over the run (F3 §2.2).
+
+    ``sessions`` is the instrument's **own** market's session count inside the
+    run, never the union grid: an instrument is not missing a price on a day its
+    venue is closed.  ``fx_coverage`` is ``None`` for a CNY-denominated asset —
+    "not applicable" must never be rendered as "100 %".
+    """
+
+    ticker: str
+    market: str
+    currency: str
+    sessions: int
+    priced_sessions: int
+    fx_sessions: int
+    fx_covered_sessions: int
+    momentum_required: int | None = None
+    momentum_visible: int | None = None
+    stale_valuations: int = 0
+    excluded_reason: str | None = None
+    price_coverage: float = 0.0
+    fx_coverage: float | None = None
+    momentum_coverage: float | None = None
+
+    def __post_init__(self) -> None:
+        ticker = str(self.ticker or "").strip()
+        if not ticker:
+            raise BacktestSpecError("AssetQuality.ticker 不可為空")
+        object.__setattr__(self, "ticker", ticker)
+        object.__setattr__(self, "market", str(self.market or ""))
+        object.__setattr__(self, "currency", str(self.currency or "").strip().upper())
+        sessions = _count(self.sessions, "AssetQuality.sessions")
+        priced = _count(self.priced_sessions, "AssetQuality.priced_sessions")
+        fx_sessions = _count(self.fx_sessions, "AssetQuality.fx_sessions")
+        fx_covered = _count(self.fx_covered_sessions, "AssetQuality.fx_covered_sessions")
+        if priced > sessions:
+            raise BacktestSpecError(
+                "AssetQuality.priced_sessions 不可大於 sessions")
+        if fx_covered > fx_sessions:
+            raise BacktestSpecError(
+                "AssetQuality.fx_covered_sessions 不可大於 fx_sessions")
+        object.__setattr__(self, "sessions", sessions)
+        object.__setattr__(self, "priced_sessions", priced)
+        object.__setattr__(self, "fx_sessions", fx_sessions)
+        object.__setattr__(self, "fx_covered_sessions", fx_covered)
+        expected_price = priced / sessions if sessions else 0.0
+        price_coverage = _coverage(self.price_coverage, "AssetQuality.price_coverage")
+        if abs(price_coverage - expected_price) > 1e-12:
+            raise BacktestSpecError(
+                "AssetQuality.price_coverage 與 priced_sessions/sessions 不一致: "
+                f"{price_coverage!r} != {expected_price!r}")
+        object.__setattr__(self, "price_coverage", price_coverage)
+        if fx_sessions:
+            if self.fx_coverage is None:
+                raise BacktestSpecError(
+                    "AssetQuality.fx_coverage 在有 FX 交易日時不可為 None")
+            expected_fx = fx_covered / fx_sessions
+            fx_coverage = _coverage(self.fx_coverage, "AssetQuality.fx_coverage")
+            if abs(fx_coverage - expected_fx) > 1e-12:
+                raise BacktestSpecError(
+                    "AssetQuality.fx_coverage 與 fx_covered_sessions/fx_sessions 不一致: "
+                    f"{fx_coverage!r} != {expected_fx!r}")
+            object.__setattr__(self, "fx_coverage", fx_coverage)
+        else:
+            if self.fx_coverage is not None:
+                raise BacktestSpecError(
+                    "AssetQuality.fx_coverage 必須是 None（此資產不需要 FX）")
+        required, visible = self.momentum_required, self.momentum_visible
+        if (required is None) != (visible is None):
+            raise BacktestSpecError(
+                "AssetQuality.momentum_required 與 momentum_visible 必須同時為 None"
+                " 或同時為整數")
+        if required is not None:
+            required = _count(required, "AssetQuality.momentum_required")
+            visible = _count(visible, "AssetQuality.momentum_visible")
+            if required <= 0:
+                raise BacktestSpecError(
+                    "AssetQuality.momentum_required 必須大於零")
+            expected_momentum = min(1.0, visible / required)
+            if self.momentum_coverage is None:
+                raise BacktestSpecError(
+                    "AssetQuality.momentum_coverage 在動能策略中不可為 None")
+            momentum_coverage = _coverage(
+                self.momentum_coverage, "AssetQuality.momentum_coverage")
+            if abs(momentum_coverage - expected_momentum) > 1e-12:
+                raise BacktestSpecError(
+                    "AssetQuality.momentum_coverage 與 visible/required 不一致: "
+                    f"{momentum_coverage!r} != {expected_momentum!r}")
+        else:
+            if self.momentum_coverage is not None:
+                raise BacktestSpecError(
+                    "AssetQuality.momentum_coverage 必須是 None（非動能策略）")
+            momentum_coverage = None
+        object.__setattr__(self, "momentum_required", required)
+        object.__setattr__(self, "momentum_visible", visible)
+        object.__setattr__(self, "momentum_coverage", momentum_coverage)
+        object.__setattr__(self, "stale_valuations",
+                           _count(self.stale_valuations, "AssetQuality.stale_valuations"))
+        reason = self.excluded_reason
+        if reason is None:
+            object.__setattr__(self, "excluded_reason", None)
+        else:
+            text = str(reason).strip()
+            if text not in EXCLUDED_REASONS:
+                raise BacktestSpecError(
+                    f"AssetQuality.excluded_reason 不合法: {reason!r}")
+            object.__setattr__(self, "excluded_reason", text)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ticker": self.ticker,
+            "market": self.market,
+            "currency": self.currency,
+            "sessions": self.sessions,
+            "priced_sessions": self.priced_sessions,
+            "fx_sessions": self.fx_sessions,
+            "fx_covered_sessions": self.fx_covered_sessions,
+            "momentum_required": self.momentum_required,
+            "momentum_visible": self.momentum_visible,
+            "stale_valuations": self.stale_valuations,
+            "excluded_reason": self.excluded_reason,
+            "price_coverage": self.price_coverage,
+            "fx_coverage": self.fx_coverage,
+            "momentum_coverage": self.momentum_coverage,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> "AssetQuality":
+        return cls(
+            ticker=payload["ticker"],
+            market=payload["market"],
+            currency=payload["currency"],
+            sessions=payload["sessions"],
+            priced_sessions=payload["priced_sessions"],
+            fx_sessions=payload["fx_sessions"],
+            fx_covered_sessions=payload["fx_covered_sessions"],
+            momentum_required=payload.get("momentum_required"),
+            momentum_visible=payload.get("momentum_visible"),
+            stale_valuations=payload.get("stale_valuations", 0),
+            excluded_reason=payload.get("excluded_reason"),
+            price_coverage=payload["price_coverage"],
+            fx_coverage=payload.get("fx_coverage"),
+            momentum_coverage=payload.get("momentum_coverage"),
+        )
+
+
+#: Serialised quality reports carry a version so a future format can be rejected
+#: explicitly instead of being misread (F3 §4.1).
+QUALITY_REPORT_VERSION = 1
+
+
+@dataclass(frozen=True)
+class DataQualityReport:
+    """The run's overall data-quality summary (F3 §2.3).
+
+    ``grade`` is the worst coverage grade, downgraded to ``warning`` when data
+    caused stale valuations or skipped orders, and to ``invalid`` on an integrity
+    error.  ``score`` is the worst non-``None`` coverage as a percentage.
+    """
+
+    grade: str
+    score: float
+    price_coverage: float
+    fx_coverage: float | None
+    momentum_coverage: float | None
+    assets: tuple[AssetQuality, ...]
+    excluded_assets: tuple[str, ...] = ()
+    stale_valuations: int = 0
+    skipped_orders: Mapping[str, int] = field(default_factory=dict)
+    reasons: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        grade = str(self.grade or "").strip().lower()
+        if grade not in QUALITY_GRADES:
+            raise BacktestSpecError(f"DataQualityReport.grade 不合法: {self.grade!r}")
+        object.__setattr__(self, "grade", grade)
+        score = _require_finite(self.score, "DataQualityReport.score")
+        if score < 0.0 or score > 100.0:
+            raise BacktestSpecError(
+                f"DataQualityReport.score 必須介於 0 與 100: {self.score!r}")
+        object.__setattr__(self, "score", score)
+        object.__setattr__(self, "price_coverage",
+                           _coverage(self.price_coverage, "DataQualityReport.price_coverage"))
+        if self.fx_coverage is not None:
+            object.__setattr__(self, "fx_coverage",
+                               _coverage(self.fx_coverage, "DataQualityReport.fx_coverage"))
+        if self.momentum_coverage is not None:
+            object.__setattr__(self, "momentum_coverage",
+                               _coverage(self.momentum_coverage,
+                                         "DataQualityReport.momentum_coverage"))
+        assets = tuple(self.assets or ())
+        if not assets:
+            raise BacktestSpecError("DataQualityReport.assets 不可為空")
+        if any(not isinstance(item, AssetQuality) for item in assets):
+            raise BacktestSpecError("DataQualityReport.assets 只能含 AssetQuality")
+        object.__setattr__(self, "assets", assets)
+        excluded = tuple(str(item).strip() for item in (self.excluded_assets or ()))
+        if any(not item for item in excluded):
+            raise BacktestSpecError("DataQualityReport.excluded_assets 不可含空字串")
+        object.__setattr__(self, "excluded_assets", excluded)
+        object.__setattr__(self, "stale_valuations",
+                           _count(self.stale_valuations,
+                                  "DataQualityReport.stale_valuations"))
+        skipped: dict[str, int] = {}
+        for key, value in dict(self.skipped_orders or {}).items():
+            name = str(key or "").strip()
+            if name not in DATA_SKIP_STATUSES:
+                raise BacktestSpecError(
+                    f"DataQualityReport.skipped_orders 只接受資料類狀態: {key!r}")
+            skipped[name] = _count(value, f"skipped_orders[{name}]")
+        object.__setattr__(self, "skipped_orders", MappingProxyType(skipped))
+        reasons = tuple(str(item).strip() for item in (self.reasons or ()))
+        unknown = [item for item in reasons if item not in QUALITY_REASONS]
+        if unknown:
+            raise BacktestSpecError(
+                f"DataQualityReport.reasons 含未知代碼: {unknown!r}")
+        if len(set(reasons)) != len(reasons):
+            raise BacktestSpecError("DataQualityReport.reasons 不可重複")
+        object.__setattr__(self, "reasons", reasons)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Canonical, versioned payload stored in ``strategy_backtest_quality``."""
+        return {
+            "version": QUALITY_REPORT_VERSION,
+            "grade": self.grade,
+            "score": self.score,
+            "price_coverage": self.price_coverage,
+            "fx_coverage": self.fx_coverage,
+            "momentum_coverage": self.momentum_coverage,
+            "assets": [item.to_dict() for item in self.assets],
+            "excluded_assets": list(self.excluded_assets),
+            "stale_valuations": self.stale_valuations,
+            "skipped_orders": dict(self.skipped_orders),
+            "reasons": list(self.reasons),
+        }
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> "DataQualityReport":
+        version = payload.get("version")
+        if version != QUALITY_REPORT_VERSION:
+            raise BacktestSpecError(
+                f"資料品質紀錄版本不支援: {version!r}（需要 {QUALITY_REPORT_VERSION}）")
+        return cls(
+            grade=payload["grade"],
+            score=payload["score"],
+            price_coverage=payload["price_coverage"],
+            fx_coverage=payload.get("fx_coverage"),
+            momentum_coverage=payload.get("momentum_coverage"),
+            assets=tuple(AssetQuality.from_dict(item)
+                         for item in payload.get("assets", [])),
+            excluded_assets=tuple(payload.get("excluded_assets", [])),
+            stale_valuations=payload.get("stale_valuations", 0),
+            skipped_orders=payload.get("skipped_orders", {}),
+            reasons=tuple(payload.get("reasons", [])),
+        )
+
+
 @dataclass(frozen=True)
 class EquityPoint:
     """The portfolio's state at the close of one session."""
@@ -647,6 +968,9 @@ class BacktestRun:
     anomalies: tuple[str, ...] = ()
     rebalances: tuple[RebalanceEvent, ...] = ()
     orders: tuple[OrderEvent, ...] = ()
+    #: F3 diagnostic stored next to the run.  It is an output, never an input:
+    #: it does not participate in ``data_fingerprint`` or ``run_id``.
+    quality: "DataQualityReport | None" = None
 
     def __post_init__(self) -> None:
         for name in ("run_id", "spec_id", "model_version", "data_fingerprint"):
@@ -676,6 +1000,9 @@ class BacktestRun:
         if any(not isinstance(item, OrderEvent) for item in orders):
             raise BacktestSpecError("BacktestRun.orders 只能含 OrderEvent")
         object.__setattr__(self, "orders", orders)
+        if self.quality is not None and not isinstance(self.quality, DataQualityReport):
+            raise BacktestSpecError(
+                "BacktestRun.quality 必須是 DataQualityReport 或 None")
         if not self.equity_curve:
             raise BacktestSpecError("BacktestRun.equity_curve 不可為空")
         status = str(self.look_ahead_status or "").strip().lower()
@@ -690,11 +1017,15 @@ def with_initial_capital(spec: StrategySpec, capital: float) -> StrategySpec:
 
 
 __all__ = [
+    "AssetQuality",
     "BacktestMetrics",
     "BacktestRun",
     "BacktestSpecError",
     "COST_MODEL_DEFAULT",
     "CostModel",
+    "DATA_SKIP_STATUSES",
+    "DataQualityReport",
+    "EXCLUDED_REASONS",
     "EXECUTED_ORDER_STATUSES",
     "EquityPoint",
     "Instrument",
@@ -702,6 +1033,12 @@ __all__ = [
     "ORDER_EVENT_STATUSES",
     "OrderEvent",
     "Position",
+    "QUALITY_GOOD",
+    "QUALITY_GRADES",
+    "QUALITY_POOR",
+    "QUALITY_REASONS",
+    "QUALITY_REPORT_VERSION",
+    "QUALITY_WARNING",
     "REBALANCE_EVENT_STATUSES",
     "RebalanceEvent",
     "RebalanceFrequency",
@@ -710,5 +1047,6 @@ __all__ = [
     "Trade",
     "WEIGHT_TOLERANCE",
     "Weighting",
+    "grade_for",
     "with_initial_capital",
 ]

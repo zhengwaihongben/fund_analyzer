@@ -1390,6 +1390,33 @@ class Repository:
                         """,
                         order_rows,
                     )
+                # F3: the quality summary joins the same transaction.  A failure
+                # here therefore rolls the whole run back, exactly like a trade
+                # row failure (F3-A16), so a stored run always carries its own
+                # diagnosis when one was computed.
+                if run.quality is not None:
+                    quality = run.quality
+                    self._conn.execute(
+                        """
+                        INSERT INTO strategy_backtest_quality
+                            (run_id, grade, score, price_coverage, fx_coverage,
+                             momentum_coverage, report_json, computed_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            run.run_id,
+                            quality.grade,
+                            float(quality.score),
+                            float(quality.price_coverage),
+                            None if quality.fx_coverage is None
+                            else float(quality.fx_coverage),
+                            None if quality.momentum_coverage is None
+                            else float(quality.momentum_coverage),
+                            json.dumps(quality.to_dict(), ensure_ascii=False,
+                                       sort_keys=True, separators=(",", ":")),
+                            iso_utc(run.created_at),
+                        ),
+                    )
         except sqlite3.IntegrityError as exc:
             raise DuplicateRunError(
                 f"回測 {run.run_id} 已存在，不可覆寫: {exc}") from exc
@@ -1537,6 +1564,7 @@ class Repository:
         created_at = _as_dt(row["created_at"])
         if created_at is None:
             raise DatabaseError(f"回測 {run_id} 的 created_at 無法解析")
+        quality = self._load_backtest_quality(run_id)
         return BacktestRun(
             run_id=row["run_id"],
             spec_id=row["spec_id"],
@@ -1556,7 +1584,33 @@ class Repository:
             anomalies=tuple(json.loads(row["anomalies_json"] or "[]")),
             rebalances=rebalances,
             orders=orders,
+            quality=quality,
         )
+
+    def _load_backtest_quality(self, run_id: str) -> Any:
+        """Rebuild the stored quality report, or ``None`` for a pre-F3 run.
+
+        A missing row is normal (F3 §4.2): the report is a diagnosis added in
+        Stage F3, and old runs must load exactly as before rather than fail or be
+        given a guessed summary.
+        """
+        from fa.backtesting.models import DataQualityReport
+
+        row = self._conn.execute(
+            """
+            SELECT report_json FROM strategy_backtest_quality
+            WHERE run_id = ?
+            """,
+            (run_id,),
+        ).fetchone()
+        if row is None or not row["report_json"]:
+            return None
+        try:
+            payload = json.loads(row["report_json"])
+        except (TypeError, ValueError) as exc:
+            raise DatabaseError(
+                f"回測 {run_id} 的資料品質紀錄無法解析: {exc}") from exc
+        return DataQualityReport.from_dict(payload)
 
     def count_backtest_runs(self) -> int:
         row = self._conn.execute(

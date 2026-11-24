@@ -40,6 +40,7 @@ from fa.backtesting.benchmark import BenchmarkSeries, benchmark_series
 from fa.backtesting.data_access import BacktestDataMissingError, DataAccess
 from fa.backtesting.engine import EngineResult, is_rebalance_day, run_engine
 from fa.backtesting.metrics import compute_metrics
+from fa.backtesting.quality import assess_quality
 from fa.backtesting.models import (
     COST_MODEL_DEFAULT,
     BacktestMetrics,
@@ -457,6 +458,7 @@ def _run_from_result(
     created_at: datetime,
     metrics: BacktestMetrics,
     result: EngineResult,
+    quality: Any = None,
 ) -> BacktestRun:
     canonical = canonical_spec(spec, runtime)
     return BacktestRun(
@@ -478,6 +480,7 @@ def _run_from_result(
         anomalies=result.anomalies,
         rebalances=result.rebalances,
         orders=result.orders,
+        quality=quality,
     )
 
 
@@ -567,11 +570,21 @@ def run_backtest(
     result = _attach_benchmark(result, benchmark)
     metrics = compute_metrics(result.equity_curve, result.trades,
                               risk_free_rate=runtime.risk_free_rate)
+    # F3: a read-only diagnosis of the data the run above consumed.  It is
+    # computed after the engine and before persistence, never enters the
+    # fingerprint, and cannot change any trade, order or equity point.
+    quality = assess_quality(
+        effective,
+        data_access=data_access,
+        grid=grid,
+        result=result,
+        lag_minutes=runtime.decision_lag_minutes,
+    )
 
     run_id = base_run_id if not force else _free_run_id(repository, base_run_id)
     run = _run_from_result(spec, runtime=runtime, run_id=run_id,
                            fingerprint=fingerprint, created_at=created_at,
-                           metrics=metrics, result=result)
+                           metrics=metrics, result=result, quality=quality)
     repository.save_backtest_run(run)
     log.info("回測 %s 已寫入（%s 筆交易、%s 個交易日）",
              run_id, len(result.trades), len(result.equity_curve))

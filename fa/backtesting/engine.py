@@ -108,6 +108,10 @@ class EngineResult:
     anomalies: tuple[str, ...]
     rebalances: tuple[RebalanceEvent, ...] = ()
     orders: tuple[OrderEvent, ...] = ()
+    #: ``(ticker, session)`` for each mark-to-market that reused an older price
+    #: (F3 §3.6).  Recorded here instead of parsed back out of ``anomalies``:
+    #: the quality report must not depend on human-readable text.
+    stale_valuations: tuple[tuple[str, date], ...] = ()
 
 
 def run_engine(
@@ -396,6 +400,9 @@ class _Engine:
         self.trades: list[Trade] = []
         self.curve: list[EquityPoint] = []
         self.anomalies: list[str] = []
+        # F3: structured stale-valuation ledger.  The anomaly text is still the
+        # human explanation; this list is what the quality report counts.
+        self.stale_valuations: list[tuple[str, date]] = []
 
         # F1-3B: has this run produced at least one valid momentum decision?
         # ``ready_cash`` counts as valid; ``unavailable`` does not.
@@ -543,6 +550,7 @@ class _Engine:
             price, day, _ = self._last_price[ticker]
             self._anomaly(
                 f"stale-valuation: {ticker} 在 {session} 沒有新價格，以 {day} 的價格估值")
+            self.stale_valuations.append((ticker, session))
             return price, self._last_fx[ticker]
         return None
 
@@ -1134,6 +1142,7 @@ class _Engine:
             anomalies=tuple(self.anomalies),
             rebalances=tuple(self.rebalances),
             orders=tuple(self.orders),
+            stale_valuations=tuple(self.stale_valuations),
         )
 
 

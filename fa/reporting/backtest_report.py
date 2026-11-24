@@ -187,6 +187,43 @@ def render(run) -> str:
     else:
         lines += ["", "No order events were stored for this run."]
 
+    lines += ["", "## Data quality", ""]
+    quality = getattr(run, "quality", None)
+    if quality is None:
+        lines += ["No data-quality record was stored for this run."]
+    else:
+        fx_text = ("— (base currency)" if quality.fx_coverage is None
+                   else _pct(quality.fx_coverage))
+        momentum_text = ("— (not a momentum strategy)"
+                         if quality.momentum_coverage is None
+                         else _pct(quality.momentum_coverage))
+        skipped = quality.skipped_orders
+        lines += [
+            f"- Grade: {quality.grade}",
+            f"- Score: {quality.score:.1f} / 100",
+            f"- Price coverage: {_pct(quality.price_coverage)}",
+            f"- FX coverage: {fx_text}",
+            f"- Momentum coverage: {momentum_text}",
+            f"- Stale valuations: {quality.stale_valuations}",
+            "- Excluded assets: "
+            + (", ".join(quality.excluded_assets) if quality.excluded_assets else "—"),
+            "- Data-skipped orders: "
+            + ", ".join(f"{name}={int(skipped.get(name, 0))}"
+                        for name in ("skipped_missing_price",
+                                     "skipped_missing_fx",
+                                     "skipped_invalid_price")),
+            "",
+            "| Ticker | Market | Sessions | Priced | Price | FX | Momentum | Stale | Excluded |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        ]
+        for asset in quality.assets:
+            lines.append(
+                f"| `{asset.ticker}` | {asset.market} | {asset.sessions} | "
+                f"{asset.priced_sessions} | {_pct(asset.price_coverage)} | "
+                f"{'—' if asset.fx_coverage is None else _pct(asset.fx_coverage)} | "
+                f"{'—' if asset.momentum_coverage is None else _pct(asset.momentum_coverage)} | "
+                f"{asset.stale_valuations} | {asset.excluded_reason or '—'} |")
+
     if run.anomalies:
         lines += ["", "## Anomalies", ""]
         lines += [f"- {item}" for item in run.anomalies]
@@ -197,7 +234,8 @@ def render(run) -> str:
         "All numbers above come from the persisted run "
         f"`{run.run_id}` (tables `strategy_backtest_runs`, `strategy_backtest_metrics`,",
         "`strategy_backtest_trades`, `strategy_backtest_equity`,",
-        "`strategy_backtest_rebalances`, `strategy_backtest_orders`). The benchmark column",
+        "`strategy_backtest_rebalances`, `strategy_backtest_orders` and",
+        "`strategy_backtest_quality`). The benchmark column",
         "reuses the equity curve's own `benchmark_base`, which was computed through the",
         "same PIT `DataAccess` read paths as the portfolio; no price is re-read here.",
         "",

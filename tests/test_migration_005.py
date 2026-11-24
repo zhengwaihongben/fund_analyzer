@@ -171,10 +171,18 @@ class Migration005OnBaselineTests(unittest.TestCase):
 
     def test_fresh_database_reaches_five(self) -> None:
         fresh = Path(self._tmp.name) / "fresh.db"
+        original = list(connection_mod.MIGRATIONS)
         conn = sqlite3.connect(str(fresh))
         try:
             conn.row_factory = sqlite3.Row
-            self.assertEqual(initialise(conn), 5)
+            # Scoped to Migration 005: later migrations (006) belong to their own
+            # test file and must not change what this one asserts.
+            try:
+                connection_mod.MIGRATIONS[:] = [(v, sql) for v, sql in original
+                                                if v <= 5]
+                self.assertEqual(initialise(conn), 5)
+            finally:
+                connection_mod.MIGRATIONS[:] = original
         finally:
             conn.close()
         for name in NEW_TABLES:
@@ -228,6 +236,7 @@ class LegacyRunCompatibilityTests(unittest.TestCase):
                 conn.execute("DROP TABLE strategy_backtest_rebalances")
                 conn.execute("DROP TABLE strategy_backtest_orders")
                 conn.execute("DELETE FROM schema_version WHERE version = 5")
+                conn.execute("DELETE FROM schema_version WHERE version >= 6")
         finally:
             conn.close()
         self.assertEqual(_version(self.path), 4)
@@ -235,8 +244,8 @@ class LegacyRunCompatibilityTests(unittest.TestCase):
     def test_the_upgrade_keeps_the_run_and_loads_empty_events(self) -> None:
         from fa.data.database.repository import Repository
 
-        _upgrade_to(self.path, 5)
-        self.assertEqual(_version(self.path), 5)
+        _upgrade_to(self.path, 6)
+        self.assertEqual(_version(self.path), 6)
         repository = Repository(self.path)
         try:
             stored = repository.load_backtest_run(self.run.run_id)

@@ -38,7 +38,8 @@ from fa.backtesting.models import (
     Weighting,
 )
 from fa.gui.formatting import (MISSING, date_text, money, number, order_rows,
-                               pct, rebalance_rows)
+                               pct, quality_grade_text, quality_rows,
+                               rebalance_rows)
 from fa.gui.worker import WorkerBridge
 
 COST_MODE_DEFAULT = "default"
@@ -537,6 +538,27 @@ class BacktestWindow(tk.Toplevel):
             ("交易日", "代碼", "方向", "狀態", "目標權重", "要求數量",
              "成交數量", "價格", "匯率", "成交額", "成本", "備註"),
             (110, 80, 60, 150, 100, 100, 100, 90, 90, 110, 90, 160))
+        # F3: summary above, per-asset coverage below, both read-only.
+        quality_frame = ttk.Frame(self.notebook)
+        self.quality_summary = tk.Text(quality_frame, height=6, wrap="none")
+        self.quality_summary.pack(fill="x")
+        self.quality_tree = ttk.Treeview(
+            quality_frame,
+            columns=("代碼", "市場", "交易日", "有價日", "價格覆蓋",
+                     "匯率覆蓋", "動能覆蓋", "Stale", "排除原因"),
+            show="headings")
+        for name, width in zip(
+                ("代碼", "市場", "交易日", "有價日", "價格覆蓋", "匯率覆蓋",
+                 "動能覆蓋", "Stale", "排除原因"),
+                (90, 80, 80, 80, 100, 100, 100, 70, 160)):
+            self.quality_tree.heading(name, text=name)
+            self.quality_tree.column(name, width=width, anchor="w")
+        quality_scroll = ttk.Scrollbar(quality_frame, orient="vertical",
+                                       command=self.quality_tree.yview)
+        self.quality_tree.configure(yscrollcommand=quality_scroll.set)
+        self.quality_tree.pack(side="left", fill="both", expand=True)
+        quality_scroll.pack(side="right", fill="y")
+        self.notebook.add(quality_frame, text="資料品質")
         self.preflight_text = self._text_tab("資料預檢")
         self._fill_text(self.preflight_text, [("狀態", "尚未預檢")])
         self.failure_text = self._text_tab("失敗原因")
@@ -774,8 +796,10 @@ class BacktestWindow(tk.Toplevel):
         self._fill_text(self.anomaly_text, [])
         for tree in (self.metrics_tree, self.runtime_tree, self.cost_tree,
                      self.equity_tree, self.trades_tree,
-                     self.rebalances_tree, self.orders_tree):
+                     self.rebalances_tree, self.orders_tree,
+                     self.quality_tree):
             tree.delete(*tree.get_children())
+        self.quality_summary.delete("1.0", "end")
         self._draw_chart(([], []))
 
     def render(self, result: service.BacktestRunResult) -> None:
@@ -794,6 +818,7 @@ class BacktestWindow(tk.Toplevel):
         self._fill_tree(self.trades_tree, trade_rows(run))
         self._fill_events(self.rebalances_tree, rebalance_rows(run))
         self._fill_events(self.orders_tree, order_rows(run))
+        self._fill_quality(run)
         self._fill_text(self.anomaly_text,
                         [(line, "") for line in anomaly_lines(run)])
         self._draw_chart(equity_series(run))
@@ -816,6 +841,40 @@ class BacktestWindow(tk.Toplevel):
         """F2 tabs: an empty run says so instead of showing nothing."""
         rows = list(rows)
         cls._fill_tree(tree, rows or [("（此回測沒有事件紀錄）",)])
+
+    def _fill_quality(self, run: BacktestRun) -> None:
+        """F3: summary lines + per-asset rows, or one explicit placeholder."""
+        quality = getattr(run, "quality", None)
+        rows = quality_rows(run)
+        self.quality_tree.delete(*self.quality_tree.get_children())
+        self.quality_summary.delete("1.0", "end")
+        if quality is None or not rows:
+            self.quality_tree.insert(
+                "", "end", values=("（此回測沒有資料品質紀錄）",))
+            return
+        skipped = quality.skipped_orders
+        lines = [
+            f"等級: {quality_grade_text(quality.grade)}（{quality.grade}）",
+            f"分數: {quality.score:.1f} / 100",
+            "價格覆蓋: " + pct(quality.price_coverage, signed=False)
+            + "　匯率覆蓋: "
+            + (MISSING if quality.fx_coverage is None
+               else pct(quality.fx_coverage, signed=False))
+            + "　動能覆蓋: "
+            + (MISSING if quality.momentum_coverage is None
+               else pct(quality.momentum_coverage, signed=False)),
+            f"Stale 估值: {quality.stale_valuations}　排除資產: "
+            + (", ".join(quality.excluded_assets)
+               if quality.excluded_assets else MISSING),
+            "資料類跳過訂單: "
+            + ", ".join(f"{name}={int(skipped.get(name, 0))}"
+                        for name in ("skipped_missing_price",
+                                     "skipped_missing_fx",
+                                     "skipped_invalid_price")),
+        ]
+        self.quality_summary.insert("end", "\n".join(lines) + "\n")
+        for row in rows:
+            self.quality_tree.insert("", "end", values=tuple(row))
 
     def _draw_chart(self, series: tuple[list[float | None], list[float | None]]) -> None:
         totals, benchmarks = series

@@ -9,6 +9,7 @@ The package is intentionally split so the engine stays pure:
 ``engine.py``      the simulation loop, reads only through ``DataAccess``
 ``metrics.py``     equity curve + trades → metrics, no prices, no database
 ``runner.py``      config, fingerprint, orchestration and persistence
+``quality.py``     read-only data-quality report, never part of a fingerprint
 
 Importing this package must not pull in ``requests`` / ``yfinance`` /
 ``akshare``; ``fa/__init__.py`` resolves its public names lazily to keep that
@@ -26,6 +27,7 @@ from .models import (
     BacktestRun,
     BacktestSpecError,
     CostModel,
+    DataQualityReport,
     EquityPoint,
     Instrument,
     OrderEvent,
@@ -38,6 +40,7 @@ from .models import (
     Weighting,
     with_initial_capital,
 )
+from .quality import assess_quality
 from .runner import MODEL_VERSION, canonical_spec, run_backtest
 
 __all__ = [
@@ -50,6 +53,7 @@ __all__ = [
     "BacktestSpecError",
     "CostModel",
     "DataAccess",
+    "DataQualityReport",
     "EngineResult",
     "EquityPoint",
     "Instrument",
@@ -64,6 +68,7 @@ __all__ = [
     "TradeCosts",
     "Weighting",
     "canonical_spec",
+    "assess_quality",
     "compute_metrics",
     "run_backtest",
     "run_engine",

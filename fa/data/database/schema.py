@@ -14,7 +14,7 @@ run inside the same transaction as the SQL body.
 from __future__ import annotations
 
 #: Current schema version, i.e. the highest applied migration.
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 MIGRATION_001 = """
 CREATE TABLE IF NOT EXISTS funds (
@@ -385,6 +385,26 @@ CREATE INDEX IF NOT EXISTS idx_bt_orders_session
     ON strategy_backtest_orders (run_id, session);
 """
 
+#: F3 data-quality summary: one additive table per run, keyed by ``run_id``.  A
+#: run without a row is a pre-F3 run and reads back as ``quality=None``; nothing
+#: is back-filled and no column of Migrations 001–005 changes (spec §4.1).
+MIGRATION_006 = """
+CREATE TABLE IF NOT EXISTS strategy_backtest_quality (
+    run_id              TEXT PRIMARY KEY
+                        REFERENCES strategy_backtest_runs(run_id) ON DELETE CASCADE,
+    grade               TEXT NOT NULL,
+    score               REAL NOT NULL,
+    price_coverage      REAL NOT NULL,
+    fx_coverage         REAL,
+    momentum_coverage   REAL,
+    report_json         TEXT NOT NULL,
+    computed_at         TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_bt_quality_grade
+    ON strategy_backtest_quality (grade);
+"""
+
 #: Ordered migrations; append new versions, never edit old ones.
 MIGRATIONS: list[tuple[int, str]] = [
     (1, MIGRATION_001),
@@ -392,6 +412,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (3, MIGRATION_003),
     (4, MIGRATION_004),
     (5, MIGRATION_005),
+    (6, MIGRATION_006),
 ]
 
 #: Per-version column additions applied before the SQL body.

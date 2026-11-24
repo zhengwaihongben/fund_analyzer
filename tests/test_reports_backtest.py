@@ -122,5 +122,34 @@ class F2EventSectionTests(unittest.TestCase):
         self.assertIn("> 1 more orders in the persisted run", section)
 
 
+class F3QualitySectionTests(unittest.TestCase):
+    """F3-A13: the quality block is rendered from the stored report."""
+
+    def setUp(self) -> None:
+        self._tmp = TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repository = Repository(Path(self._tmp.name) / "quality.db")
+        self.addCleanup(self.repository.close)
+        build_store(self.repository, days=40)
+        self.run, _ = run_backtest(
+            make_spec(sessions=40, drift_threshold=0.0), self.repository, now=NOW)
+
+    def test_the_section_sits_between_orders_and_anomalies(self) -> None:
+        text = reporting_render(self.run)
+        self.assertLess(text.index("## Orders"), text.index("## Data quality"))
+        if "## Anomalies" in text:
+            self.assertLess(text.index("## Data quality"), text.index("## Anomalies"))
+        self.assertIn("| Ticker | Market | Sessions | Priced |", text)
+        self.assertIn(f"Grade: {self.run.quality.grade}", text)
+        self.assertIn(f"Score: {self.run.quality.score:.1f} / 100", text)
+        self.assertIn("Data-skipped orders:", text)
+        self.assertIn("strategy_backtest_quality", text)
+
+    def test_a_run_without_quality_says_so_explicitly(self) -> None:
+        text = reporting_render(replace(self.run, quality=None))
+        self.assertIn("No data-quality record was stored for this run.", text)
+        self.assertIn("strategy_backtest_quality", text)
+
+
 if __name__ == "__main__":
     unittest.main()

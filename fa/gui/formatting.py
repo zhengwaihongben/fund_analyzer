@@ -18,6 +18,8 @@ __all__ = [
     "order_rows",
     "order_status_text",
     "pct",
+    "quality_grade_text",
+    "quality_rows",
     "quality_text",
     "rebalance_rows",
     "rebalance_status_text",
@@ -242,5 +244,45 @@ def order_rows(run: Any) -> list[list[str]]:
             money(order.gross_base),
             money(order.costs_base),
             order.note or MISSING,
+        ])
+    return rows
+
+
+# --- F3: data quality --------------------------------------------------------
+_QUALITY_GRADE = {
+    "good": "良好",
+    "warning": "注意",
+    "poor": "不足",
+    "invalid": "無效",
+}
+
+
+def quality_grade_text(value: Any) -> str:
+    """Chinese grade label; an unknown grade is shown verbatim."""
+    if _is_missing(value):
+        return MISSING
+    key = str(value)
+    return _QUALITY_GRADE.get(key, key)
+
+
+def quality_rows(run: Any) -> list[list[str]]:
+    """Table rows for the 「資料品質」 tab (pure, no Tk)."""
+    quality = getattr(run, "quality", None)
+    if quality is None:
+        return []
+    rows: list[list[str]] = []
+    for asset in quality.assets:
+        rows.append([
+            asset.ticker,
+            asset.market,
+            str(asset.sessions),
+            str(asset.priced_sessions),
+            pct(asset.price_coverage, signed=False),
+            MISSING if asset.fx_coverage is None
+            else pct(asset.fx_coverage, signed=False),
+            MISSING if asset.momentum_coverage is None
+            else pct(asset.momentum_coverage, signed=False),
+            str(asset.stale_valuations),
+            asset.excluded_reason or MISSING,
         ])
     return rows

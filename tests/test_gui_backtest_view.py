@@ -35,7 +35,7 @@ from fa.gui.backtest_window import (
     trade_rows,
 )
 from fa.gui.formatting import (MISSING, date_text, money, order_rows, pct,
-                              rebalance_rows)
+                              quality_grade_text, quality_rows, rebalance_rows)
 from tests.fixtures.backtesting import build_store, make_spec
 
 
@@ -668,6 +668,62 @@ class F2EventTabTests(_TkCase):
 
     def _event_run(self):
         tmpdir = Path(tempfile.mkdtemp(prefix="f2-window-"))
+        self.addCleanup(shutil.rmtree, tmpdir, True)
+        repository = Repository(tmpdir / "fund_analyzer.db")
+        self.addCleanup(repository.close)
+        build_store(repository, days=40)
+        run, _ = run_backtest(make_spec(sessions=40, drift_threshold=0.0),
+                              repository)
+        return run
+
+
+class F3QualityTabTests(_TkCase):
+    """F3-A14: the quality tab shows the stored report and clears on rerun."""
+
+    def _result(self, run):
+        return service.BacktestRunResult(
+            run=run, created=True,
+            request_cost_source=service.COST_SOURCE_DEFAULT)
+
+    def test_quality_rows_have_nine_columns(self):
+        run = self._quality_run()
+        rows = quality_rows(run)
+        self.assertEqual(len(rows), len(run.quality.assets))
+        self.assertEqual(len(rows[0]), 9)
+
+    def test_grade_text_is_localised_and_unknown_values_survive(self):
+        self.assertEqual(quality_grade_text("good"), "良好")
+        self.assertEqual(quality_grade_text("warning"), "注意")
+        self.assertEqual(quality_grade_text("poor"), "不足")
+        self.assertEqual(quality_grade_text("invalid"), "無效")
+        self.assertEqual(quality_grade_text("custom"), "custom")
+
+    def test_render_fills_the_tab_and_the_summary(self):
+        run = self._quality_run()
+        self.window.render(self._result(run))
+        self.assertEqual(len(self.window.quality_tree.get_children()),
+                         len(run.quality.assets))
+        text = self.window.quality_summary.get("1.0", "end")
+        self.assertIn(quality_grade_text(run.quality.grade), text)
+        self.assertIn(f"{run.quality.score:.1f}", text)
+
+    def test_a_run_without_quality_shows_one_placeholder_row(self):
+        run = replace(self._quality_run(), quality=None)
+        self.window.render(self._result(run))
+        rows = self.window.quality_tree.get_children()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(self.window.quality_tree.item(rows[0], "values")[0],
+                         "（此回測沒有資料品質紀錄）")
+        self.assertEqual(quality_rows(run), [])
+
+    def test_clear_result_panels_empties_the_quality_tab(self):
+        self.window.render(self._result(self._quality_run()))
+        self.window._clear_result_panels()
+        self.assertEqual(self.window.quality_tree.get_children(), ())
+        self.assertEqual(self.window.quality_summary.get("1.0", "end").strip(), "")
+
+    def _quality_run(self):
+        tmpdir = Path(tempfile.mkdtemp(prefix="f3-window-"))
         self.addCleanup(shutil.rmtree, tmpdir, True)
         repository = Repository(tmpdir / "fund_analyzer.db")
         self.addCleanup(repository.close)
