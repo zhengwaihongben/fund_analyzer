@@ -419,6 +419,32 @@ def _form_key(form: BacktestForm) -> str:
         sort_keys=True, default=str)
 
 
+HISTORY_STATE_TEXT = {
+    "no_historical_records": "無歷史價格",
+    "no_pit_visible_records": "有價格，但決策時點前尚未公布",
+    "insufficient_history": "有效觀測不足",
+    "sufficient": "足夠",
+    "calendar-fallback": "日曆未收錄（僅按週末判斷）",
+}
+
+GUARD_SUGGESTION = "請先執行『資料預檢』，或補齊歷史資料／縮短動能窗口後再試。"
+
+
+def history_state_text(state: str) -> str:
+    """Human label for a preflight state; unknown values pass through."""
+    return HISTORY_STATE_TEXT.get(state, state)
+
+
+def guard_failure_text(exc: BaseException, title: str) -> list[str]:
+    """The verbatim guard message plus one suggestion — never parsed.
+
+    The engine owns the field names (``Decision date`` …), so the panel must not
+    translate or reorder them: a GUI that reformats the message can silently
+    disagree with the engine about why a run was refused.
+    """
+    return [title, "", str(exc).rstrip(), "", GUARD_SUGGESTION]
+
+
 class BacktestWindow(tk.Toplevel):
     """Strategy configuration + persisted results."""
 
@@ -503,6 +529,8 @@ class BacktestWindow(tk.Toplevel):
         self.anomaly_text = self._text_tab("異常")
         self.preflight_text = self._text_tab("資料預檢")
         self._fill_text(self.preflight_text, [("狀態", "尚未預檢")])
+        self.failure_text = self._text_tab("失敗原因")
+        self.failure_frame = self.failure_text.master
         for key in ("weighting", "cost_mode"):
             self.vars[key].trace_add("write", lambda *_: self._sync_field_state())
         self._sync_field_state()
@@ -641,9 +669,19 @@ class BacktestWindow(tk.Toplevel):
         if not ok:
             self.preflight = None
             self._preflight_key = None
-            self.status_var.set(f"預檢失敗：{type(payload).__name__}: {payload}")
-            self._fill_text(self.preflight_text,
-                            [("狀態", "預檢失敗，未取得結果")])
+            if isinstance(payload, (service.MomentumHistoryUnavailableError,
+                                    service.BacktestDataMissingError)):
+                # A data problem is not an "unexpected failure"; do not show the
+                # exception class name to the user.
+                self.status_var.set("預檢失敗：資料不足")
+                self._fill_text(self.preflight_text,
+                                [("狀態", "預檢失敗：資料不足"),
+                                 ("說明", str(payload))])
+            else:
+                self.status_var.set(
+                    f"預檢失敗：{type(payload).__name__}: {payload}")
+                self._fill_text(self.preflight_text,
+                                [("狀態", "預檢失敗，未取得結果")])
             return
         self.preflight = payload
         try:
@@ -662,12 +700,24 @@ class BacktestWindow(tk.Toplevel):
                       preflight.decision_instant.isoformat()
                       if preflight.decision_instant else "—"))
         lines.append(("required sessions", str(preflight.required_sessions)))
+        if preflight.required_sessions == 0:
+            # A non-momentum strategy has nothing to check; listing every
+            # instrument would imply a verdict the preflight never made.
+            self._fill_text(self.preflight_text, lines)
+            return
+        total = len(preflight.instruments)
+        ready = len(preflight.ready_tickers)
+        lines.append(("就緒", f"{ready}/{total} 標的"))
         for item in preflight.instruments:
+            decision = (item.decision_start.isoformat()
+                        if item.decision_start else "—")
+            warmup = (item.warmup_start.isoformat()
+                      if item.warmup_start else "—")
             lines.append((
                 item.ticker,
-                f"{item.market} · {item.state} · "
+                f"{item.market} · {history_state_text(item.state)} · "
                 f"{item.pit_visible_in_warmup}/{item.required_sessions}"
-                f" · warm-up {item.warmup_start.isoformat() if item.warmup_start else '—'}"
+                f" · 決策日 {decision} · warm-up {warmup}"
                 + (f" · {item.message}" if item.message else "")))
         for index, message in enumerate(preflight.messages, start=1):
             lines.append((f"訊息 {index}", message))
@@ -683,12 +733,39 @@ class BacktestWindow(tk.Toplevel):
         self.run_button.state(["!disabled"])
         self.state = IDLE_STATE
         if not ok:
-            self.status_var.set(f"Failed：{type(payload).__name__}: {payload}")
+            self.result = None
+            self._clear_result_panels()
+            if isinstance(payload, service.MomentumHistoryUnavailableError):
+                self.status_var.set("動能歷史不足，回測未執行")
+                self._show_guard_failure(payload, "動能歷史不足，回測未執行")
+            elif isinstance(payload, service.BacktestDataMissingError):
+                self.status_var.set("資料不足，回測未執行")
+                self._show_guard_failure(payload, "資料不足，回測未執行")
+            else:
+                self.status_var.set(
+                    f"Failed：{type(payload).__name__}: {payload}")
             return
         self.result = payload.result
         self.state = "completed"
         self.status_var.set("Completed 完成")
+        self._fill_text(self.failure_text, [])
         self.render(payload.result)
+
+    def _show_guard_failure(self, exc: BaseException, title: str) -> None:
+        """Verbatim engine message in its own tab, then focus that tab."""
+        lines = guard_failure_text(exc, title)
+        self.failure_text.delete("1.0", "end")
+        self.failure_text.insert("end", "\n".join(lines) + "\n")
+        self.notebook.select(self.failure_frame)
+
+    def _clear_result_panels(self) -> None:
+        """A failed run must not leave the previous run's numbers on screen."""
+        self._fill_text(self.summary_text, [])
+        self._fill_text(self.anomaly_text, [])
+        for tree in (self.metrics_tree, self.runtime_tree, self.cost_tree,
+                     self.equity_tree, self.trades_tree):
+            tree.delete(*tree.get_children())
+        self._draw_chart(([], []))
 
     def render(self, result: service.BacktestRunResult) -> None:
         run = result.run

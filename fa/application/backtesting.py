@@ -22,7 +22,11 @@ from typing import Any, Callable, Mapping
 
 from fa import config
 from fa.backtesting import run_backtest
-from fa.backtesting.data_access import DataAccess
+from fa.backtesting.data_access import (
+    BacktestDataMissingError,
+    DataAccess,
+)
+from fa.backtesting.engine import MomentumHistoryUnavailableError
 from fa.backtesting.models import (
     COST_MODEL_DEFAULT,
     BacktestRun,
@@ -380,10 +384,12 @@ def spec_from_json(payload: Mapping[str, Any]) -> StrategySpec:
 
 
 __all__ = [
+    "BacktestDataMissingError",
     "BacktestRunResult",
     "COST_SOURCE_CUSTOM",
     "COST_SOURCE_DEFAULT",
     "DEFAULT_DATABASE",
+    "MomentumHistoryUnavailableError",
     "UNKNOWN_COST_SOURCE_TEXT",
     "cost_model_from_json",
     "cost_model_to_json",

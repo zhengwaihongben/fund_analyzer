@@ -7,6 +7,7 @@ recomputes numbers fails here.
 """
 from __future__ import annotations
 
+import gc
 import shutil
 import tempfile
 import unittest
@@ -183,7 +184,11 @@ class _TkCase(unittest.TestCase):
     def tearDown(self):
         if self.window is not None and not self.window._closed:
             self.window.close(timeout=1.0)
+        # A Tk variable finalised from a worker thread aborts the interpreter
+        # with ``Tcl_AsyncDelete``: collect garbage on the main thread first.
+        gc.collect()
         self.root.destroy()
+        gc.collect()
 
 
 class WindowTests(_TkCase):
@@ -270,11 +275,14 @@ class WindowValidationTests(_TkCase):
         self.assertIsNone(self.window.worker._thread)
 
     def test_c12_all_four_error_classes_are_shown(self):
-        from fa.backtesting.data_access import (BacktestDataIntegrityError,
-                                                BacktestDataMissingError)
+        # F1-4-02 supersedes the data-missing case: a BacktestDataMissingError
+        # is a data problem, not an unexpected failure, so it now renders as
+        # 「資料不足，回測未執行」 (see F14GuardTests). The other three keep the
+        # historical class-name format.
+        from fa.backtesting.data_access import BacktestDataIntegrityError
         from fa.data.database.connection import DatabaseError
-        for error_type in (BacktestSpecError, BacktestDataMissingError,
-                           BacktestDataIntegrityError, DatabaseError):
+        for error_type in (BacktestSpecError, BacktestDataIntegrityError,
+                           DatabaseError):
             with self.subTest(error=error_type.__name__):
                 with mock.patch.object(window_module, "_run_job",
                                        side_effect=error_type("boom")):
@@ -467,6 +475,121 @@ class PreflightTests(_TkCase):
             elapsed = _time.monotonic() - started
         self.assertLess(elapsed, 2.2)
         self.assertTrue(self.window._closed)
+
+
+class F14GuardTests(_TkCase):
+    """F1-4: guard failures and preflight states are readable, not raw."""
+
+    GUARD_MESSAGE = (
+        "Momentum 回測無法開始：第一個決策時點沒有任何標的具備足夠的 PIT 歷史。\n"
+        "\n"
+        "Decision date: 2025-01-06T21:30:00+00:00\n"
+        "Momentum window: 20\n"
+        "Required observations: 21\n"
+        "LLY (US): 12 / 21 — insufficient_history\n"
+        "\n"
+        "回測已中止，沒有建立回測結果。")
+
+    def _poll(self) -> None:
+        self.window.worker._thread.join(5.0)
+        self.window.worker._poll()
+
+    def _success_result(self):
+        tmpdir = Path(tempfile.mkdtemp(prefix="f14-window-"))
+        self.addCleanup(shutil.rmtree, tmpdir, True)
+        repository = Repository(tmpdir / "fund_analyzer.db")
+        self.addCleanup(repository.close)
+        build_store(repository, days=30)
+        run, created = run_backtest(make_spec(sessions=30), repository)
+        return service.BacktestRunResult(
+            run=run, created=created,
+            request_cost_source=service.COST_SOURCE_DEFAULT)
+
+    def test_f1_4_guard_failure_shows_the_structured_panel(self):
+        error = service.MomentumHistoryUnavailableError(self.GUARD_MESSAGE)
+        with mock.patch.object(window_module, "_run_job", side_effect=error):
+            self.window.submit()
+            self._poll()
+        status = self.window.status_var.get()
+        text = self.window.failure_text.get("1.0", "end")
+        self.assertEqual(status, "動能歷史不足，回測未執行")
+        for needle in ("Decision date", "Momentum window",
+                       "Required observations",
+                       "LLY (US): 12 / 21 — insufficient_history",
+                       "請先執行『資料預檢』"):
+            self.assertIn(needle, text)
+        self.assertNotIn("MomentumHistoryUnavailableError", status + text)
+        self.assertNotIn("BacktestDataMissingError", status + text)
+        self.assertNotIn("Traceback", status + text)
+        self.assertEqual(str(self.window.notebook.select()),
+                         str(self.window.failure_frame))
+
+    def test_f1_4_guard_failure_clears_the_previous_result(self):
+        self.window._on_result(
+            True, window_module.RunOutcome(result=self._success_result()))
+        self.assertTrue(self.window.metrics_tree.get_children())
+        self.assertTrue(self.window.equity_tree.get_children())
+        error = service.BacktestDataMissingError("資料不足：測試")
+        self.window._on_result(False, error)
+        self.assertEqual(self.window.status_var.get(), "資料不足，回測未執行")
+        self.assertIsNone(self.window.result)
+        self.assertFalse(self.window.metrics_tree.get_children())
+        self.assertFalse(self.window.equity_tree.get_children())
+        self.assertFalse(self.window.trades_tree.get_children())
+        self.assertEqual(self.window.summary_text.get("1.0", "end").strip(), "")
+        items = self.window.chart.find_all()
+        self.assertEqual(len(items), 1)
+        self.assertEqual(self.window.chart.itemcget(items[0], "text"),
+                         "No equity curve")
+        self.assertNotIn("BacktestDataMissingError",
+                         self.window.failure_text.get("1.0", "end"))
+
+    def test_f1_4_other_errors_keep_the_class_name(self):
+        with mock.patch.object(window_module, "_run_job",
+                               side_effect=RuntimeError("boom")):
+            self.window.submit()
+            self._poll()
+        self.assertIn("Failed", self.window.status_var.get())
+        self.assertIn("RuntimeError", self.window.status_var.get())
+
+    def test_f1_4_history_state_text_is_readable(self):
+        expected = {
+            "no_historical_records": "無歷史價格",
+            "no_pit_visible_records": "有價格，但決策時點前尚未公布",
+            "insufficient_history": "有效觀測不足",
+            "sufficient": "足夠",
+            "calendar-fallback": "日曆未收錄（僅按週末判斷）",
+        }
+        for state, label in expected.items():
+            with self.subTest(state=state):
+                self.assertEqual(window_module.history_state_text(state), label)
+        self.assertEqual(window_module.history_state_text("custom"), "custom")
+
+    def test_f1_4_preflight_rows_show_decision_start_and_ready_count(self):
+        preflight = PreflightTests._partial(self)
+        self.window._render_preflight(preflight)
+        text = self.window.preflight_text.get("1.0", "end")
+        self.assertIn("就緒: 1/2 標的", text)
+        self.assertIn("決策日 2025-01-29", text)
+        self.assertIn("warm-up 2024-12-30", text)
+        self.assertIn("有效觀測不足", text)
+        self.assertIn("足夠", text)
+        for raw in ("insufficient_history", "no_historical_records",
+                    "no_pit_visible_records", "calendar-fallback"):
+            self.assertNotIn(raw, text)
+
+    def test_f1_4_preflight_failure_hides_the_class_name(self):
+        error = service.BacktestDataMissingError("沒有可用資料")
+        with mock.patch.object(window_module.service, "preflight_momentum",
+                               side_effect=error):
+            self.window.start_preflight()
+            self._poll()
+        status = self.window.status_var.get()
+        text = self.window.preflight_text.get("1.0", "end")
+        self.assertEqual(status, "預檢失敗：資料不足")
+        self.assertIn("沒有可用資料", text)
+        self.assertNotIn("BacktestDataMissingError", status + text)
+        self.assertNotIn("Traceback", status + text)
 
 
 if __name__ == "__main__":
