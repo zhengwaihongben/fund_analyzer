@@ -396,6 +396,165 @@ class Trade:
         return self.commission_base + self.slippage_base + self.fx_spread_base
 
 
+#: Every state a rebalance decision can end in (F2 §2.1).
+REBALANCE_EVENT_STATUSES = frozenset({
+    "executed",
+    "scheduled",
+    "skipped_below_drift",
+    "skipped_no_decision",
+    "skipped_end_of_grid",
+})
+
+#: Every state an attempted order can end in (F2 §2.2).
+ORDER_EVENT_STATUSES = frozenset({
+    "executed",
+    "reduced_by_cash",
+    "skipped_market_closed",
+    "skipped_missing_price",
+    "skipped_missing_fx",
+    "skipped_invalid_price",
+    "skipped_zero_quantity",
+    "skipped_costs_exceed",
+    "skipped_cash_rounding",
+})
+
+#: Statuses whose order actually changed the position.
+EXECUTED_ORDER_STATUSES = frozenset({"executed", "reduced_by_cash"})
+
+
+def _optional_finite(value: Any, label: str) -> float | None:
+    """``None`` passes through; anything else must be a finite float."""
+    if value is None:
+        return None
+    return _require_finite(value, label)
+
+
+def _require_date(value: Any, label: str) -> date:
+    # ``datetime`` is a ``date`` subclass: a timestamp here would silently
+    # compare equal to the wrong session, so reject it explicitly.
+    if isinstance(value, datetime) or not isinstance(value, date):
+        raise BacktestSpecError(f"{label} 必須是 date: {value!r}")
+    return value
+
+
+@dataclass(frozen=True)
+class RebalanceEvent:
+    """One evaluated rebalance session (F2 §2.1).
+
+    Exactly one event exists per evaluated session, including the ones where
+    nothing was traded: the point is to explain *why* a rebalance did not
+    happen, which the trade list alone can never show.
+    """
+
+    session: date
+    status: str
+    execution_session: date | None = None
+    decision_instant: datetime | None = None
+    equity_base: float | None = None
+    cash_base: float | None = None
+    drift: float | None = None
+    target_weights: Mapping[str, float] = field(default_factory=dict)
+    orders_attempted: int = 0
+    orders_executed: int = 0
+    orders_skipped: int = 0
+    note: str = ""
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "session", _require_date(self.session, "RebalanceEvent.session"))
+        status = str(self.status or "").strip().lower()
+        if status not in REBALANCE_EVENT_STATUSES:
+            raise BacktestSpecError(f"RebalanceEvent.status 不合法: {self.status!r}")
+        object.__setattr__(self, "status", status)
+        if self.execution_session is not None:
+            object.__setattr__(self, "execution_session",
+                               _require_date(self.execution_session,
+                                             "RebalanceEvent.execution_session"))
+        if self.decision_instant is not None:
+            if not isinstance(self.decision_instant, datetime) or self.decision_instant.tzinfo is None:
+                raise BacktestSpecError(
+                    "RebalanceEvent.decision_instant 必須是帶時區的 datetime")
+        for name in ("equity_base", "cash_base", "drift"):
+            object.__setattr__(self, name, _optional_finite(getattr(self, name),
+                                                           "RebalanceEvent." + name))
+        weights: dict[str, float] = {}
+        for ticker, weight in dict(self.target_weights or {}).items():
+            key = str(ticker or "").strip()
+            if not key:
+                raise BacktestSpecError("RebalanceEvent.target_weights 的 ticker 不可為空")
+            weights[key] = _require_finite(weight, "RebalanceEvent.target_weights")
+        object.__setattr__(self, "target_weights", MappingProxyType(weights))
+        for name in ("orders_attempted", "orders_executed", "orders_skipped"):
+            value = getattr(self, name)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise BacktestSpecError(
+                    f"RebalanceEvent.{name} 必須是非負整數: {value!r}")
+        object.__setattr__(self, "note", str(self.note or ""))
+
+
+@dataclass(frozen=True)
+class OrderEvent:
+    """One attempted order, including the ones that were never filled (F2 §2.2).
+
+    ``delta == 0`` produces no event: there was no order to explain.
+    """
+
+    session: date
+    ticker: str
+    side: str
+    status: str
+    target_weight: float | None = None
+    target_value_base: float | None = None
+    delta_value_base: float | None = None
+    requested_quantity: float | None = None
+    executed_quantity: float = 0.0
+    price_local: float | None = None
+    price_source: str | None = None
+    fx_rate: float | None = None
+    fx_source: str | None = None
+    gross_base: float = 0.0
+    costs_base: float = 0.0
+    note: str = ""
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "session", _require_date(self.session, "OrderEvent.session"))
+        ticker = str(self.ticker or "").strip()
+        if not ticker:
+            raise BacktestSpecError("OrderEvent.ticker 不可為空")
+        object.__setattr__(self, "ticker", ticker)
+        side = str(self.side or "").strip().lower()
+        if side not in ("buy", "sell", ""):
+            raise BacktestSpecError(f"OrderEvent.side 必須是 buy/sell/空: {self.side!r}")
+        object.__setattr__(self, "side", side)
+        status = str(self.status or "").strip().lower()
+        if status not in ORDER_EVENT_STATUSES:
+            raise BacktestSpecError(f"OrderEvent.status 不合法: {self.status!r}")
+        object.__setattr__(self, "status", status)
+        for name in ("target_weight", "target_value_base", "delta_value_base",
+                     "requested_quantity", "price_local", "fx_rate"):
+            object.__setattr__(self, name, _optional_finite(getattr(self, name),
+                                                           "OrderEvent." + name))
+        executed = _require_finite(self.executed_quantity, "OrderEvent.executed_quantity")
+        if executed < 0.0:
+            raise BacktestSpecError("OrderEvent.executed_quantity 不可為負數")
+        if status in EXECUTED_ORDER_STATUSES:
+            if not executed > 0.0:
+                raise BacktestSpecError(
+                    f"OrderEvent({status}).executed_quantity 必須大於零")
+        elif executed != 0.0:
+            raise BacktestSpecError(
+                f"OrderEvent({status}).executed_quantity 必須是零")
+        object.__setattr__(self, "executed_quantity", executed)
+        for name in ("gross_base", "costs_base"):
+            value = _require_finite(getattr(self, name), "OrderEvent." + name)
+            if value < 0.0:
+                raise BacktestSpecError(f"OrderEvent.{name} 不可為負數")
+            object.__setattr__(self, name, value)
+        for name in ("price_source", "fx_source"):
+            raw = getattr(self, name)
+            object.__setattr__(self, name, None if raw is None else str(raw))
+        object.__setattr__(self, "note", str(self.note or ""))
+
+
 @dataclass(frozen=True)
 class EquityPoint:
     """The portfolio's state at the close of one session."""
@@ -486,6 +645,8 @@ class BacktestRun:
     trades: tuple[Trade, ...]
     equity_curve: tuple[EquityPoint, ...]
     anomalies: tuple[str, ...] = ()
+    rebalances: tuple[RebalanceEvent, ...] = ()
+    orders: tuple[OrderEvent, ...] = ()
 
     def __post_init__(self) -> None:
         for name in ("run_id", "spec_id", "model_version", "data_fingerprint"):
@@ -507,6 +668,14 @@ class BacktestRun:
         object.__setattr__(self, "trades", tuple(self.trades or ()))
         object.__setattr__(self, "equity_curve", tuple(self.equity_curve or ()))
         object.__setattr__(self, "anomalies", tuple(self.anomalies or ()))
+        rebalances = tuple(self.rebalances or ())
+        if any(not isinstance(item, RebalanceEvent) for item in rebalances):
+            raise BacktestSpecError("BacktestRun.rebalances 只能含 RebalanceEvent")
+        object.__setattr__(self, "rebalances", rebalances)
+        orders = tuple(self.orders or ())
+        if any(not isinstance(item, OrderEvent) for item in orders):
+            raise BacktestSpecError("BacktestRun.orders 只能含 OrderEvent")
+        object.__setattr__(self, "orders", orders)
         if not self.equity_curve:
             raise BacktestSpecError("BacktestRun.equity_curve 不可為空")
         status = str(self.look_ahead_status or "").strip().lower()
@@ -526,10 +695,15 @@ __all__ = [
     "BacktestSpecError",
     "COST_MODEL_DEFAULT",
     "CostModel",
+    "EXECUTED_ORDER_STATUSES",
     "EquityPoint",
     "Instrument",
     "MIN_MOMENTUM_WINDOW",
+    "ORDER_EVENT_STATUSES",
+    "OrderEvent",
     "Position",
+    "REBALANCE_EVENT_STATUSES",
+    "RebalanceEvent",
     "RebalanceFrequency",
     "RebalanceRule",
     "StrategySpec",

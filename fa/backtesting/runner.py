@@ -47,7 +47,6 @@ from fa.backtesting.models import (
     CostModel,
     StrategySpec,
 )
-from fa.data.database.schema import SCHEMA_VERSION
 from fa.models.market_data import iso_utc
 from fa.utils.calendars import calendar_for
 from fa.backtesting.warmup import plan_warmups, warmup_payload
@@ -56,6 +55,11 @@ log = logging.getLogger(__name__)
 
 #: Version stamped on every persisted run; part of ``run_id``.
 MODEL_VERSION = "2.3.2"
+
+#: Schema generation the fingerprint format was frozen with.  The fingerprint
+#: describes data *content*, so schema migrations must never rewrite the
+#: identity of an already-stored run (F2: existing run ids stay valid; F1-B37).
+FINGERPRINT_SCHEMA_VERSION = 4
 
 
 @dataclass(frozen=True)
@@ -430,7 +434,7 @@ def data_fingerprint(
 
     payload = "\n".join(lines)
     return hashlib.sha256(
-        f"{MODEL_VERSION}|{SCHEMA_VERSION}|{payload}".encode("utf-8")).hexdigest()
+        f"{MODEL_VERSION}|{FINGERPRINT_SCHEMA_VERSION}|{payload}".encode("utf-8")).hexdigest()
 
 
 def run_id_for(
@@ -472,6 +476,8 @@ def _run_from_result(
         trades=result.trades,
         equity_curve=result.equity_curve,
         anomalies=result.anomalies,
+        rebalances=result.rebalances,
+        orders=result.orders,
     )
 
 

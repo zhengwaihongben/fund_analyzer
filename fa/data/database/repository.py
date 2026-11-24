@@ -1245,6 +1245,53 @@ class Repository:
             )
             for point in run.equity_curve
         ]
+        # F2: diagnostics are stored next to the run they explain.  An event is
+        # an output, never an input, so nothing here reaches the fingerprint.
+        rebalance_rows = [
+            (
+                run.run_id,
+                index,
+                event.session.isoformat(),
+                None if event.execution_session is None
+                else event.execution_session.isoformat(),
+                event.status,
+                None if event.decision_instant is None
+                else iso_utc(event.decision_instant),
+                event.equity_base,
+                event.cash_base,
+                event.drift,
+                json.dumps(dict(event.target_weights), ensure_ascii=False,
+                           sort_keys=True),
+                int(event.orders_attempted),
+                int(event.orders_executed),
+                int(event.orders_skipped),
+                event.note,
+            )
+            for index, event in enumerate(run.rebalances)
+        ]
+        order_rows = [
+            (
+                run.run_id,
+                index,
+                event.session.isoformat(),
+                event.ticker,
+                event.side,
+                event.status,
+                event.target_weight,
+                event.target_value_base,
+                event.delta_value_base,
+                event.requested_quantity,
+                float(event.executed_quantity),
+                event.price_local,
+                event.price_source,
+                event.fx_rate,
+                event.fx_source,
+                float(event.gross_base),
+                float(event.costs_base),
+                event.note,
+            )
+            for index, event in enumerate(run.orders)
+        ]
         try:
             with self._conn:
                 self._conn.execute(
@@ -1318,6 +1365,31 @@ class Repository:
                     """,
                     equity_rows,
                 )
+                if rebalance_rows:
+                    self._conn.executemany(
+                        """
+                        INSERT INTO strategy_backtest_rebalances
+                            (run_id, seq, session, execution_session, status,
+                             decision_instant, equity_base, cash_base, drift,
+                             target_weights_json, orders_attempted,
+                             orders_executed, orders_skipped, note)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        rebalance_rows,
+                    )
+                if order_rows:
+                    self._conn.executemany(
+                        """
+                        INSERT INTO strategy_backtest_orders
+                            (run_id, seq, session, ticker, side, status,
+                             target_weight, target_value_base, delta_value_base,
+                             requested_quantity, executed_quantity, price_local,
+                             price_source, fx_rate, fx_source, gross_base,
+                             costs_base, note)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        order_rows,
+                    )
         except sqlite3.IntegrityError as exc:
             raise DuplicateRunError(
                 f"回測 {run.run_id} 已存在，不可覆寫: {exc}") from exc
@@ -1330,6 +1402,8 @@ class Repository:
             BacktestMetrics,
             BacktestRun,
             EquityPoint,
+            OrderEvent,
+            RebalanceEvent,
             Trade,
         )
 
@@ -1406,6 +1480,60 @@ class Repository:
             )
             for item in equity_rows
         )
+        rebalance_rows = self._conn.execute(
+            """
+            SELECT * FROM strategy_backtest_rebalances
+            WHERE run_id = ? ORDER BY seq
+            """,
+            (run_id,),
+        ).fetchall()
+        order_rows = self._conn.execute(
+            """
+            SELECT * FROM strategy_backtest_orders
+            WHERE run_id = ? ORDER BY seq
+            """,
+            (run_id,),
+        ).fetchall()
+        rebalances = tuple(
+            RebalanceEvent(
+                session=_as_date(item["session"]),
+                status=item["status"],
+                execution_session=(None if item["execution_session"] is None
+                                   else _as_date(item["execution_session"])),
+                decision_instant=(None if item["decision_instant"] is None
+                                  else _as_dt(item["decision_instant"])),
+                equity_base=item["equity_base"],
+                cash_base=item["cash_base"],
+                drift=item["drift"],
+                target_weights=json.loads(item["target_weights_json"] or "{}"),
+                orders_attempted=int(item["orders_attempted"] or 0),
+                orders_executed=int(item["orders_executed"] or 0),
+                orders_skipped=int(item["orders_skipped"] or 0),
+                note=item["note"] or "",
+            )
+            for item in rebalance_rows
+        )
+        orders = tuple(
+            OrderEvent(
+                session=_as_date(item["session"]),
+                ticker=item["ticker"],
+                side=item["side"] or "",
+                status=item["status"],
+                target_weight=item["target_weight"],
+                target_value_base=item["target_value_base"],
+                delta_value_base=item["delta_value_base"],
+                requested_quantity=item["requested_quantity"],
+                executed_quantity=float(item["executed_quantity"] or 0.0),
+                price_local=item["price_local"],
+                price_source=item["price_source"],
+                fx_rate=item["fx_rate"],
+                fx_source=item["fx_source"],
+                gross_base=float(item["gross_base"] or 0.0),
+                costs_base=float(item["costs_base"] or 0.0),
+                note=item["note"] or "",
+            )
+            for item in order_rows
+        )
         created_at = _as_dt(row["created_at"])
         if created_at is None:
             raise DatabaseError(f"回測 {run_id} 的 created_at 無法解析")
@@ -1426,6 +1554,8 @@ class Repository:
             trades=trades,
             equity_curve=equity_curve,
             anomalies=tuple(json.loads(row["anomalies_json"] or "[]")),
+            rebalances=rebalances,
+            orders=orders,
         )
 
     def count_backtest_runs(self) -> int:

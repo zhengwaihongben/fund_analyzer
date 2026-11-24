@@ -47,8 +47,11 @@ from fa.backtesting.momentum_observations import (
     required_observations,
 )
 from fa.backtesting.models import (
+    EXECUTED_ORDER_STATUSES,
     EquityPoint,
+    OrderEvent,
     Position,
+    RebalanceEvent,
     RebalanceFrequency,
     StrategySpec,
     Trade,
@@ -103,6 +106,8 @@ class EngineResult:
     equity_curve: tuple[EquityPoint, ...]
     final_positions: tuple[Position, ...]
     anomalies: tuple[str, ...]
+    rebalances: tuple[RebalanceEvent, ...] = ()
+    orders: tuple[OrderEvent, ...] = ()
 
 
 def run_engine(
@@ -411,6 +416,15 @@ class _Engine:
         self._peak = 0.0
         self.pending: dict[str, float] | None = None
         self.pending_index: int | None = None
+        # F2: diagnostics.  ``pending_meta`` carries the decision facts that
+        # only exist when the rebalance is scheduled; ``_order_sink`` collects
+        # the events of one execution so the caller can attach them to the
+        # matching RebalanceEvent.
+        self.pending_meta: dict[str, object] | None = None
+        self.pending_event: RebalanceEvent | None = None
+        self.rebalances: list[RebalanceEvent] = []
+        self.orders: list[OrderEvent] = []
+        self._order_sink: list[OrderEvent] | None = None
 
     # ---------------------------------------------------------------- grid
     def _build_grid(self) -> list[date]:
@@ -682,6 +696,12 @@ class _Engine:
             weights[ticker] = value / equity
         return weights
 
+    def _drift(self, session: date, targets: dict[str, float], equity: float) -> float:
+        """Largest absolute target-versus-current weight difference (F2 §5.2)."""
+        current = self._current_weights(session, equity)
+        return max(abs(targets[ticker] - current[ticker])
+                   for ticker in self.tickers)
+
     def _needs_rebalance(self, session: date, targets: dict[str, float], equity: float) -> bool:
         threshold = self.spec.drift_threshold
         if threshold <= 0.0:
@@ -691,69 +711,158 @@ class _Engine:
         return drift > threshold
 
     # ------------------------------------------------------------- execution
-    def _execute(self, session: date, targets: dict[str, float]) -> None:
+    def _order(self, *, session: date, ticker: str, side: str, status: str,
+               target_weight: float | None = None,
+               target_value: float | None = None,
+               delta_value: float | None = None,
+               requested: float | None = None,
+               executed: float = 0.0,
+               price: float | None = None,
+               price_source: str | None = None,
+               fx: float | None = None,
+               fx_source: str | None = None,
+               gross: float = 0.0, costs: float = 0.0,
+               note: str = "") -> None:
+        """Append one :class:`OrderEvent` to the current execution sink."""
+        event = OrderEvent(
+            session=session, ticker=ticker, side=side, status=status,
+            target_weight=target_weight, target_value_base=target_value,
+            delta_value_base=delta_value, requested_quantity=requested,
+            executed_quantity=executed, price_local=price,
+            price_source=price_source, fx_rate=fx, fx_source=fx_source,
+            gross_base=gross, costs_base=costs, note=note)
+        sink = self._order_sink
+        if sink is not None:
+            sink.append(event)
+        else:  # defensive: an event outside _execute still reaches the run
+            self.orders.append(event)
+
+    def _execute(self, session: date, targets: dict[str, float]) -> list[OrderEvent]:
         equity = self.cash + self._holdings_value(session)
         if equity <= 0.0:
             self._anomaly(f"empty-portfolio: {session} 的總資產為 0，跳過交易")
-            return
-        sells: list[tuple[str, float]] = []
-        buys: list[tuple[str, float]] = []
-        for ticker in self.tickers:
-            instrument = self.instruments[ticker]
-            if not self._market_trades(instrument, session):
-                # The venue is closed.  On a union grid this is normal, so the
-                # order is skipped without a data-quality complaint.  Carrying it
-                # to the venue's next session would redefine §5.3's "next session".
-                continue
-            point = self._point(instrument, session)
-            if point is None:
-                self._anomaly(f"missing-price: {ticker} 在 {session} 沒有成交價格，跳過訂單")
-                continue
-            fx_entry = self._fx(instrument, session)
-            if fx_entry is None:
-                self._anomaly(f"missing-fx: {ticker} 在 {session} 沒有匯率，跳過訂單")
-                continue
-            price, _ = self._execution_price(point)
-            fx = fx_entry[0]
-            unit_value = price * fx
-            if unit_value <= 0.0:
-                self._anomaly(f"invalid-price: {ticker} 在 {session} 的價格為 {price!r}，跳過訂單")
-                continue
-            target_value = equity * targets.get(ticker, 0.0)
-            delta_value = target_value - self.positions[ticker] * unit_value
-            if delta_value < 0.0:
-                sells.append((ticker, delta_value))
-            elif delta_value > 0.0:
-                buys.append((ticker, delta_value))
-        for ticker, delta_value in sells:
-            self._sell(session, ticker, delta_value)
-        for ticker, delta_value in buys:
-            self._buy(session, ticker, delta_value)
+            return []
+        sells: list[tuple[str, float, float, float, float]] = []
+        buys: list[tuple[str, float, float, float, float]] = []
+        events: list[OrderEvent] = []
+        self._order_sink = events
+        try:
+            for ticker in self.tickers:
+                instrument = self.instruments[ticker]
+                weight = targets.get(ticker, 0.0)
+                target_value = equity * weight
+                if not self._market_trades(instrument, session):
+                    # The venue is closed.  On a union grid this is normal, so the
+                    # order is skipped without a data-quality complaint.  Carrying it
+                    # to the venue's next session would redefine §5.3's "next session".
+                    self._order(session=session, ticker=ticker, side="",
+                                status="skipped_market_closed",
+                                target_weight=weight, target_value=target_value,
+                                note="venue closed on this session")
+                    continue
+                point = self._point(instrument, session)
+                if point is None:
+                    self._anomaly(f"missing-price: {ticker} 在 {session} 沒有成交價格，跳過訂單")
+                    self._order(session=session, ticker=ticker, side="",
+                                status="skipped_missing_price",
+                                target_weight=weight, target_value=target_value,
+                                note="no execution price")
+                    continue
+                fx_entry = self._fx(instrument, session)
+                if fx_entry is None:
+                    self._anomaly(f"missing-fx: {ticker} 在 {session} 沒有匯率，跳過訂單")
+                    self._order(session=session, ticker=ticker, side="",
+                                status="skipped_missing_fx",
+                                target_weight=weight, target_value=target_value,
+                                note="no FX rate")
+                    continue
+                price, _ = self._execution_price(point)
+                fx = fx_entry[0]
+                unit_value = price * fx
+                if unit_value <= 0.0:
+                    self._anomaly(f"invalid-price: {ticker} 在 {session} 的價格為 {price!r}，跳過訂單")
+                    self._order(session=session, ticker=ticker, side="",
+                                status="skipped_invalid_price",
+                                target_weight=weight, target_value=target_value,
+                                price=price, note="price is not positive")
+                    continue
+                delta_value = target_value - self.positions[ticker] * unit_value
+                requested = abs(delta_value) / unit_value
+                if delta_value < 0.0:
+                    sells.append((ticker, delta_value, weight, target_value, requested))
+                elif delta_value > 0.0:
+                    buys.append((ticker, delta_value, weight, target_value, requested))
+                # delta == 0 is not an order, so it produces no event.
+            for ticker, delta_value, weight, target_value, requested in sells:
+                self._sell(session, ticker, delta_value, target_weight=weight,
+                           target_value_base=target_value, requested=requested)
+            for ticker, delta_value, weight, target_value, requested in buys:
+                self._buy(session, ticker, delta_value, target_weight=weight,
+                          target_value_base=target_value, requested=requested)
+        finally:
+            self._order_sink = None
+        return events
 
-    def _sell(self, session: date, ticker: str, delta_value: float) -> None:
+    def _sell(self, session: date, ticker: str, delta_value: float, *,
+              target_weight: float | None = None,
+              target_value_base: float | None = None,
+              requested: float | None = None) -> None:
         instrument = self.instruments[ticker]
+
+        def emit(status: str, *, executed: float = 0.0,
+                 quantity: float | None = None,
+                 price: float | None = None, price_source: str | None = None,
+                 fx: float | None = None, fx_source: str | None = None,
+                 gross: float = 0.0, costs: float = 0.0,
+                 note: str = "") -> None:
+            self._order(
+                session=session, ticker=ticker, side="sell", status=status,
+                target_weight=target_weight, target_value=target_value_base,
+                delta_value=delta_value,
+                requested=requested if requested is not None else quantity,
+                executed=executed, price=price, price_source=price_source,
+                fx=fx, fx_source=fx_source, gross=gross, costs=costs, note=note)
+
         point = self._point(instrument, session)
         fx_entry = self._fx(instrument, session)
         if point is None or fx_entry is None:
+            emit("skipped_missing_price" if point is None else "skipped_missing_fx",
+                 note="data unavailable at execution time")
             return
         price, price_source = self._execution_price(point)
         fx, fx_date = fx_entry
+        fx_source = f"pit:{fx_date.isoformat()}"
         quantity = min(self.positions[ticker], (-delta_value) / (price * fx))
         if quantity <= 0.0:
+            emit("skipped_zero_quantity", quantity=quantity, price=price,
+                 price_source=price_source, fx=fx, fx_source=fx_source,
+                 note="no position to sell")
             return
         if not self.fractional:
             quantity = floor(quantity)
         quantity = round_quantity(quantity)
         if quantity <= 0.0:
+            emit("skipped_zero_quantity", quantity=quantity, price=price,
+                 price_source=price_source, fx=fx, fx_source=fx_source,
+                 note="quantity rounds to zero")
             return
         if round_quantity(self.positions[ticker] - quantity) == self.positions[ticker]:
+            emit("skipped_zero_quantity", quantity=quantity, price=price,
+                 price_source=price_source, fx=fx, fx_source=fx_source,
+                 note="position would not change")
             return
         gross = quantity * price * fx
         costs = calculate_trade_costs(gross, instrument.currency != "CNY", self.spec.costs).rounded()
         net = round_money(gross - costs.total_base)
+        trade_cost = round_money(
+            costs.commission_base + costs.slippage_base + costs.fx_spread_base)
         if net <= 0.0:
             self._anomaly(
                 f"costs-exceed-proceeds: {ticker} 在 {session} 的賣出所得低於交易成本，取消賣出")
+            emit("skipped_costs_exceed", quantity=quantity, price=price,
+                 price_source=price_source, fx=fx, fx_source=fx_source,
+                 gross=round_money(gross), costs=trade_cost,
+                 note="costs exceed proceeds")
             return
         self.positions[ticker] = round_quantity(self.positions[ticker] - quantity)
         self.cash = round_money(self.cash + net)
@@ -765,7 +874,7 @@ class _Engine:
             price_local=price,
             price_source=price_source,
             fx_rate=fx,
-            fx_source=f"pit:{fx_date.isoformat()}",
+            fx_source=fx_source,
             gross_base=round_money(gross),
             commission_base=costs.commission_base,
             slippage_base=costs.slippage_base,
@@ -773,22 +882,49 @@ class _Engine:
             net_base=net,
             reason="rebalance",
         ))
+        emit("executed", executed=quantity, quantity=quantity, price=price,
+             price_source=price_source, fx=fx, fx_source=fx_source,
+             gross=round_money(gross), costs=trade_cost, note="rebalance")
 
     def _required_cash(self, gross: float, is_foreign: bool) -> float:
         costs = calculate_trade_costs(gross, is_foreign, self.spec.costs).rounded()
         return round_money(gross + costs.total_base)
 
-    def _buy(self, session: date, ticker: str, delta_value: float) -> None:
+    def _buy(self, session: date, ticker: str, delta_value: float, *,
+             target_weight: float | None = None,
+             target_value_base: float | None = None,
+             requested: float | None = None) -> None:
         instrument = self.instruments[ticker]
+
+        def emit(status: str, *, executed: float = 0.0,
+                 quantity: float | None = None,
+                 price: float | None = None, price_source: str | None = None,
+                 fx: float | None = None, fx_source: str | None = None,
+                 gross: float = 0.0, costs: float = 0.0,
+                 note: str = "") -> None:
+            self._order(
+                session=session, ticker=ticker, side="buy", status=status,
+                target_weight=target_weight, target_value=target_value_base,
+                delta_value=delta_value,
+                requested=requested if requested is not None else quantity,
+                executed=executed, price=price, price_source=price_source,
+                fx=fx, fx_source=fx_source, gross=gross, costs=costs, note=note)
+
         point = self._point(instrument, session)
         fx_entry = self._fx(instrument, session)
         if point is None or fx_entry is None:
+            emit("skipped_missing_price" if point is None else "skipped_missing_fx",
+                 note="data unavailable at execution time")
             return
         price, price_source = self._execution_price(point)
         fx, fx_date = fx_entry
+        fx_source = f"pit:{fx_date.isoformat()}"
         unit_value = price * fx
         wanted = delta_value / unit_value
         if wanted <= 0.0:
+            emit("skipped_zero_quantity", quantity=wanted, price=price,
+                 price_source=price_source, fx=fx, fx_source=fx_source,
+                 note="converted quantity is zero")
             return
         cash_limited = False
         if self._required_cash(wanted * unit_value, instrument.currency != "CNY") > self.cash:
@@ -810,6 +946,9 @@ class _Engine:
             wanted = floor(wanted * 1_000_000) / 1_000_000
         quantity = round_quantity(wanted)
         if quantity <= 0.0:
+            emit("skipped_zero_quantity", quantity=quantity, price=price,
+                 price_source=price_source, fx=fx, fx_source=fx_source,
+                 note="no affordable quantity")
             return
         gross = quantity * unit_value
         costs = calculate_trade_costs(gross, instrument.currency != "CNY", self.spec.costs).rounded()
@@ -819,15 +958,27 @@ class _Engine:
                 break
             quantity = round_quantity(quantity - 1e-6)
             if quantity <= 0.0:
+                emit("skipped_zero_quantity", quantity=quantity, price=price,
+                     price_source=price_source, fx=fx, fx_source=fx_source,
+                     note="rounding to the quantum left nothing to buy")
                 return
             gross = quantity * unit_value
             costs = calculate_trade_costs(
                 gross, instrument.currency != "CNY", self.spec.costs).rounded()
             net = round_money(gross + costs.total_base)
+        trade_cost = round_money(
+            costs.commission_base + costs.slippage_base + costs.fx_spread_base)
         if net > self.cash:
             self._anomaly(f"cash-limited: {ticker} 在 {session} 的買入在四捨五入後超出現金，取消")
+            emit("skipped_cash_rounding", quantity=quantity, price=price,
+                 price_source=price_source, fx=fx, fx_source=fx_source,
+                 gross=round_money(gross), costs=trade_cost,
+                 note="rounded total exceeds cash")
             return
         if round_quantity(self.positions[ticker] + quantity) == self.positions[ticker]:
+            emit("skipped_zero_quantity", quantity=quantity, price=price,
+                 price_source=price_source, fx=fx, fx_source=fx_source,
+                 note="position would not change")
             return
         self.positions[ticker] = round_quantity(self.positions[ticker] + quantity)
         self.cash = round_money(self.cash - net)
@@ -841,7 +992,7 @@ class _Engine:
             price_local=price,
             price_source=price_source,
             fx_rate=fx,
-            fx_source=f"pit:{fx_date.isoformat()}",
+            fx_source=fx_source,
             gross_base=round_money(gross),
             commission_base=costs.commission_base,
             slippage_base=costs.slippage_base,
@@ -849,6 +1000,11 @@ class _Engine:
             net_base=net,
             reason="rebalance",
         ))
+        emit("reduced_by_cash" if cash_limited else "executed",
+             executed=quantity, quantity=quantity, price=price,
+             price_source=price_source, fx=fx, fx_source=fx_source,
+             gross=round_money(gross), costs=trade_cost,
+             note="cash limited at execution" if cash_limited else "rebalance")
 
     # ------------------------------------------------------------------ loop
     def run(self) -> EngineResult:
@@ -856,7 +1012,39 @@ class _Engine:
             self._apply_corporate_actions(session)
             if self.pending is not None and self.pending_index == index:
                 targets, self.pending, self.pending_index = self.pending, None, None
-                self._execute(session, targets)
+                meta = self.pending_meta or {}
+                self.pending_meta = None
+                events = self._execute(session, targets)
+                executed = sum(1 for event in events
+                               if event.status in EXECUTED_ORDER_STATUSES)
+                executed_event = RebalanceEvent(
+                    session=meta.get("session", session),
+                    status="executed",
+                    execution_session=session,
+                    decision_instant=meta.get("decision_instant"),
+                    equity_base=meta.get("equity_base"),
+                    cash_base=meta.get("cash_base"),
+                    drift=meta.get("drift"),
+                    target_weights=targets,
+                    orders_attempted=len(events),
+                    orders_executed=executed,
+                    orders_skipped=len(events) - executed,
+                )
+                # One event per evaluated decision: the scheduled placeholder is
+                # replaced by its executed counterpart instead of adding a row.
+                if self.pending_event is not None:
+                    try:
+                        position = self.rebalances.index(self.pending_event)
+                    except ValueError:
+                        position = None
+                    self.pending_event = None
+                    if position is None:
+                        self.rebalances.append(executed_event)
+                    else:
+                        self.rebalances[position] = executed_event
+                else:
+                    self.rebalances.append(executed_event)
+                self.orders.extend(events)
 
             holdings = self._holdings_value(session)
             total = round_money(self.cash + holdings)
@@ -878,14 +1066,49 @@ class _Engine:
             equity = total
             targets = self._target_weights(session, equity)
             if targets is None:
+                self.rebalances.append(RebalanceEvent(
+                    session=session, status="skipped_no_decision",
+                    decision_instant=self._decision_instant(session),
+                    equity_base=equity, cash_base=self.cash,
+                    note="momentum produced no decision; positions retained"))
                 continue
+            threshold = self.spec.drift_threshold
+            drift = self._drift(session, targets, equity) if threshold > 0.0 else None
             if not self._needs_rebalance(session, targets, equity):
+                self.rebalances.append(RebalanceEvent(
+                    session=session, status="skipped_below_drift",
+                    decision_instant=self._decision_instant(session),
+                    equity_base=equity, cash_base=self.cash, drift=drift,
+                    target_weights=targets,
+                    note="maximum drift within threshold"))
                 continue
             next_index = index + self.execution_lag
             if next_index >= len(self.grid):
+                self.rebalances.append(RebalanceEvent(
+                    session=session, status="skipped_end_of_grid",
+                    decision_instant=self._decision_instant(session),
+                    equity_base=equity, cash_base=self.cash, drift=drift,
+                    target_weights=targets,
+                    note="the execution session would fall outside the grid"))
                 continue
             self.pending = dict(targets)
             self.pending_index = next_index
+            decision_instant = self._decision_instant(session)
+            self.pending_meta = {
+                "session": session,
+                "decision_instant": decision_instant,
+                "equity_base": equity,
+                "cash_base": self.cash,
+                "drift": drift,
+            }
+            self.rebalances.append(RebalanceEvent(
+                session=session, status="scheduled",
+                execution_session=self.grid[next_index],
+                decision_instant=decision_instant,
+                equity_base=equity, cash_base=self.cash, drift=drift,
+                target_weights=targets,
+                note=f"executes at {self.grid[next_index].isoformat()}"))
+            self.pending_event = self.rebalances[-1]
 
         final_positions = []
         if self.grid:
@@ -909,6 +1132,8 @@ class _Engine:
             equity_curve=tuple(self.curve),
             final_positions=tuple(final_positions),
             anomalies=tuple(self.anomalies),
+            rebalances=tuple(self.rebalances),
+            orders=tuple(self.orders),
         )
 
 

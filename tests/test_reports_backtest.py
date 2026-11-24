@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -64,6 +65,46 @@ class RendererMoveTests(unittest.TestCase):
         self.assertEqual([row["run_id"] for row in rows], [self.run.run_id])
         listing = cli.main(["--db", str(db), "list"])
         self.assertEqual(listing, 0)
+
+
+class F2EventSectionTests(unittest.TestCase):
+    """F2-A21…A23: the report shows stored events and never fabricates them."""
+
+    def setUp(self) -> None:
+        self._tmp = TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repository = Repository(Path(self._tmp.name) / "events.db")
+        self.addCleanup(self.repository.close)
+        build_store(self.repository, days=40)
+        self.run, _ = run_backtest(
+            make_spec(sessions=40, drift_threshold=0.0), self.repository, now=NOW)
+
+    def test_rebalances_and_orders_between_trades_and_anomalies(self) -> None:
+        text = reporting_render(self.run)
+        trades = text.index("## Trades")
+        rebalances = text.index("## Rebalances")
+        orders = text.index("## Orders")
+        self.assertLess(trades, rebalances)
+        self.assertLess(rebalances, orders)
+        if "## Anomalies" in text:
+            self.assertLess(orders, text.index("## Anomalies"))
+        self.assertIn("| Session | Execution | Status | Equity (CNY) |", text)
+        self.assertIn("| Session | Ticker | Side | Status | Target weight |", text)
+
+    def test_rendered_rows_match_the_persisted_events(self) -> None:
+        text = reporting_render(self.run)
+        first = self.run.orders[0]
+        self.assertIn(f"| {first.session} | `{first.ticker}` | {first.side} |",
+                      text)
+        self.assertLessEqual(text.count("\n| 2025"), 400)
+
+    def test_a_run_without_events_says_so_explicitly(self) -> None:
+        empty = replace(self.run, rebalances=(), orders=())
+        text = reporting_render(empty)
+        self.assertIn("No rebalance events were stored for this run.", text)
+        self.assertIn("No order events were stored for this run.", text)
+        self.assertIn("strategy_backtest_rebalances", text)
+        self.assertIn("strategy_backtest_orders", text)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
 """F1-5 — the momentum fingerprint must hash the engine's own observations.
 
-Every test here changes real rows and then compares fingerprints; none of them
-mocks ``fingerprint_session_payload()``.
+Most tests change real rows and then compare fingerprints; none of them mocks
+``fingerprint_session_payload()``.  The invalid-``adj_close`` case is the
+exception: it replaces one row inside a ``DataAccess`` stub, because the
+synthetic store's writer refuses to persist an adjusted close of 0.
 """
 from __future__ import annotations
 

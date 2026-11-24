@@ -15,8 +15,13 @@ __all__ = [
     "date_text",
     "money",
     "number",
+    "order_rows",
+    "order_status_text",
     "pct",
     "quality_text",
+    "rebalance_rows",
+    "rebalance_status_text",
+    "scope_text",
     "status_text",
 ]
 
@@ -162,3 +167,80 @@ def look_ahead_text(value: Any, *, safe: Any = None) -> str:
     if text == "unknown":
         return _LOOK_AHEAD["unknown"]
     return MISSING
+
+
+# --- F2: rebalance / order diagnostics ---------------------------------------
+_REBALANCE_STATUS = {
+    "executed": "已執行",
+    "scheduled": "已排程",
+    "skipped_below_drift": "未達調倉門檻",
+    "skipped_no_decision": "無有效決策",
+    "skipped_end_of_grid": "超出回測範圍",
+}
+
+_ORDER_STATUS = {
+    "executed": "已成交",
+    "reduced_by_cash": "現金不足縮量",
+    "skipped_market_closed": "市場休市",
+    "skipped_missing_price": "缺成交價",
+    "skipped_missing_fx": "缺匯率",
+    "skipped_invalid_price": "價格無效",
+    "skipped_zero_quantity": "數量為零",
+    "skipped_costs_exceed": "成本高於所得",
+    "skipped_cash_rounding": "現金不足（四捨五入）",
+}
+
+_SIDE = {"buy": "買入", "sell": "賣出", "": MISSING}
+
+
+def rebalance_status_text(value: Any) -> str:
+    """Chinese rebalance status; an unknown value is shown verbatim."""
+    if _is_missing(value):
+        return MISSING
+    key = str(value)
+    return _REBALANCE_STATUS.get(key, key)
+
+
+def order_status_text(value: Any) -> str:
+    """Chinese order status; an unknown value is shown verbatim."""
+    if _is_missing(value):
+        return MISSING
+    key = str(value)
+    return _ORDER_STATUS.get(key, key)
+
+
+def rebalance_rows(run: Any) -> list[list[str]]:
+    """Table rows for the 「調倉事件」 tab (pure, no Tk)."""
+    rows: list[list[str]] = []
+    for event in getattr(run, "rebalances", ()) or ():
+        rows.append([
+            date_text(event.session),
+            date_text(event.execution_session),
+            rebalance_status_text(event.status),
+            money(event.equity_base),
+            pct(event.drift),
+            str(event.orders_executed),
+            str(event.orders_skipped),
+        ])
+    return rows
+
+
+def order_rows(run: Any) -> list[list[str]]:
+    """Table rows for the 「訂單明細」 tab (pure, no Tk)."""
+    rows: list[list[str]] = []
+    for order in getattr(run, "orders", ()) or ():
+        rows.append([
+            date_text(order.session),
+            order.ticker,
+            _SIDE.get(str(order.side or ""), str(order.side)),
+            order_status_text(order.status),
+            pct(order.target_weight),
+            number(order.requested_quantity, digits=6),
+            number(order.executed_quantity, digits=6),
+            number(order.price_local, digits=4),
+            number(order.fx_rate, digits=6),
+            money(order.gross_base),
+            money(order.costs_base),
+            order.note or MISSING,
+        ])
+    return rows

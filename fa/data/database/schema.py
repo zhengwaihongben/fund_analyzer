@@ -14,7 +14,7 @@ run inside the same transaction as the SQL body.
 from __future__ import annotations
 
 #: Current schema version, i.e. the highest applied migration.
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 MIGRATION_001 = """
 CREATE TABLE IF NOT EXISTS funds (
@@ -335,12 +335,63 @@ CREATE INDEX IF NOT EXISTS idx_bt_trades_session
     ON strategy_backtest_trades (run_id, session);
 """
 
+#: F2 rebalance/trade diagnostics: two additive tables, no column of any
+#: existing table is touched and nothing is back-filled (spec §4, F2-A05).
+MIGRATION_005 = """
+CREATE TABLE IF NOT EXISTS strategy_backtest_rebalances (
+    run_id              TEXT NOT NULL REFERENCES strategy_backtest_runs(run_id) ON DELETE CASCADE,
+    seq                 INTEGER NOT NULL,
+    session             TEXT NOT NULL,
+    execution_session   TEXT,
+    status              TEXT NOT NULL,
+    decision_instant    TEXT,
+    equity_base         REAL,
+    cash_base           REAL,
+    drift               REAL,
+    target_weights_json TEXT NOT NULL DEFAULT '{}',
+    orders_attempted    INTEGER NOT NULL DEFAULT 0,
+    orders_executed     INTEGER NOT NULL DEFAULT 0,
+    orders_skipped      INTEGER NOT NULL DEFAULT 0,
+    note                TEXT,
+    PRIMARY KEY (run_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS strategy_backtest_orders (
+    run_id              TEXT NOT NULL REFERENCES strategy_backtest_runs(run_id) ON DELETE CASCADE,
+    seq                 INTEGER NOT NULL,
+    session             TEXT NOT NULL,
+    ticker              TEXT NOT NULL,
+    side                TEXT NOT NULL DEFAULT '',
+    status              TEXT NOT NULL,
+    target_weight       REAL,
+    target_value_base   REAL,
+    delta_value_base    REAL,
+    requested_quantity  REAL,
+    executed_quantity   REAL NOT NULL DEFAULT 0,
+    price_local         REAL,
+    price_source        TEXT,
+    fx_rate             REAL,
+    fx_source           TEXT,
+    gross_base          REAL NOT NULL DEFAULT 0,
+    costs_base          REAL NOT NULL DEFAULT 0,
+    note                TEXT,
+    PRIMARY KEY (run_id, seq)
+);
+
+CREATE INDEX IF NOT EXISTS idx_bt_rebalances_session
+    ON strategy_backtest_rebalances (run_id, session);
+
+CREATE INDEX IF NOT EXISTS idx_bt_orders_session
+    ON strategy_backtest_orders (run_id, session);
+"""
+
 #: Ordered migrations; append new versions, never edit old ones.
 MIGRATIONS: list[tuple[int, str]] = [
     (1, MIGRATION_001),
     (2, MIGRATION_002),
     (3, MIGRATION_003),
     (4, MIGRATION_004),
+    (5, MIGRATION_005),
 ]
 
 #: Per-version column additions applied before the SQL body.

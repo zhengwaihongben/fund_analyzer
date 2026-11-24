@@ -19,13 +19,18 @@ from .data_access import BacktestDataError, DataAccess, utc_now
 from .engine import EngineResult, run_engine
 from .metrics import compute_metrics
 from .models import (
+    EXECUTED_ORDER_STATUSES,
+    ORDER_EVENT_STATUSES,
+    REBALANCE_EVENT_STATUSES,
     BacktestMetrics,
     BacktestRun,
     BacktestSpecError,
     CostModel,
     EquityPoint,
     Instrument,
+    OrderEvent,
     Position,
+    RebalanceEvent,
     RebalanceFrequency,
     RebalanceRule,
     StrategySpec,
@@ -36,6 +41,9 @@ from .models import (
 from .runner import MODEL_VERSION, canonical_spec, run_backtest
 
 __all__ = [
+    "EXECUTED_ORDER_STATUSES",
+    "ORDER_EVENT_STATUSES",
+    "REBALANCE_EVENT_STATUSES",
     "BacktestDataError",
     "BacktestMetrics",
     "BacktestRun",
@@ -46,7 +54,9 @@ __all__ = [
     "EquityPoint",
     "Instrument",
     "MODEL_VERSION",
+    "OrderEvent",
     "Position",
+    "RebalanceEvent",
     "RebalanceFrequency",
     "RebalanceRule",
     "StrategySpec",

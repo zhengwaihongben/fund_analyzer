@@ -11,12 +11,27 @@ from __future__ import annotations
 
 import json
 
+#: Orders printed in full; the counter line reports the rest (F2 §8).
+ORDER_TABLE_LIMIT = 200
+
 
 def _pct(value: float | None) -> str:
     return "—" if value is None else f"{value:.6%}"
 
 
 def _number(value: float | None) -> str:
+    return "—" if value is None else f"{value:.6f}"
+
+
+def _quantity(value: float | None) -> str:
+    return "—" if value is None else f"{value:.6f}"
+
+
+def _price(value: float | None) -> str:
+    return "—" if value is None else f"{value:.4f}"
+
+
+def _rate(value: float | None) -> str:
     return "—" if value is None else f"{value:.6f}"
 
 
@@ -130,6 +145,48 @@ def render(run) -> str:
             f"{trade.price_local:.4f} | {trade.price_source} | {trade.fx_rate:.6f} | "
             f"{trade.fx_source} | {trade.net_base:.2f} |"
         )
+    lines += [
+        "",
+        "## Rebalances",
+        "",
+        "| Session | Execution | Status | Equity (CNY) | Drift | Orders (executed/skipped) |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    if run.rebalances:
+        for event in run.rebalances:
+            execution = ("—" if event.execution_session is None
+                         else str(event.execution_session))
+            equity = "—" if event.equity_base is None else f"{event.equity_base:.2f}"
+            drift = "—" if event.drift is None else _pct(event.drift)
+            lines.append(
+                f"| {event.session} | {execution} | {event.status} | {equity} | "
+                f"{drift} | {event.orders_executed}/{event.orders_skipped} |")
+    else:
+        lines += ["", "No rebalance events were stored for this run."]
+
+    lines += [
+        "",
+        "## Orders",
+        "",
+        "| Session | Ticker | Side | Status | Target weight | Requested | Executed "
+        "| Price | FX | Gross (CNY) | Costs (CNY) | Note |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    if run.orders:
+        for order in run.orders[:ORDER_TABLE_LIMIT]:
+            lines.append(
+                f"| {order.session} | `{order.ticker}` | {order.side or '—'} | "
+                f"{order.status} | {_pct(order.target_weight)} | "
+                f"{_quantity(order.requested_quantity)} | "
+                f"{order.executed_quantity:.6f} | {_price(order.price_local)} | "
+                f"{_rate(order.fx_rate)} | {order.gross_base:.2f} | "
+                f"{order.costs_base:.2f} | {order.note or '—'} |")
+        hidden = len(run.orders) - ORDER_TABLE_LIMIT
+        if hidden > 0:
+            lines += ["", f"> {hidden} more orders in the persisted run"]
+    else:
+        lines += ["", "No order events were stored for this run."]
+
     if run.anomalies:
         lines += ["", "## Anomalies", ""]
         lines += [f"- {item}" for item in run.anomalies]
@@ -139,7 +196,8 @@ def render(run) -> str:
         "",
         "All numbers above come from the persisted run "
         f"`{run.run_id}` (tables `strategy_backtest_runs`, `strategy_backtest_metrics`,",
-        "`strategy_backtest_trades`, `strategy_backtest_equity`). The benchmark column",
+        "`strategy_backtest_trades`, `strategy_backtest_equity`,",
+        "`strategy_backtest_rebalances`, `strategy_backtest_orders`). The benchmark column",
         "reuses the equity curve's own `benchmark_base`, which was computed through the",
         "same PIT `DataAccess` read paths as the portfolio; no price is re-read here.",
         "",

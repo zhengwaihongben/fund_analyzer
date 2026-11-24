@@ -34,7 +34,8 @@ from fa.gui.backtest_window import (
     summary_rows,
     trade_rows,
 )
-from fa.gui.formatting import MISSING, date_text, money, pct
+from fa.gui.formatting import (MISSING, date_text, money, order_rows, pct,
+                              rebalance_rows)
 from tests.fixtures.backtesting import build_store, make_spec
 
 
@@ -590,6 +591,90 @@ class F14GuardTests(_TkCase):
         self.assertIn("沒有可用資料", text)
         self.assertNotIn("BacktestDataMissingError", status + text)
         self.assertNotIn("Traceback", status + text)
+
+
+class _EventRunCase(unittest.TestCase):
+    """A run whose drift threshold does not hide the executed events."""
+
+    def setUp(self):
+        self.tmpdir = Path(tempfile.mkdtemp(prefix="f2-view-"))
+        self.repository = Repository(self.tmpdir / "fund_analyzer.db")
+        build_store(self.repository, days=40)
+        self.run, _ = run_backtest(
+            make_spec(sessions=40, drift_threshold=0.0), self.repository)
+
+    def tearDown(self):
+        try:
+            self.repository.close()
+        finally:
+            shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+
+class F2EventRowTests(_EventRunCase):
+    """F2-A24/A25: the two tables are built from the persisted events."""
+
+    def test_rebalance_rows_have_seven_localised_columns(self):
+        rows = rebalance_rows(self.run)
+        self.assertEqual(len(rows), len(self.run.rebalances))
+        execution = [row for row in rows if row[2] == "已執行"]
+        self.assertTrue(execution)
+        self.assertEqual(len(rows[0]), 7)
+        event = self.run.rebalances[0]
+        self.assertEqual(rows[0][0], date_text(event.session))
+        self.assertEqual(rows[0][3], money(event.equity_base)
+                         if event.equity_base is not None else MISSING)
+
+    def test_order_rows_have_twelve_columns_and_a_localised_side(self):
+        rows = order_rows(self.run)
+        self.assertEqual(len(rows), len(self.run.orders))
+        self.assertTrue(rows)
+        self.assertEqual(len(rows[0]), 12)
+        order = self.run.orders[0]
+        self.assertEqual(rows[0][1], order.ticker)
+        self.assertEqual(rows[0][2], "買入" if order.side == "buy" else "賣出")
+        self.assertEqual(rows[0][10], money(order.costs_base))
+
+
+class F2EventTabTests(_TkCase):
+    """F2-A26…A28: empty state, render and clearing."""
+
+    def _result(self, run):
+        return service.BacktestRunResult(
+            run=run, created=True,
+            request_cost_source=service.COST_SOURCE_DEFAULT)
+
+    def test_render_fills_both_tabs(self):
+        run = self._event_run()
+        self.window.render(self._result(run))
+        self.assertEqual(len(self.window.rebalances_tree.get_children()),
+                         len(run.rebalances))
+        self.assertEqual(len(self.window.orders_tree.get_children()),
+                         len(run.orders))
+
+    def test_empty_events_show_one_explanation_row(self):
+        run = replace(self._event_run(), rebalances=(), orders=())
+        self.window.render(self._result(run))
+        rows = self.window.rebalances_tree.get_children()
+        self.assertEqual(len(rows), 1)
+        values = self.window.rebalances_tree.item(rows[0], "values")
+        self.assertEqual(values[0], "（此回測沒有事件紀錄）")
+        self.assertEqual(len(self.window.orders_tree.get_children()), 1)
+
+    def test_clear_result_panels_empties_the_event_tabs(self):
+        self.window.render(self._result(self._event_run()))
+        self.window._clear_result_panels()
+        self.assertEqual(self.window.rebalances_tree.get_children(), ())
+        self.assertEqual(self.window.orders_tree.get_children(), ())
+
+    def _event_run(self):
+        tmpdir = Path(tempfile.mkdtemp(prefix="f2-window-"))
+        self.addCleanup(shutil.rmtree, tmpdir, True)
+        repository = Repository(tmpdir / "fund_analyzer.db")
+        self.addCleanup(repository.close)
+        build_store(repository, days=40)
+        run, _ = run_backtest(make_spec(sessions=40, drift_threshold=0.0),
+                              repository)
+        return run
 
 
 if __name__ == "__main__":

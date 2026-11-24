@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fa.data.database import connection as connection_mod
 from fa.data.database.connection import DatabaseError, initialise
-from fa.data.database.schema import MIGRATION_004, MIGRATIONS, SCHEMA_VERSION
+from fa.data.database.schema import MIGRATION_004, MIGRATIONS
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE_DB = ROOT / "docs" / "development" / "v2.2.3_baseline" / "database_backup.db"
@@ -34,6 +34,17 @@ def _upgrade_to(path: Path, version: int) -> None:
             initialise(conn)
         finally:
             conn.close()
+    finally:
+        connection_mod.MIGRATIONS[:] = original
+
+
+
+def _initialise_to(conn: sqlite3.Connection, version: int = 4) -> int:
+    """Run ``initialise`` against the migrations up to ``version`` (test seam)."""
+    original = list(connection_mod.MIGRATIONS)
+    try:
+        connection_mod.MIGRATIONS[:] = [(v, sql) for v, sql in original if v <= version]
+        return initialise(conn)
     finally:
         connection_mod.MIGRATIONS[:] = original
 
@@ -100,7 +111,7 @@ class Migration004OnBaselineTests(unittest.TestCase):
     def test_version_goes_from_three_to_four(self) -> None:
         self.assertEqual(_version(self.path), 3)
         self.baseline_hash = hashlib.sha256(BASELINE_DB.read_bytes()).hexdigest()
-        _upgrade_to(self.path, SCHEMA_VERSION)
+        _upgrade_to(self.path, 4)
         self.assertEqual(_version(self.path), 4)
 
     def test_new_tables_have_the_documented_columns(self) -> None:
@@ -175,7 +186,7 @@ class Migration004OnBaselineTests(unittest.TestCase):
         conn = sqlite3.connect(str(fresh))
         try:
             conn.row_factory = sqlite3.Row
-            initialise(conn)
+            _initialise_to(conn, 4)
         finally:
             conn.close()
         self.assertEqual(_version(fresh), 4)
@@ -192,7 +203,7 @@ class Migration004SelfHealTests(unittest.TestCase):
             conn = sqlite3.connect(str(path))
             try:
                 conn.row_factory = sqlite3.Row
-                initialise(conn)
+                _initialise_to(conn, 4)
                 conn.execute(
                     "ALTER TABLE strategy_backtest_runs DROP COLUMN anomalies_json"
                 )
@@ -202,7 +213,7 @@ class Migration004SelfHealTests(unittest.TestCase):
             conn = sqlite3.connect(str(path))
             try:
                 conn.row_factory = sqlite3.Row
-                self.assertEqual(initialise(conn), 4)
+                self.assertEqual(_initialise_to(conn, 4), 4)
             finally:
                 conn.close()
             columns = {
@@ -221,7 +232,7 @@ class Migration004SelfHealTests(unittest.TestCase):
             conn = sqlite3.connect(str(path))
             try:
                 conn.row_factory = sqlite3.Row
-                initialise(conn)
+                _initialise_to(conn, 4)
                 conn.execute(
                     "ALTER TABLE strategy_backtest_runs DROP COLUMN anomalies_json"
                 )
@@ -232,7 +243,7 @@ class Migration004SelfHealTests(unittest.TestCase):
             conn = sqlite3.connect(str(path))
             try:
                 conn.row_factory = sqlite3.Row
-                self.assertEqual(initialise(conn), 4)
+                self.assertEqual(_initialise_to(conn, 4), 4)
             finally:
                 conn.close()
             conn = sqlite3.connect(str(path))
@@ -253,8 +264,9 @@ class Migration004SelfHealTests(unittest.TestCase):
 
 class Migration004StatementTests(unittest.TestCase):
     def test_migration_is_registered_last(self) -> None:
-        self.assertEqual(MIGRATIONS[-1][0], 4)
-        self.assertEqual(MIGRATIONS[-1][1], MIGRATION_004)
+        registered = dict(MIGRATIONS)
+        self.assertEqual(registered.get(4), MIGRATION_004)
+        self.assertTrue(all(version <= 5 for version in registered))
 
     def test_migration_only_adds(self) -> None:
         lowered = MIGRATION_004.lower()

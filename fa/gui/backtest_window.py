@@ -37,7 +37,8 @@ from fa.backtesting.models import (
     StrategySpec,
     Weighting,
 )
-from fa.gui.formatting import MISSING, date_text, money, number, pct
+from fa.gui.formatting import (MISSING, date_text, money, number, order_rows,
+                               pct, rebalance_rows)
 from fa.gui.worker import WorkerBridge
 
 COST_MODE_DEFAULT = "default"
@@ -527,6 +528,15 @@ class BacktestWindow(tk.Toplevel):
              "匯率來源", "成交額", "佣金", "滑價", "匯差", "淨額", "原因"),
             (100, 80, 60, 100, 90, 80, 80, 80, 110, 80, 80, 80, 110, 140))
         self.anomaly_text = self._text_tab("異常")
+        self.rebalances_tree = self._tree_tab(
+            "調倉事件",
+            ("交易日", "執行日", "狀態", "權益", "Drift", "執行", "跳過"),
+            (110, 110, 130, 130, 90, 70, 70))
+        self.orders_tree = self._tree_tab(
+            "訂單明細",
+            ("交易日", "代碼", "方向", "狀態", "目標權重", "要求數量",
+             "成交數量", "價格", "匯率", "成交額", "成本", "備註"),
+            (110, 80, 60, 150, 100, 100, 100, 90, 90, 110, 90, 160))
         self.preflight_text = self._text_tab("資料預檢")
         self._fill_text(self.preflight_text, [("狀態", "尚未預檢")])
         self.failure_text = self._text_tab("失敗原因")
@@ -763,7 +773,8 @@ class BacktestWindow(tk.Toplevel):
         self._fill_text(self.summary_text, [])
         self._fill_text(self.anomaly_text, [])
         for tree in (self.metrics_tree, self.runtime_tree, self.cost_tree,
-                     self.equity_tree, self.trades_tree):
+                     self.equity_tree, self.trades_tree,
+                     self.rebalances_tree, self.orders_tree):
             tree.delete(*tree.get_children())
         self._draw_chart(([], []))
 
@@ -781,6 +792,8 @@ class BacktestWindow(tk.Toplevel):
                                          request_cost_source=result.request_cost_source))
         self._fill_tree(self.equity_tree, equity_rows(run))
         self._fill_tree(self.trades_tree, trade_rows(run))
+        self._fill_events(self.rebalances_tree, rebalance_rows(run))
+        self._fill_events(self.orders_tree, order_rows(run))
         self._fill_text(self.anomaly_text,
                         [(line, "") for line in anomaly_lines(run)])
         self._draw_chart(equity_series(run))
@@ -796,6 +809,13 @@ class BacktestWindow(tk.Toplevel):
         tree.delete(*tree.get_children())
         for row in rows:
             tree.insert("", "end", values=tuple(row))
+
+    @classmethod
+    def _fill_events(cls, tree: ttk.Treeview,
+                     rows: Iterable[Sequence[Any]]) -> None:
+        """F2 tabs: an empty run says so instead of showing nothing."""
+        rows = list(rows)
+        cls._fill_tree(tree, rows or [("（此回測沒有事件紀錄）",)])
 
     def _draw_chart(self, series: tuple[list[float | None], list[float | None]]) -> None:
         totals, benchmarks = series
