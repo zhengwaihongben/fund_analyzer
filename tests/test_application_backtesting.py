@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unittest
 from datetime import date
+from unittest import mock
 
 from fa.application import backtesting as service
 from fa.backtesting.models import (
@@ -189,6 +190,67 @@ class CostPreservingJsonTests(unittest.TestCase):
         payload["start"] = "not-a-date"
         with self.assertRaises(BacktestSpecError):
             service.spec_from_json(payload)
+
+
+class DescribeStrategyTests(unittest.TestCase):
+    """F4: the description is pure, honest about units, and never opens a DB."""
+
+    def test_anchor_and_period_come_from_the_calendar(self):
+        described = service.describe_strategy(_spec())
+        self.assertEqual(described.anchor, date(2025, 1, 6))
+        self.assertEqual(described.required_sessions, 0)
+        self.assertEqual(described.period_days, 28)
+        self.assertIn("每月第 1 個交易日", described.rebalance_text)
+
+    def test_momentum_needs_window_plus_one_observations(self):
+        spec = _spec(weighting=Weighting.MOMENTUM, momentum_window=20)
+        described = service.describe_strategy(spec)
+        self.assertEqual(described.required_sessions, 21)
+        self.assertIn("20 個交易日", described.momentum_text)
+        self.assertIn("21", described.momentum_text)
+        self.assertIn("momentum", described.weights_text)
+
+    def test_fixed_weights_report_their_total(self):
+        spec = _spec(weighting=Weighting.FIXED, target_weights={"LLY": 1.0})
+        self.assertIn("1.000000", service.describe_strategy(spec).weights_text)
+
+    def test_default_costs_are_named_as_the_defaults(self):
+        described = service.describe_strategy(_spec())
+        self.assertIn("預設", described.cost_text)
+        self.assertIn("5.0 bps", described.cost_text)
+
+    def test_custom_costs_are_marked_custom(self):
+        spec = _spec(costs=CostModel(commission_rate=0.001, min_commission=2.0,
+                                     slippage_bps=3.0, fx_spread_bps=4.0))
+        described = service.describe_strategy(spec)
+        self.assertIn("自訂", described.cost_text)
+        self.assertIn("10.0 bps", described.cost_text)
+        self.assertIn("2.00", described.cost_text)
+
+    def test_an_unknown_calendar_degrades_instead_of_raising(self):
+        from fa.utils.calendars.base import CalendarError
+
+        def boom(_spec):  # pragma: no cover - exercised through describe only
+            raise CalendarError("2027 年的日曆未收錄")
+
+        with mock.patch.object(service, "strategy_anchor", side_effect=boom):
+            described = service.describe_strategy(_spec())
+        self.assertIsNone(described.anchor)
+        self.assertEqual(described.rebalance_text, "日曆未收錄（僅按週末判斷）")
+        self.assertTrue(any("日曆未收錄" in item for item in described.warnings))
+
+    def test_describing_never_opens_a_repository(self):
+        def boom(*args, **kwargs):  # pragma: no cover - must not run
+            raise AssertionError("describe_strategy 不可開啟資料庫")
+
+        with mock.patch.object(service, "Repository", side_effect=boom):
+            service.describe_strategy(_spec())
+        self.assertEqual(FakeRepository.instances, [])
+
+    def test_warnings_are_forwarded_not_swallowed(self):
+        spec = _spec(start=date(2025, 1, 6), end=date(2025, 2, 3))
+        described = service.describe_strategy(spec)
+        self.assertTrue(any("不足兩年" in item for item in described.warnings))
 
 
 if __name__ == "__main__":

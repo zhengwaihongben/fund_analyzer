@@ -50,6 +50,7 @@ from fa.backtesting.warmup import (
 )
 from fa.config import PROJECT_ROOT
 from fa.data.database.repository import Repository
+from fa.utils.calendars.base import CalendarError
 
 DEFAULT_DATABASE = PROJECT_ROOT / "data" / "database" / "fund_analyzer.db"
 COST_SOURCE_DEFAULT = "default"
@@ -260,6 +261,112 @@ def count_runs(
 
 
 # ---------------------------------------------------------------------------
+# F4: read-only description of a spec (no repository, no engine, no writes)
+# ---------------------------------------------------------------------------
+_CALENDAR_FALLBACK_TEXT = "日曆未收錄（僅按週末判斷）"
+
+_WEEKDAY_NAMES = ("週一", "週二", "週三", "週四", "週五")
+
+
+def _anchor_phrase(frequency: str, anchor: Any) -> str:
+    if frequency == "daily":
+        return "daily（無錨點）"
+    if anchor is None:
+        return "無錨點"
+    value = int(anchor)
+    if frequency == "weekly":
+        return "每" + _WEEKDAY_NAMES[value] if 0 <= value <= 4 else "無效錨點"
+    unit = "每月" if frequency == "monthly" else "每季"
+    suffix = "（該月無 31 日時取最後交易日）" if value == 31 else ""
+    return f"{unit}第 {value} 個交易日{suffix}"
+
+
+def _cost_numbers(spec: StrategySpec) -> tuple[float, float, float, float]:
+    """Commission rate, minimum commission, slippage and FX spread actually used."""
+    costs = spec.costs
+    if costs is COST_MODEL_DEFAULT:
+        return (
+            float(_config_value("BACKTEST_COMMISSION_BPS", 5.0)) / 10000.0,
+            float(_config_value("BACKTEST_MIN_COMMISSION", 0.0)),
+            float(_config_value("BACKTEST_SLIPPAGE_BPS", 10.0)),
+            float(_config_value("BACKTEST_FX_SPREAD_BPS", 20.0)),
+        )
+    return (float(costs.commission_rate), float(costs.min_commission),
+            float(costs.slippage_bps), float(costs.fx_spread_bps))
+
+
+@dataclass(frozen=True)
+class StrategyDescription:
+    """What 「執行前檢查」 shows; built without opening a database."""
+
+    anchor: date | None
+    required_sessions: int
+    rebalance_text: str
+    momentum_text: str
+    weights_text: str
+    cost_text: str
+    period_days: int
+    universe_text: str
+    warnings: tuple[str, ...]
+
+
+def describe_strategy(spec: StrategySpec) -> StrategyDescription:
+    """Describe a spec in user terms; never raises for an unknown calendar.
+
+    This is deliberately read-only and side-effect free: it does not open a
+    repository and does not call the engine, so it can be called on every form
+    keystroke.  The authoritative validation stays in ``StrategySpec``; a
+    calendar the installed tables do not cover degrades to a fallback phrase
+    plus a warning instead of an exception, because the engine performs the
+    real check when the run starts.
+    """
+    if not isinstance(spec, StrategySpec):
+        raise TypeError(f"spec 必須是 StrategySpec: {spec!r}")
+    warnings = list(spec.warnings())
+    try:
+        anchor = strategy_anchor(spec)
+        rebalance_text = _anchor_phrase(spec.rebalance.frequency.value,
+                                        spec.rebalance.anchor)
+    except CalendarError as exc:  # pragma: no cover - tables cover 2023-2026
+        anchor = None
+        rebalance_text = _CALENDAR_FALLBACK_TEXT
+        warnings.append(f"{_CALENDAR_FALLBACK_TEXT}：{exc}")
+    required = required_sessions(spec)
+    window = spec.momentum_window
+    if window is None:
+        momentum_text = "非動能權重，不使用動能窗口"
+    else:
+        momentum_text = f"窗口 {int(window)} 個交易日，需要 {required} 個有效觀測"
+    if spec.weighting is Weighting.FIXED:
+        total = sum(float(value) for value in spec.target_weights.values())
+        weights_text = f"fixed，合計 {total:.6f}"
+    elif spec.weighting is Weighting.EQUAL:
+        weights_text = "equal：由等權規則決定"
+    else:
+        weights_text = "momentum：由動能規則決定"
+    commission, minimum, slippage, fx_spread = _cost_numbers(spec)
+    label = ("預設（FA_BACKTEST_*）" if spec.costs is COST_MODEL_DEFAULT else "自訂")
+    cost_text = (f"{label}：佣金 {commission * 10000:.1f} bps"
+                 f"、滑價 {slippage:.1f} bps、換匯 {fx_spread:.1f} bps")
+    if minimum > 0:
+        cost_text += f"、最低佣金 {minimum:,.2f}"
+    universe_text = f"{len(spec.universe)} 檔（" + "、".join(
+        f"{item.ticker}/{item.market}/{item.currency}" for item in spec.universe
+    ) + "）"
+    return StrategyDescription(
+        anchor=anchor,
+        required_sessions=required,
+        rebalance_text=rebalance_text,
+        momentum_text=momentum_text,
+        weights_text=weights_text,
+        cost_text=cost_text,
+        period_days=(spec.end - spec.start).days,
+        universe_text=universe_text,
+        warnings=tuple(warnings),
+    )
+
+
+# ---------------------------------------------------------------------------
 # Cost-preserving serialisation
 # ---------------------------------------------------------------------------
 def cost_model_to_json(costs: CostModel | object) -> dict[str, float] | None:
@@ -390,10 +497,12 @@ __all__ = [
     "COST_SOURCE_DEFAULT",
     "DEFAULT_DATABASE",
     "MomentumHistoryUnavailableError",
+    "StrategyDescription",
     "UNKNOWN_COST_SOURCE_TEXT",
     "cost_model_from_json",
     "cost_model_to_json",
     "count_runs",
+    "describe_strategy",
     "load_run",
     "preflight_momentum",
     "request_cost_source",

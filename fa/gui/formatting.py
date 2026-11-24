@@ -6,11 +6,15 @@ what it is (``+0.19%``, ``—``), so colour never becomes the only signal.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
 
 __all__ = [
     "MISSING",
+    "WeightsPreview",
+    "anchor_text",
+    "bps_from_ratio",
     "color_for",
     "date_text",
     "money",
@@ -18,6 +22,8 @@ __all__ = [
     "order_rows",
     "order_status_text",
     "pct",
+    "pct_from_bps",
+    "pct_from_ratio",
     "quality_grade_text",
     "quality_rows",
     "quality_text",
@@ -25,6 +31,8 @@ __all__ = [
     "rebalance_status_text",
     "scope_text",
     "status_text",
+    "weights_preview",
+    "weights_preview_text",
 ]
 
 MISSING = "—"
@@ -286,3 +294,108 @@ def quality_rows(run: Any) -> list[list[str]]:
             asset.excluded_reason or MISSING,
         ])
     return rows
+
+
+# --- F4: parameter help ------------------------------------------------------
+# The engine's units are the only truth: a ratio is a fraction, bps is a
+# fraction times 10 000 and an anchor is a weekday or a day of the month.  These
+# helpers only *show* the conversion; they never rewrite the value a user typed.
+
+_WEEKDAYS = ("週一", "週二", "週三", "週四", "週五")
+
+
+def pct_from_ratio(value: Any) -> str:
+    """``0.02`` → ``2.00%``; blank or unparsable → ``—`` (never ``0``)."""
+    return pct(value, digits=2, signed=False)
+
+
+def bps_from_ratio(value: Any) -> str:
+    """``0.0005`` → ``5.0 bps``."""
+    if _is_missing(value):
+        return MISSING
+    try:
+        return f"{float(value) * 10000:.1f} bps"
+    except (TypeError, ValueError):
+        return MISSING
+
+
+def pct_from_bps(value: Any) -> str:
+    """``10`` → ``0.10%``."""
+    if _is_missing(value):
+        return MISSING
+    try:
+        return f"{float(value) / 100:.2f}%"
+    except (TypeError, ValueError):
+        return MISSING
+
+
+def anchor_text(frequency: Any, anchor: Any) -> str:
+    """Chinese description of a rebalance anchor, or ``—`` when invalid.
+
+    ``daily`` has no anchor; ``weekly`` uses 0–4 (Monday–Friday);
+    ``monthly``/``quarterly`` use 1–31 with the last-session fallback the
+    engine applies to short months.
+    """
+    freq = str(frequency or "").strip().lower()
+    if freq == "daily":
+        return "每日（無錨點）"
+    if anchor is None or str(anchor).strip() == "":
+        return MISSING
+    try:
+        value = int(str(anchor).strip())
+    except (TypeError, ValueError):
+        return MISSING
+    if freq == "weekly":
+        if 0 <= value <= 4:
+            return "每" + _WEEKDAYS[value]
+        return MISSING
+    if freq in ("monthly", "quarterly"):
+        if not 1 <= value <= 31:
+            return MISSING
+        unit = "每月" if freq == "monthly" else "每季"
+        suffix = "（該月無 31 日時取最後交易日）" if value == 31 else ""
+        return f"{unit}第 {value} 個交易日{suffix}"
+    return MISSING
+
+
+@dataclass(frozen=True)
+class WeightsPreview:
+    """Parsed target weights; ``total`` is ``None`` when the text is unusable."""
+
+    total: float | None
+    error: float | None
+    ok: bool
+
+
+def weights_preview(text: Any) -> WeightsPreview:
+    """Parse ``TICKER=weight`` pairs into a total, without engine validation."""
+    raw = str(text or "").strip()
+    if not raw:
+        return WeightsPreview(None, None, False)
+    total = 0.0
+    seen = False
+    for part in raw.replace("\n", ",").split(","):
+        chunk = part.strip()
+        if not chunk:
+            continue
+        if "=" not in chunk:
+            return WeightsPreview(None, None, False)
+        _, value = chunk.split("=", 1)
+        try:
+            total += float(value.strip())
+        except (TypeError, ValueError):
+            return WeightsPreview(None, None, False)
+        seen = True
+    if not seen:
+        return WeightsPreview(None, None, False)
+    error = total - 1.0
+    return WeightsPreview(total, error, abs(error) <= 1e-6)
+
+
+def weights_preview_text(preview: WeightsPreview) -> str:
+    """The one-line summary shown under the target-weights field."""
+    if preview.total is None:
+        return "合計：無法解析"
+    sign = "+" if preview.error >= 0 else ""
+    return (f"合計：{preview.total:.6f} / 1.000000"
+            f"（誤差 {sign}{preview.error:.6f}）")

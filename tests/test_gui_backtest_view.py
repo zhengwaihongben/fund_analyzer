@@ -174,6 +174,14 @@ class TableTests(_RunCase):
 
 class _TkCase(unittest.TestCase):
     def setUp(self):
+        # F4: a short fixture period raises StrategySpec warnings, and submit
+        # now asks for confirmation before running.  Answer "yes" so the
+        # existing window tests keep exercising the worker path; the confirm
+        # flow itself is covered by test_gui_backtest_help.py.
+        self._ask = mock.patch.object(
+            window_module.messagebox, "askyesno", return_value=True)
+        self._ask.start()
+        self.addCleanup(self._ask.stop)
         self.root = tk.Tk()
         self.root.withdraw()
         self.window = BacktestWindow(self.root)
@@ -296,6 +304,18 @@ class WindowValidationTests(_TkCase):
 class PreflightTests(_TkCase):
     """F1-3D: the read-only data preflight surface."""
 
+    def _long_period(self) -> None:
+        """A span ≥ 730 days, so StrategySpec.warnings() stays empty.
+
+        F4 asks for confirmation when a spec carries warnings; these tests
+        assert that *preflight* produces no dialog, so the fixture form must
+        not carry the short-period warning as well.
+        """
+        for key, value in (("start", "2023-01-03"), ("end", "2025-02-28")):
+            entry = self.window.entries[key]
+            entry.delete(0, "end")
+            entry.insert(0, value)
+
     def _preflight(self, ready: bool = False):
         from datetime import date, datetime, timedelta, timezone
 
@@ -355,6 +375,7 @@ class PreflightTests(_TkCase):
             self.assertIn(needle, text)
 
     def test_not_ready_preflight_warns_and_requires_confirmation(self):
+        self._long_period()
         fake = self._preflight(ready=False)
         self.window.preflight = fake
         self.window._preflight_key = window_module._form_key(
@@ -368,6 +389,7 @@ class PreflightTests(_TkCase):
         self.assertIn("取消", self.window.status_var.get())
 
     def test_ready_preflight_runs_without_a_dialog(self):
+        self._long_period()
         self.window.preflight = self._preflight(ready=True)
         self.window._preflight_key = window_module._form_key(
             self.window.form_values())
@@ -419,6 +441,7 @@ class PreflightTests(_TkCase):
         )
 
     def test_partial_preflight_says_the_engine_still_runs(self):
+        self._long_period()
         self.window.preflight = self._partial()
         self.window._preflight_key = window_module._form_key(
             self.window.form_values())
@@ -443,6 +466,7 @@ class PreflightTests(_TkCase):
 
         from fa.backtesting.warmup import MomentumPreflight
 
+        self._long_period()
         self.window.preflight = MomentumPreflight(
             strategy_ready=False, required_sessions=0, instruments=(), plans=(),
             messages=("此策略不使用動能權重，沒有 warm-up 需求",),

@@ -37,9 +37,11 @@ from fa.backtesting.models import (
     StrategySpec,
     Weighting,
 )
-from fa.gui.formatting import (MISSING, date_text, money, number, order_rows,
-                               pct, quality_grade_text, quality_rows,
-                               rebalance_rows)
+from fa.gui.formatting import (MISSING, anchor_text, bps_from_ratio, date_text,
+                               money, number, order_rows, pct, pct_from_bps,
+                               pct_from_ratio, quality_grade_text, quality_rows,
+                               rebalance_rows, weights_preview,
+                               weights_preview_text)
 from fa.gui.worker import WorkerBridge
 
 COST_MODE_DEFAULT = "default"
@@ -48,6 +50,24 @@ WEIGHTINGS = ("equal", "fixed", "momentum")
 FREQUENCIES = ("daily", "weekly", "monthly", "quarterly")
 RUNNING_STATE = "running"
 IDLE_STATE = "idle"
+ANCHOR_DEFAULTS = {"weekly": "0", "monthly": "1", "quarterly": "1"}
+
+HELP_LINES = (
+    "動能窗口：單位是交易日；momentum 時至少 20（20 個交易日約一個月），"
+    "其他權重方式不適用。",
+    "偏離閾值：0–1 的比例；0.02 = 2.00%；0 代表每次調倉都重算（成本會偏高）。",
+    "再平衡錨點：daily 不使用錨點；weekly 為 0=週一…4=週五；monthly／quarterly "
+    "為 1–31 的第幾個交易日（31 = 該月最後交易日）。切換頻率時會重設為該頻率預設值。",
+    "佣金率：成交金額的比例；0.0005 = 5.0 bps = 0.05%。",
+    "滑價／換匯價差：bps；10 bps = 0.10%，20 bps = 0.20%。",
+    "初始資金：CNY，必須大於 0。",
+    "目標權重：僅 fixed 使用，格式 TICKER=weight，合計必須為 1（誤差 1e-6），"
+    "需覆蓋 universe 且不可為負。",
+    "標的：每行 ticker,market,currency；market 與 currency 必填，currency 不可為 CNY。",
+    "日期：YYYY-MM-DD，開始不可晚於結束。",
+    "按「執行前檢查」可看到本次設定的實際錨點、需要的觀測數與提醒；"
+    "提醒不阻止執行，但需要確認。",
+)
 
 METRIC_ROWS = (
     ("sessions", "交易日", "number"),
@@ -208,6 +228,46 @@ def _parse_weights(value: Any) -> dict[str, float]:
             raise BacktestSpecError(f"target_weights 缺少代碼：{chunk!r}")
         weights[ticker] = _parse_float(raw, f"target_weights[{ticker}]")
     return weights
+
+
+# ---------------------------------------------------------------------------
+# F4: pre-run check (pure; no database, no engine, no writes)
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class PreRunCheck:
+    """The result of pressing 「執行前檢查」 for the current form values."""
+
+    errors: tuple[str, ...]
+    warnings: tuple[str, ...]
+    facts: tuple[tuple[str, str], ...]
+    description: Any = None
+
+
+def check_form(form: BacktestForm) -> PreRunCheck:
+    """Validate the form and describe the spec it would build.
+
+    ``to_spec()`` stays authoritative: an invalid form returns its error and no
+    facts at all, so the panel never shows half a configuration.  Warnings come
+    from ``StrategySpec.warnings()`` and are *not* errors — the caller decides
+    whether to ask for confirmation.
+    """
+    try:
+        spec = form.to_spec()
+    except BacktestSpecError as exc:
+        return PreRunCheck((str(exc),), (), ())
+    description = service.describe_strategy(spec)
+    anchor = "—" if description.anchor is None else description.anchor.isoformat()
+    facts = (
+        ("期間", f"{spec.start.isoformat()} → {spec.end.isoformat()}"
+                 f"（{description.period_days} 天）"),
+        ("策略錨點", anchor),
+        ("再平衡", description.rebalance_text),
+        ("動能", description.momentum_text),
+        ("權重", description.weights_text),
+        ("成本", description.cost_text),
+        ("標的", description.universe_text),
+    )
+    return PreRunCheck((), tuple(description.warnings), facts, description)
 
 
 # ---------------------------------------------------------------------------
@@ -473,28 +533,35 @@ class BacktestWindow(tk.Toplevel):
         form = ttk.LabelFrame(self, text="策略設定")
         form.pack(fill="x", padx=8, pady=6)
         self._entry(form, "spec_id", "策略 ID", 0, 0)
-        self._entry(form, "start", "開始日期", 0, 2)
-        self._entry(form, "end", "結束日期", 0, 4)
-        self._entry(form, "initial_capital", "初始資金", 1, 0)
+        self._entry(form, "start", "開始日期（YYYY-MM-DD）", 0, 2)
+        self._entry(form, "end", "結束日期（YYYY-MM-DD）", 0, 4)
+        self._entry(form, "initial_capital", "初始資金（CNY）", 1, 0)
         self._combo(form, "weighting", "權重方式", WEIGHTINGS, 1, 2)
         self._combo(form, "rebalance_frequency", "再平衡", FREQUENCIES, 1, 4)
-        self._entry(form, "rebalance_anchor", "再平衡錨點", 2, 0)
-        self._entry(form, "momentum_window", "動能窗口", 2, 2)
-        self._entry(form, "drift_threshold", "偏離閾值", 2, 4)
+        self._entry(form, "rebalance_anchor", "再平衡錨點（依頻率）", 2, 0)
+        self._entry(form, "momentum_window", "動能窗口（交易日）", 2, 2)
+        self._entry(form, "drift_threshold", "偏離閾值（0–1）", 2, 4)
         self._entry(form, "benchmark", "基準指數", 3, 0)
-        self._entry(form, "target_weights", "目標權重（T=0.5,…）", 3, 2)
+        self._entry(form, "target_weights", "目標權重（fixed 時 T=0.5…）", 3, 2)
         self._combo(form, "cost_mode", "成本模式",
                     (COST_MODE_DEFAULT, COST_MODE_CUSTOM), 3, 4)
-        self._entry(form, "commission_rate", "佣金率", 4, 0)
-        self._entry(form, "min_commission", "最低佣金", 4, 2)
-        self._entry(form, "slippage_bps", "滑價 bps", 4, 4)
-        self._entry(form, "fx_spread_bps", "換匯 bps", 5, 0)
+        self._entry(form, "commission_rate", "佣金率（比例）", 4, 0)
+        self._entry(form, "min_commission", "最低佣金（CNY）", 4, 2)
+        self._entry(form, "slippage_bps", "滑價（bps）", 4, 4)
+        self._entry(form, "fx_spread_bps", "換匯價差（bps）", 5, 0)
         ttk.Label(form, text="標的（每行 ticker,market,currency）").grid(
             row=5, column=2, sticky="w", padx=4, pady=2)
         self.universe_text = tk.Text(form, height=3, width=32)
         self.universe_text.grid(row=5, column=3, columnspan=3, sticky="we", padx=4)
         self.universe_text.insert(
             "1.0", "\n".join("LLY,US,USD" for _ in [0]))
+
+        # F4: labels carry the engine's unit; this block shows the conversion of
+        # the value actually typed.  It never rewrites the value.
+        preview = ttk.LabelFrame(self, text="即時換算")
+        preview.pack(fill="x", padx=8, pady=(0, 6))
+        self.preview_text = tk.Text(preview, height=6, wrap="none")
+        self.preview_text.pack(fill="x", padx=4, pady=4)
 
         actions = ttk.Frame(self)
         actions.pack(fill="x", padx=8)
@@ -561,14 +628,78 @@ class BacktestWindow(tk.Toplevel):
         self.notebook.add(quality_frame, text="資料品質")
         self.preflight_text = self._text_tab("資料預檢")
         self._fill_text(self.preflight_text, [("狀態", "尚未預檢")])
+        self.check_text = self._text_tab("執行前檢查")
+        self.check_frame = self.check_text.master
+        self.help_text = self._text_tab("參數說明")
+        self.help_text.insert("end", "\n".join(HELP_LINES) + "\n")
         self.failure_text = self._text_tab("失敗原因")
         self.failure_frame = self.failure_text.master
+        self.last_check: PreRunCheck | None = None
+        self._preview_job: str | None = None
         for key in ("weighting", "cost_mode"):
-            self.vars[key].trace_add("write", lambda *_: self._sync_field_state())
+            self.vars[key].trace_add("write", lambda *_: self._on_mode_change())
+        self.vars["rebalance_frequency"].trace_add(
+            "write", lambda *_: self._on_frequency_reset())
+        for entry in self.entries.values():
+            entry.bind("<KeyRelease>", lambda *_: self._schedule_preview())
+        self.universe_text.bind("<KeyRelease>", lambda *_: self._schedule_preview())
+        self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+        self._on_mode_change()
+
+    # -- F4: live previews --------------------------------------------
+    def _on_mode_change(self) -> None:
+        """Weighting / cost mode / frequency changed: retarget the form state."""
         self._sync_field_state()
+        self._schedule_preview()
+
+    def _schedule_preview(self) -> None:
+        """Coalesce keystrokes into one preview refresh (pure UI timing)."""
+        if self._closed:
+            return
+        if self._preview_job is not None:
+            try:
+                self.after_cancel(self._preview_job)
+            except Exception:  # pragma: no cover - widget already gone
+                pass
+        self._preview_job = self.after_idle(self._refresh_preview)
+
+    def _refresh_preview(self) -> None:
+        self._preview_job = None
+        if self._closed:
+            return
+        form = self.form_values()
+        lines: list[str] = []
+        weighting = form.weighting
+        window = str(form.momentum_window or "").strip()
+        if weighting != "momentum":
+            lines.append("動能窗口：—（僅 momentum 使用）")
+        elif window:
+            lines.append(f"動能窗口：{window} 個交易日（≥20，約一個月）")
+        else:
+            lines.append("動能窗口：未填（momentum 需要，≥20）")
+        lines.append(f"偏離閾值：{form.drift_threshold or '—'} = "
+                     f"{pct_from_ratio(form.drift_threshold)}"
+                     if str(form.drift_threshold or '').strip()
+                     else "偏離閾值：—")
+        lines.append(f"佣金率：{form.commission_rate or '—'} = "
+                     f"{bps_from_ratio(form.commission_rate)} = "
+                     f"{pct_from_ratio(form.commission_rate)}")
+        lines.append(f"滑價：{form.slippage_bps or '—'} bps = "
+                     f"{pct_from_bps(form.slippage_bps)}"
+                     f"　換匯價差：{form.fx_spread_bps or '—'} bps = "
+                     f"{pct_from_bps(form.fx_spread_bps)}")
+        if weighting == "fixed":
+            preview = weights_preview(form.target_weights)
+            lines.append(f"目標權重：{weights_preview_text(preview)}")
+        else:
+            lines.append(f"目標權重：由 {weighting} 規則決定")
+        lines.append("再平衡錨點：" + anchor_text(form.rebalance_frequency,
+                                                 form.rebalance_anchor))
+        self.preview_text.delete("1.0", "end")
+        self.preview_text.insert("end", "\n".join(lines) + "\n")
 
     def _sync_field_state(self) -> None:
-        """Only the selected weighting / cost mode is editable."""
+        """Only the selected weighting / cost mode is editable; anchor follows."""
         weighting = self.vars["weighting"].get()
         self.entries["target_weights"].configure(
             state="normal" if weighting == "fixed" else "disabled")
@@ -578,6 +709,54 @@ class BacktestWindow(tk.Toplevel):
         for key in ("commission_rate", "min_commission",
                     "slippage_bps", "fx_spread_bps"):
             self.entries[key].configure(state="normal" if custom else "disabled")
+        self._sync_anchor()
+
+    def _sync_anchor(self) -> None:
+        """``anchor`` means a weekday, a day of the month, or nothing at all."""
+        frequency = self.vars["rebalance_frequency"].get()
+        entry = self.entries["rebalance_anchor"]
+        if frequency == "daily":
+            # ttk entries ignore edits while disabled, so clear it first.
+            entry.configure(state="normal")
+            entry.delete(0, "end")
+            entry.configure(state="disabled")
+            return
+        entry.configure(state="normal")
+        default = ANCHOR_DEFAULTS.get(frequency)
+        if default is None:
+            return
+        text = str(entry.get() or "").strip()
+        try:
+            value = int(text)
+        except ValueError:
+            value = -1
+        valid = 0 <= value <= 4 if frequency == "weekly" else 1 <= value <= 31
+        if not valid:
+            entry.delete(0, "end")
+            entry.insert(0, default)
+
+    def _on_frequency_reset(self) -> None:
+        """Changing frequency always resets the anchor to that frequency's default."""
+        frequency = self.vars["rebalance_frequency"].get()
+        entry = self.entries["rebalance_anchor"]
+        default = ANCHOR_DEFAULTS.get(frequency, "")
+        # A disabled ttk entry silently ignores delete/insert.
+        entry.configure(state="normal")
+        entry.delete(0, "end")
+        if default:
+            entry.insert(0, default)
+        self._sync_anchor()
+        self._schedule_preview()
+
+    def _on_tab_changed(self, _event=None) -> None:
+        """Opening 「執行前檢查」 refreshes it from the current values."""
+        if hasattr(self, "check_frame"):
+            try:
+                selected = self.notebook.nametowidget(self.notebook.select())
+            except Exception:  # pragma: no cover - no selection yet
+                return
+            if selected is self.check_frame:
+                self._show_check(check_form(self.form_values()))
 
     def _entry(self, parent, key: str, label: str, row: int, column: int) -> None:
         ttk.Label(parent, text=label).grid(row=row, column=column, sticky="w",
@@ -644,15 +823,40 @@ class BacktestWindow(tk.Toplevel):
         return BacktestForm(**values)
 
     # -- execution ----------------------------------------------------
+    def _show_check(self, check: PreRunCheck) -> None:
+        """Render the pre-run check and focus its tab (no side effects)."""
+        self.last_check = check
+        lines: list[tuple[str, str]] = []
+        if check.errors:
+            lines.append(("狀態", "設定錯誤，尚不能執行"))
+            for index, message in enumerate(check.errors, start=1):
+                lines.append((f"錯誤 {index}", message))
+        else:
+            lines.append(("狀態", "可以執行" if not check.warnings else "可以執行（有提醒）"))
+            lines.extend(check.facts)
+            for index, message in enumerate(check.warnings, start=1):
+                lines.append((f"提醒 {index}", message))
+        self._fill_text(self.check_text, lines)
+        try:
+            self.notebook.select(self.check_frame)
+        except Exception:  # pragma: no cover - tab already gone
+            pass
+
     def submit(self) -> None:
         if self.state == RUNNING_STATE or self._closed:
             return
-        try:
-            form = self.form_values()
-            form.to_spec()
-        except BacktestSpecError as exc:
-            self.status_var.set(f"設定錯誤：{exc}")
+        form = self.form_values()
+        check = check_form(form)
+        if check.errors:
+            self._show_check(check)
+            self.status_var.set(f"設定錯誤：{check.errors[0]}")
             return
+        if check.warnings:
+            if not messagebox.askyesno(
+                    "執行前提醒",
+                    "\n".join(check.warnings) + "\n\n仍要執行嗎？"):
+                self.status_var.set("已取消：有未確認的提醒")
+                return
         key = _form_key(form)
         if (self.preflight is not None and self._preflight_key == key
                 and self.preflight.required_sessions > 0
@@ -676,14 +880,19 @@ class BacktestWindow(tk.Toplevel):
 
     # -- preflight ----------------------------------------------------
     def start_preflight(self) -> None:
-        """Run the read-only data preflight in the shared worker."""
+        """Run the read-only data preflight in the shared worker.
+
+        A preflight is read-only, so warnings never open a dialog here: only an
+        unusable form stops it.  The confirmation for warnings belongs to
+        ``submit()``, where a run would actually be created.
+        """
         if self._closed or self.state == RUNNING_STATE or self.worker.is_running:
             return
-        try:
-            form = self.form_values()
-            form.to_spec()
-        except BacktestSpecError as exc:
-            self.status_var.set(f"設定錯誤：{exc}")
+        form = self.form_values()
+        check = check_form(form)
+        if check.errors:
+            self._show_check(check)
+            self.status_var.set(f"設定錯誤：{check.errors[0]}")
             return
         self.preflight_button.state(["disabled"])
         self.status_var.set("檢查資料中…")
@@ -915,6 +1124,12 @@ class BacktestWindow(tk.Toplevel):
         if self._closed:
             return
         self._closed = True
+        if self._preview_job is not None:
+            try:
+                self.after_cancel(self._preview_job)
+            except Exception:  # pragma: no cover - widget already gone
+                pass
+            self._preview_job = None
         self.worker.close(timeout=timeout)
         if callable(self.on_close):
             try:
