@@ -43,7 +43,7 @@ What to look at:
   fa/gui/formatting.py                    quality_grade_text / quality_rows
   fa/gui/backtest_window.py               「資料品質」 tab
   tests/test_backtest_quality.py          22 tests
-  tests/test_migration_006.py             11 tests
+  tests/test_migration_006.py             10 tests
   docs/development/v24_evidence/F3.md     design notes, test matrix, limits
 
 Verification (Python 3.10.9, Windows 10 25H2):
