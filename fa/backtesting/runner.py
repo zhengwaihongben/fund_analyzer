@@ -193,6 +193,30 @@ def _grid(spec: StrategySpec) -> tuple[date, ...]:
     return tuple(sorted(days))
 
 
+def _window_points(instrument: Any, points: Any, session: date,
+                   width: int) -> list[Any]:
+    """The rows ``collect_observations()`` would use, in decision order.
+
+    The engine reads the last ``window + 1`` **valid observations**, not the last
+    ``window + 1`` database rows: a Saturday row or a row whose ``adj_close`` is
+    present but invalid is skipped there, so hashing the raw slice would either
+    miss a real input (F1-5 defect A) or hash a row the engine never reads
+    (defect B).  ``by_date`` keeps the first occurrence, matching the
+    repository's one-row-per-date PIT choice.
+    """
+    from fa.backtesting.momentum_observations import collect_observations
+
+    calendar = calendar_for(instrument.market)
+    observation_set = collect_observations(
+        instrument, points, session=session, calendar=calendar)
+    by_date: dict[date, Any] = {}
+    for point in points:
+        by_date.setdefault(point.price_date, point)
+    window = observation_set.observations[-width - 1:]
+    return [by_date[item.price_date] for item in window
+            if item.price_date in by_date]
+
+
 def decision_instant(
     spec: StrategySpec,
     session: date,
@@ -258,11 +282,14 @@ def fingerprint_session_payload(
       inside a Hong Kong session contributes nothing.  This is a *conservative
       superset*: it records the price the engine could use, not proof that the
       engine read it (a holding-free position may never ask).
-    * ``momentum_window`` — the last ``window + 1`` observations visible at the
-      decision instant.  A rebalance day reads these for **every** instrument,
-      open or shut, because ``_Engine._momentum_weights()`` asks every ticker
-      for its series regardless of the venue's state that day.  Skipping a shut
-      venue here would drop an input the engine actually uses.
+    * ``momentum_window`` — the last ``window + 1`` **valid observations**, i.e.
+      exactly the rows ``collect_observations()`` would hand the engine: rows
+      dated before ``spec.start`` count when they fall inside the warm-up
+      window, non-session rows and rows whose ``adj_close`` is present but
+      invalid are dropped, and a duplicated date is hashed once.  Selecting by
+      raw ``series.points[-width-1:]`` would let one stray row push a real input
+      out of the hash (F1-5 defect A) and would hash rows the engine never reads
+      (defect B).
     """
     if window is not None:
         width = int(window)
@@ -292,7 +319,8 @@ def fingerprint_session_payload(
                            "session": session.isoformat(),
                            "missing": str(exc)})
             continue
-        for point in series.points[-width - 1:]:
+        for point in _window_points(instrument, series.points, session,
+                                    width):
             prices.append({"ticker": instrument.ticker,
                            "role": "momentum_window",
                            **_row_payload(point)})
