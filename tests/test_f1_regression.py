@@ -7,7 +7,7 @@ identical payloads.  Pinning them here means any future change to the engine,
 the cost model, the calendar or the fingerprint breaks the test immediately —
 re-running the current code and "looking the same" would not.
 
-F1-B32..B39, F1-B46, F1-B47.
+F1-B31..B39, F1-B46, F1-B47.
 """
 from __future__ import annotations
 
@@ -187,7 +187,7 @@ class FrozenBaselineTests(_TempCase):
 
 
 class WarmupIsolationTests(_TempCase):
-    """F1-B32, F1-B33, F1-B34 — warm-up prices inform the signal, never the P&L."""
+    """F1-B31, F1-B32, F1-B33, F1-B34 — warm-up prices inform the signal, never the P&L."""
 
     START = date(2025, 1, 6)
     DAYS_ALL = trading_days(date(2024, 10, 1), date(2025, 2, 28))

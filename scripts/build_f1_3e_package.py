@@ -52,6 +52,10 @@ Verification (Python 3.10.9, Windows 10 25H2):
 
 Limits: the EQUAL/FIXED constants were captured on v2.4.0 (d3bf1d7); they are
 comparable only for windows that avoid the 2025-01-09 holiday correction.
+
+Digest: read SHA256SUMS_F1-3E.txt from the commit immediately after this
+archive's source commit. The copy at the source commit was written before the
+final archive, so it can hold an earlier value.
 """
 
 

@@ -162,8 +162,8 @@ class AnchorCase(unittest.TestCase):
         with self.assertRaises(MomentumHistoryUnavailableError):
             run_engine(spec, self.access)
 
-    # ------------------------------------------------------------------ F1-B30
-    def test_b30_ready_preflight_means_no_first_decision_abort(self) -> None:
+    # ------------------------------------------------------------------ F1-D03
+    def test_a_ready_preflight_means_no_first_decision_abort(self) -> None:
         us = self.seed("AAA", "US")
         spec = self.spec(us, start=date(2024, 12, 2), end=date(2025, 2, 28))
         preflight = preflight_momentum(spec, self.database)
@@ -173,8 +173,8 @@ class AnchorCase(unittest.TestCase):
         self.assertFalse(any("insufficient PIT-visible" in item
                              for item in result.anomalies))
 
-    # ------------------------------------------------------------------ F1-B31
-    def test_b31_each_market_walks_back_on_its_own_calendar(self) -> None:
+    # ------------------------------------------------------------------ F1-B30
+    def test_b30_each_market_walks_back_on_its_own_calendar(self) -> None:
         us = self.seed("AAA", "US")
         hk = self.seed("0700", "HK", base=400.0, step=2.0)
         spec = self.spec(us, hk, start=date(2025, 1, 29), end=date(2025, 2, 28))

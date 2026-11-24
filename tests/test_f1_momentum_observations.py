@@ -378,5 +378,68 @@ class ObservationCase(unittest.TestCase):
         self.assertTrue(any("all instruments have insufficient PIT-visible"
                             in item for item in result.anomalies))
 
+    # ------------------------------------------------------------------ F1-B45
+    def test_f1_b45_an_invalid_adjusted_close_is_excluded_once_and_reported(
+            self) -> None:
+        """F1-B45 — an invalid adj_close excludes the row and is reported once.
+
+        ``PricePoint`` refuses a non-positive ``adj_close`` at construction, so
+        the invalid row is built with ``__new__`` here: it models a vendor row
+        that reached the evaluator, not something the database can store.
+        """
+        instrument = self.seed()
+        invalid_day = DAYS[5]
+        points = []
+        for point in self.repository.load_prices("AAA").points:
+            if point.price_date != invalid_day:
+                points.append(point)
+                continue
+            broken = PricePoint.__new__(PricePoint)
+            for field in ("price_date", "close", "market_timestamp",
+                          "available_at", "availability_source",
+                          "availability_note", "fetched_at", "market",
+                          "currency", "available_price_type",
+                          "used_price_type", "source", "dividend", "split",
+                          "revision_id"):
+                object.__setattr__(broken, field, getattr(point, field))
+            object.__setattr__(broken, "adj_close", 0.0)
+            points.append(broken)
+        injected = PriceSeries.from_points(
+            "AAA", points, market="US", currency="USD", source="test")
+
+        observations = collect_observations(
+            instrument, injected.points, session=START,
+            calendar=calendar_for("US"))
+        self.assertNotIn(invalid_day,
+                         [item.price_date for item in observations.observations])
+        self.assertIn(invalid_day,
+                      [item.price_date for item in observations.exclusions])
+
+        class InvalidAdjustedAccess(DataAccess):
+            """Serves the injected row while honouring the PIT instant."""
+
+            def prices(self_inner, instrument_, as_of, start=None, end=None):
+                if instrument_.ticker != "AAA":
+                    return super().prices(
+                        instrument_, as_of, start=start, end=end)
+                visible = [item for item in injected.points
+                           if item.available_at is None
+                           or item.available_at <= as_of]
+                if end is not None:
+                    visible = [item for item in visible
+                               if item.price_date <= end]
+                return PriceSeries.from_points(
+                    "AAA", visible, market="US", currency="USD", source="test")
+
+        spec = self.spec(instrument, start=START, end=date(2025, 2, 28))
+        result = run_engine(spec, InvalidAdjustedAccess(self.repository))
+        reported = [item for item in result.anomalies
+                    if item.startswith("momentum-invalid-price-excluded: AAA")]
+        self.assertEqual(len(reported), 1)
+        self.assertIn(invalid_day.isoformat(), reported[0])
+        self.assertFalse(any(item.startswith("raw-price-fallback: AAA")
+                             for item in result.anomalies))
+        self.assertTrue(result.equity_curve)
+
 if __name__ == "__main__":
     unittest.main()
