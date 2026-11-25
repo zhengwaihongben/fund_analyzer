@@ -371,9 +371,11 @@ class HistoryWindow(tk.Toplevel):
             return
         from fa.gui.run_comparison_window import RunComparisonWindow
 
+        # A comparison export is a report, not a per-fund artefact: let the
+        # service use REPORTS_DIR (output/reports) instead of the fund folder.
         window = RunComparisonWindow(
             self, comparison, on_close=self._on_comparison_closed,
-            target_dir=self.save_dir)
+            target_dir=None)
         self._comparison_window = window
         pane.status_var.set("已開啟比較視窗")
 

@@ -144,8 +144,8 @@ class HistoryRowMappingTests(unittest.TestCase):
         self.assertEqual(rows[0][6], "-8.00%")
 
 
-class HistoryWindowTests(unittest.TestCase):
-    """D-03/D-07 on the real window, a real database and the real worker."""
+class _HistoryWindowCase(unittest.TestCase):
+    """Shared fixture: a real window, a real database and the real worker."""
 
     def setUp(self) -> None:
         self._tmp = TemporaryDirectory()
@@ -201,6 +201,9 @@ class HistoryWindowTests(unittest.TestCase):
             save_dir=str(Path(self._tmp.name) / "out"))
         self.addCleanup(window.close)
         return window
+
+class HistoryWindowTests(_HistoryWindowCase):
+    """D-03/D-07 on the real window, a real database and the real worker."""
 
     def test_d03_window_lists_and_renders_the_stored_run(self):
         window = self._window()
@@ -297,7 +300,7 @@ class HistoryWindowTests(unittest.TestCase):
                 self.run.run_id, repository_path=self.db).strip())
 
 
-class HistoryComparisonTests(HistoryWindowTests):
+class HistoryComparisonTests(_HistoryWindowCase):
     """F7: two selected runs open the read-only comparison window."""
 
     def setUp(self) -> None:
@@ -369,6 +372,7 @@ class HistoryComparisonTests(HistoryWindowTests):
         self.root.update()
         opened = window._comparison_window
         self.assertIsNotNone(opened)
+        self.assertIsNone(opened.target_dir)  # -> export_comparison uses REPORTS_DIR
         self.assertEqual(len(opened.metric_tree.get_children()), 13)
         self.assertIn("已開啟比較視窗", pane.status_var.get())
 

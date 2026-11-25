@@ -376,7 +376,8 @@ def _identity_section(identity: ComparisonIdentity) -> list[str]:
     return ["## Identity", ""] + _table(("項目", "左", "右"), rows) + [""]
 
 
-def _performance_section(summary: ComparisonSummary) -> list[str]:
+def _performance_section(summary: ComparisonSummary,
+                         metrics: Sequence[MetricDiff]) -> list[str]:
     rows = [
         ("交易日", _int(summary.left_sessions), _int(summary.right_sessions),
          "—"),
@@ -391,6 +392,13 @@ def _performance_section(summary: ComparisonSummary) -> list[str]:
          _money(summary.right_net_profit),
          _money(summary.net_profit_difference)),
     ]
+    for entry in metrics:
+        rows.append((
+            entry.label,
+            _format(entry.left, entry.kind),
+            _format(entry.right, entry.kind),
+            _format(entry.difference, entry.kind),
+        ))
     return (["## Performance", ""]
             + _table(("項目", "左", "右", "差異（右 − 左）"), rows) + [""])
 
@@ -413,9 +421,9 @@ def _benchmark_section(identity: ComparisonIdentity,
          _pct(summary.right_benchmark_return)),
         ("超額報酬", _pct(summary.left_excess_return),
          _pct(summary.right_excess_return)),
-        ("超額差異", "—", _pct(summary.excess_difference)),
     ]
     lines += _table(("項目", "左", "右"), rows)
+    lines.append(f"超額差異（右 − 左）：{_pct(summary.excess_difference)}")
     lines.append("")
     return lines
 
@@ -454,7 +462,9 @@ def _equity_section(equity: EquityComparison) -> list[str]:
             _number(equity.differences[index]),
         ))
     if omitted:
-        lines.append(f"（省略前 {omitted} 個交易日，完整序列見匯出檔）")
+        lines.append(
+            f"（僅列最後 {EQUITY_TABLE_LIMIT} 列，省略前 {omitted} 個交易日；"
+            "完整序列不輸出）")
         lines.append("")
     lines += _table(("交易日", "左（基準 100）", "右（基準 100）", "差異"), rows)
     lines.append("")
@@ -523,7 +533,8 @@ def render_comparison(comparison: RunComparison) -> str:
         "",
     ]
     lines += _identity_section(comparison.identity)
-    lines += _performance_section(comparison.summary)
+    lines += _performance_section(comparison.summary,
+                                  comparison.metrics)
     lines += _benchmark_section(comparison.identity, comparison.summary)
     lines += _exposure_section(comparison)
     lines += _equity_section(comparison.equity)

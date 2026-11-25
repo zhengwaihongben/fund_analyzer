@@ -106,6 +106,16 @@ class ExportTests(_ComparisonCase):
         self.assertTrue(target.exists())
         self.assertIn(str(target), window.status_var.get())
 
+    def test_export_defaults_to_the_output_reports_directory(self):
+        reports = Path(self._tmp.name) / "output" / "reports"
+        with mock.patch.object(reporting, "REPORTS_DIR", reports):
+            window = self._window()  # real service, no target_dir override
+            window.export()
+        files = list(reports.glob("*.md"))
+        self.assertEqual(len(files), 1)
+        self.assertIn(str(reports), window.status_var.get())
+        self.assertIn("_vs_", files[0].name)
+
     def test_export_failure_is_a_status_line(self):
         service = mock.Mock()
         service.export_comparison.side_effect = OSError("disk full")

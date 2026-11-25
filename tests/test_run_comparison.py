@@ -241,6 +241,47 @@ class RenderTests(unittest.TestCase):
             "## Exposure and drawdowns", "## Equity (normalised to 100)",
             "## Data quality", "## Provenance", "## Warnings"])
 
+    def test_performance_section_carries_the_thirteen_metrics(self):
+        left_metrics = BacktestMetrics(sessions=2, trades=1, cagr=0.10,
+                                       annualised_vol=0.20, sharpe=1.0,
+                                       sortino=1.5, max_drawdown=-0.05,
+                                       calmar=2.0, turnover=3.0, hit_rate=0.6,
+                                       exposure=0.9, cost_drag=0.01,
+                                       total_costs_base=12.5)
+        right_metrics = BacktestMetrics(sessions=2, trades=3, cagr=0.25,
+                                        annualised_vol=0.10, sharpe=0.5,
+                                        sortino=0.8, max_drawdown=-0.10,
+                                        calmar=2.5, turnover=1.5, hit_rate=0.4,
+                                        exposure=0.8, cost_drag=0.02,
+                                        total_costs_base=20.0)
+        markdown = render_comparison(compare_runs(
+            run("a", metrics=left_metrics), run("b", metrics=right_metrics)))
+        performance = markdown.split("## Performance", 1)[1].split("## ", 1)[0]
+        for label in ("CAGR", "年化波動度", "Sharpe", "Sortino", "最大回撤",
+                      "Calmar", "周轉率", "勝率", "平均曝險", "成本拖累",
+                      "總成本（CNY）"):
+            self.assertIn(f"| {label} |", performance)
+        self.assertIn("| CAGR | +10.00% | +25.00% | +15.00% |", performance)
+        self.assertIn("| 交易日 | 2 | 2 | — |", performance)
+        self.assertIn("| 交易筆數 | 1 | 3 | 2 |", performance)
+
+    def test_excess_difference_is_a_separate_line(self):
+        markdown = render_comparison(compare_runs(
+            run("a", (100.0, 110.0, 120.0),
+                benchmarks=[100.0, 105.0, 110.0]),
+            run("b", (100.0, 95.0, 90.0),
+                benchmarks=[100.0, 102.0, 105.0])))
+        self.assertIn("超額差異（右 − 左）：-25.00%", markdown)
+        self.assertNotIn("| 超額差異 |", markdown)
+
+    def test_equity_note_says_the_full_series_is_not_exported(self):
+        totals = tuple(100.0 + index for index in range(205))
+        markdown = render_comparison(compare_runs(
+            run("a", totals),
+            run("b", tuple(200.0 - 0.5 * index for index in range(205)))))
+        self.assertIn("僅列最後 200 列", markdown)
+        self.assertIn("完整序列不輸出", markdown)
+
     def test_missing_values_render_as_dash(self):
         markdown = render_comparison(compare_runs(run("a"), run("b")))
         self.assertIn("—", markdown)
