@@ -14,6 +14,7 @@ __all__ = [
     "MISSING",
     "WeightsPreview",
     "anchor_text",
+    "anomaly_summary_lines",
     "benchmark_rows",
     "comparison_equity_rows",
     "comparison_identity_rows",
@@ -504,6 +505,35 @@ def rolling_rows(report: Any) -> list[list[str]]:
             pct(point.max_drawdown),
         ])
     return rows
+
+def anomaly_summary_lines(anomalies: Any, *, detail_limit: int = 50) -> list[str]:
+    """Group anomaly strings by their ``kind:`` prefix, then show a few rows.
+
+    A 600-row anomaly list is unreadable and hides the fact that it is really
+    two kinds of data problem.  The grouped counts come first, the first
+    ``detail_limit`` original lines follow, and the tail is summarised.
+    """
+    items = [str(item) for item in anomalies or ()]
+    if not items:
+        return ["無異常"]
+    order: list[str] = []
+    counts: dict[str, int] = {}
+    for item in items:
+        kind = item.split(":", 1)[0].strip() or item
+        if kind not in counts:
+            order.append(kind)
+            counts[kind] = 0
+        counts[kind] += 1
+    lines = [f"{kind} × {counts[kind]}" for kind in order]
+    limit = max(int(detail_limit), 0)
+    shown = items[:limit]
+    if shown:
+        lines.append(f"— 前 {len(shown)} 筆明細 —")
+        lines.extend(shown)
+    if len(items) > len(shown):
+        lines.append(f"（共 {len(items)} 筆，僅顯示前 {len(shown)}）")
+    return lines
+
 
 def _comparison_value(value: Any, kind: str) -> str:
     if kind == "pct":

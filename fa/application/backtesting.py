@@ -490,11 +490,82 @@ def spec_from_json(payload: Mapping[str, Any]) -> StrategySpec:
     )
 
 
+@dataclass(frozen=True)
+class CoverageCheck:
+    """A cheap "can this window be traded at all?" warning.
+
+    ``tradable_start``/``tradable_end`` are the days where **every** instrument
+    in the universe has both a stored price and a stored FX rate.  This is a
+    stored-date check, not the engine's point-in-time check: it exists so the
+    user sees an empty data window before a run, and it never blocks one.
+    """
+
+    tradable_start: date | None
+    tradable_end: date | None
+    messages: tuple[str, ...] = ()
+
+
+def inspect_data_coverage(
+    spec: StrategySpec, *, repository_path: Path | None = None
+) -> CoverageCheck:
+    """Report the stored price/FX coverage of ``spec`` without running anything.
+
+    Read-only and PIT-agnostic: it answers "does the database contain the
+    dates at all", which is exactly the failure the engine reports as hundreds
+    of ``missing-price`` / ``missing-fx`` anomalies afterwards.
+    """
+    if not isinstance(spec, StrategySpec):
+        raise TypeError(f"spec 必須是 StrategySpec: {spec!r}")
+    messages: list[str] = []
+    starts: list[date] = []
+    ends: list[date] = []
+    fx_cache: dict[str, tuple[date | None, date | None]] = {}
+    repository = Repository(repository_path)
+    try:
+        for instrument in spec.universe:
+            price_start, price_end = repository.price_date_range(instrument.ticker)
+            if price_start is None or price_end is None:
+                messages.append(f"{instrument.ticker} 沒有任何價格資料")
+                continue
+            currency = (instrument.currency or "").strip().upper()
+            if currency == "CNY" or not currency:
+                fx_start, fx_end = None, None
+            else:
+                if currency not in fx_cache:
+                    fx_cache[currency] = repository.fx_date_range(currency)
+                fx_start, fx_end = fx_cache[currency]
+                if fx_start is None or fx_end is None:
+                    messages.append(f"{currency} 沒有任何匯率資料")
+                    continue
+            start = max(price_start, fx_start) if fx_start is not None else price_start
+            end = min(price_end, fx_end) if fx_end is not None else price_end
+            starts.append(start)
+            ends.append(end)
+    finally:
+        repository.close()
+
+    tradable_start = max(starts) if starts else None
+    tradable_end = min(ends) if ends else None
+    if tradable_start is None or tradable_end is None:
+        messages.append("沒有任何標的同時具備價格與匯率資料")
+        return CoverageCheck(None, None, tuple(messages))
+    if spec.start < tradable_start:
+        messages.append(
+            f"{spec.start} → {tradable_start} 之間沒有同時具備價格與匯率"
+            f"（最早可交易日 {tradable_start}）")
+    if spec.end > tradable_end:
+        messages.append(
+            f"{tradable_end} → {spec.end} 之間沒有資料"
+            f"（最後可交易日 {tradable_end}）")
+    return CoverageCheck(tradable_start, tradable_end, tuple(messages))
+
+
 __all__ = [
     "BacktestDataMissingError",
     "BacktestRunResult",
     "COST_SOURCE_CUSTOM",
     "COST_SOURCE_DEFAULT",
+    "CoverageCheck",
     "DEFAULT_DATABASE",
     "MomentumHistoryUnavailableError",
     "StrategyDescription",
@@ -503,6 +574,7 @@ __all__ = [
     "cost_model_to_json",
     "count_runs",
     "describe_strategy",
+    "inspect_data_coverage",
     "load_run",
     "preflight_momentum",
     "request_cost_source",

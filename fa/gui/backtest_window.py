@@ -39,7 +39,8 @@ from fa.backtesting.models import (
     StrategySpec,
     Weighting,
 )
-from fa.gui.formatting import (MISSING, anchor_text, benchmark_rows,
+from fa.gui.formatting import (MISSING, anchor_text, anomaly_summary_lines,
+                               benchmark_rows,
                                bps_from_ratio, date_text, drawdown_rows,
                                exposure_rows, money, number, order_rows, pct,
                                pct_from_bps, pct_from_ratio, performance_rows,
@@ -415,8 +416,8 @@ def trade_rows(run: BacktestRun) -> list[tuple[str, ...]]:
 
 
 def anomaly_lines(run: BacktestRun) -> list[str]:
-    items = [str(item) for item in run.anomalies]
-    return items if items else ["無異常"]
+    """F-grouped anomaly view: counts first, then the first 50 rows."""
+    return anomaly_summary_lines([str(item) for item in run.anomalies])
 
 
 def equity_series(run: BacktestRun) -> tuple[list[float | None], list[float | None]]:
@@ -671,6 +672,8 @@ class BacktestWindow(tk.Toplevel):
         self.failure_text = self._text_tab("失敗原因")
         self.failure_frame = self.failure_text.master
         self.last_check: PreRunCheck | None = None
+        self.last_coverage: service.CoverageCheck | None = None
+        self._coverage_key: str | None = None
         self._preview_job: str | None = None
         for key in ("weighting", "cost_mode"):
             self.vars[key].trace_add("write", lambda *_: self._on_mode_change())
@@ -866,9 +869,53 @@ class BacktestWindow(tk.Toplevel):
         values["universe"] = rows or defaults.universe
         return BacktestForm(**values)
 
+    # -- coverage -----------------------------------------------------
+    def _coverage_check(self, form: BacktestForm) -> service.CoverageCheck | None:
+        """Stored price/FX coverage of the current form (read-only, cached)."""
+        if self.repository_path is None:
+            # No database was injected (tests, or an embedding caller): a
+            # coverage hint must never silently open the production file.
+            return None
+        try:
+            spec = form.to_spec()
+        except BacktestSpecError:
+            self.last_coverage = None
+            self._coverage_key = None
+            return None
+        key = _form_key(form)
+        if self._coverage_key == key:
+            return self.last_coverage
+        try:
+            coverage = service.inspect_data_coverage(
+                spec, repository_path=self.repository_path)
+        except Exception as exc:  # a coverage hint must never break the form
+            self.status_var.set(f"資料覆蓋檢查失敗：{exc}")
+            self.last_coverage = None
+            self._coverage_key = None
+            return None
+        self.last_coverage = coverage
+        self._coverage_key = key
+        return coverage
+
+    def _coverage_lines(self, coverage: service.CoverageCheck | None
+                        ) -> list[tuple[str, str]]:
+        """The 資料覆蓋 block of the pre-run check panel."""
+        if coverage is None:
+            return []
+        if coverage.tradable_start is None or coverage.tradable_end is None:
+            lines = [("資料覆蓋", "沒有可交易的日期")]
+        else:
+            lines = [("資料覆蓋",
+                      f"{coverage.tradable_start} → {coverage.tradable_end}")]
+        for index, message in enumerate(coverage.messages, start=1):
+            lines.append((f"覆蓋提醒 {index}", message))
+        return lines
+
     # -- execution ----------------------------------------------------
-    def _show_check(self, check: PreRunCheck) -> None:
-        """Render the pre-run check and focus its tab (no side effects)."""
+    def _show_check(self, check: PreRunCheck,
+                    coverage: service.CoverageCheck | None = None,
+                    *, focus: bool = True) -> None:
+        """Render the pre-run check (and the optional coverage warning)."""
         self.last_check = check
         lines: list[tuple[str, str]] = []
         if check.errors:
@@ -880,7 +927,10 @@ class BacktestWindow(tk.Toplevel):
             lines.extend(check.facts)
             for index, message in enumerate(check.warnings, start=1):
                 lines.append((f"提醒 {index}", message))
+        lines.extend(self._coverage_lines(coverage))
         self._fill_text(self.check_text, lines)
+        if not focus:
+            return
         try:
             self.notebook.select(self.check_frame)
         except Exception:  # pragma: no cover - tab already gone
@@ -901,6 +951,9 @@ class BacktestWindow(tk.Toplevel):
                     "\n".join(check.warnings) + "\n\n仍要執行嗎？"):
                 self.status_var.set("已取消：有未確認的提醒")
                 return
+        coverage = self._coverage_check(form)
+        if coverage is not None and coverage.messages:
+            self._show_check(check, coverage, focus=False)
         key = _form_key(form)
         if (self.preflight is not None and self._preflight_key == key
                 and self.preflight.required_sessions > 0
@@ -938,6 +991,9 @@ class BacktestWindow(tk.Toplevel):
             self._show_check(check)
             self.status_var.set(f"設定錯誤：{check.errors[0]}")
             return
+        coverage = self._coverage_check(form)
+        if coverage is not None:
+            self._show_check(check, coverage, focus=False)
         self.preflight_button.state(["disabled"])
         self.status_var.set("檢查資料中…")
         self.worker.submit(
@@ -988,6 +1044,7 @@ class BacktestWindow(tk.Toplevel):
         if preflight.required_sessions == 0:
             # A non-momentum strategy has nothing to check; listing every
             # instrument would imply a verdict the preflight never made.
+            lines.extend(self._coverage_lines(self.last_coverage))
             self._fill_text(self.preflight_text, lines)
             return
         total = len(preflight.instruments)
@@ -1006,6 +1063,7 @@ class BacktestWindow(tk.Toplevel):
                 + (f" · {item.message}" if item.message else "")))
         for index, message in enumerate(preflight.messages, start=1):
             lines.append((f"訊息 {index}", message))
+        lines.extend(self._coverage_lines(self.last_coverage))
         self._fill_text(self.preflight_text, lines)
 
     def _on_progress(self, payload: Any) -> None:
@@ -1078,6 +1136,8 @@ class BacktestWindow(tk.Toplevel):
         self._fill_text(self.check_text, [])
         self._fill_text(self.failure_text, [])
         self.last_check = None
+        self.last_coverage = None
+        self._coverage_key = None
         self.result = None
         self.status_var.set(f"已載入策略：{name}" if name else "已載入策略")
 

@@ -103,3 +103,34 @@ class ColorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AnomalySummaryTests(unittest.TestCase):
+    """F-grouped anomaly view: counts first, then a bounded detail list."""
+
+    def test_counts_precede_the_details_in_first_seen_order(self):
+        anomalies = ["missing-fx: LLY 2024-06-17",
+                     "missing-price: LLY 2024-06-18",
+                     "missing-fx: LLY 2024-06-18"]
+        lines = formatting.anomaly_summary_lines(anomalies)
+        self.assertEqual(lines[0], "missing-fx × 2")
+        self.assertEqual(lines[1], "missing-price × 1")
+        self.assertEqual(lines[2], "— 前 3 筆明細 —")
+        self.assertEqual(lines[3:], anomalies)
+
+    def test_the_detail_list_is_capped_and_the_tail_is_summarised(self):
+        anomalies = [f"missing-price: LLY 2024-06-{index:02d}"
+                     for index in range(1, 11)]
+        lines = formatting.anomaly_summary_lines(anomalies, detail_limit=3)
+        self.assertEqual(lines[0], "missing-price × 10")
+        self.assertEqual(lines[1], "— 前 3 筆明細 —")
+        self.assertEqual(len(lines), 2 + 3 + 1)
+        self.assertEqual(lines[-1], "（共 10 筆，僅顯示前 3）")
+
+    def test_an_empty_list_says_there_is_nothing_to_show(self):
+        self.assertEqual(formatting.anomaly_summary_lines([]), ["無異常"])
+        self.assertEqual(formatting.anomaly_summary_lines(None), ["無異常"])
+
+    def test_a_zero_detail_limit_shows_only_the_counts(self):
+        lines = formatting.anomaly_summary_lines(["a: 1", "a: 2"], detail_limit=0)
+        self.assertEqual(lines, ["a × 2", "（共 2 筆，僅顯示前 0）"])

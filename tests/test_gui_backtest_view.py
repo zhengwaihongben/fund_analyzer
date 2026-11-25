@@ -75,7 +75,13 @@ class SummaryTests(_RunCase):
 
     def test_c11_anomalies_keep_their_order_and_have_an_empty_state(self):
         if self.run.anomalies:
-            self.assertEqual(anomaly_lines(self.run),
+            # 修改 3: the first line is the grouped count, then the details in
+            # their original order.
+            lines = anomaly_lines(self.run)
+            kinds = {str(item).split(":", 1)[0].strip() for item in self.run.anomalies}
+            self.assertEqual(len(lines[:len(kinds)]), len(kinds))
+            self.assertTrue(lines[len(kinds)].startswith("— 前 "))
+            self.assertEqual(lines[len(kinds) + 1:],
                              [str(item) for item in self.run.anomalies])
         empty = replace(self.run, anomalies=())
         self.assertEqual(anomaly_lines(empty), ["無異常"])
@@ -184,7 +190,13 @@ class _TkCase(unittest.TestCase):
         self.addCleanup(self._ask.stop)
         self.root = tk.Tk()
         self.root.withdraw()
-        self.window = BacktestWindow(self.root)
+        # 修改 2: the coverage hint reads a repository.  Give every window an
+        # empty temporary database so no test can touch the production file.
+        self._db_dir = Path(tempfile.mkdtemp(prefix="gui-db-"))
+        self.addCleanup(shutil.rmtree, self._db_dir, True)
+        self._db_path = self._db_dir / "fund_analyzer.db"
+        Repository(self._db_path).close()
+        self.window = BacktestWindow(self.root, repository_path=self._db_path)
         for key, value in (("start", "2025-01-06"), ("end", "2025-02-28")):
             entry = self.window.entries[key]
             entry.delete(0, "end")
@@ -699,6 +711,57 @@ class F2EventTabTests(_TkCase):
         run, _ = run_backtest(make_spec(sessions=40, drift_threshold=0.0),
                               repository)
         return run
+
+
+class CoverageHintTests(_TkCase):
+    """修改 2: the 執行前檢查 panel shows the stored data window."""
+
+    def test_the_check_panel_shows_a_missing_data_window(self):
+        coverage = self.window._coverage_check(self.window.form_values())
+        self.assertIsNotNone(coverage)
+        self.assertTrue(any("沒有任何價格資料" in message
+                            for message in coverage.messages))
+        self.window._show_check(window_module.check_form(
+            self.window.form_values()), coverage)
+        text = self.window.check_text.get("1.0", "end")
+        self.assertIn("資料覆蓋", text)
+        self.assertIn("沒有可交易的日期", text)
+
+    def test_a_seeded_window_reports_its_first_and_last_day(self):
+        repository = Repository(self._db_path)
+        self.addCleanup(repository.close)
+        build_store(repository, days=40)
+        coverage = self.window._coverage_check(self.window.form_values())
+        self.assertEqual(coverage.messages, ())
+        self.assertIsNotNone(coverage.tradable_start)
+        self.assertIsNotNone(coverage.tradable_end)
+        self.assertLessEqual(coverage.tradable_start, coverage.tradable_end)
+
+
+class F5AnomalyViewTests(_TkCase):
+    """修改 3: the anomaly tab groups a 600-row list before listing details."""
+
+    def _result(self, run):
+        return service.BacktestRunResult(
+            run=run, created=True,
+            request_cost_source=service.COST_SOURCE_DEFAULT)
+
+    def test_render_groups_the_anomalies_before_the_details(self):
+        tmpdir = Path(tempfile.mkdtemp(prefix="f5-window-"))
+        self.addCleanup(shutil.rmtree, tmpdir, True)
+        repository = Repository(tmpdir / "fund_analyzer.db")
+        self.addCleanup(repository.close)
+        build_store(repository, days=40)
+        run, _ = run_backtest(make_spec(sessions=40), repository)
+        anomalies = (["missing-fx: LLY 2024-06-17"] * 7
+                     + ["missing-price: LLY 2024-06-18"] * 3)
+        run = replace(run, anomalies=tuple(anomalies))
+        self.window.render(self._result(run))
+        text = self.window.anomaly_text.get("1.0", "end")
+        self.assertIn("missing-fx × 7", text)
+        self.assertIn("missing-price × 3", text)
+        self.assertLess(text.index("missing-fx × 7"),
+                        text.index("missing-fx: LLY 2024-06-17"))
 
 
 class F3QualityTabTests(_TkCase):

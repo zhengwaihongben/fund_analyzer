@@ -84,6 +84,13 @@ REVISION_NUMERIC_FIELDS = ("close", "adj_close", "dividend", "split")
 # so a query and a cache decision can never disagree about what counts as usable.
 
 
+def _range_pair(row: Any) -> tuple[date | None, date | None]:
+    """``(MIN, MAX)`` dates from an aggregate row, tolerant of NULL."""
+    if row is None:
+        return None, None
+    return _as_date(row["first_date"]), _as_date(row["last_date"])
+
+
 def _close_enough(left: Any, right: Any, tolerance: float = 1e-9) -> bool:
     """Whether two stored prices are the same number (``None`` equals ``None``)."""
     if left is None and right is None:
@@ -1212,6 +1219,26 @@ class Repository:
             "markets": markets,
             "currencies": currencies,
         }
+
+    def price_date_range(self, ticker: str) -> tuple[date | None, date | None]:
+        """First and last stored price date for ``ticker`` (no PIT filter).
+
+        Read-only; used by the pre-run coverage warning, never to price a
+        backtest.  ``None`` on both sides means the ticker has no rows at all.
+        """
+        row = self._conn.execute(
+            "SELECT MIN(price_date) AS first_date, MAX(price_date) AS last_date "
+            "FROM market_prices WHERE ticker = ?",
+            (str(ticker or "").strip().upper(),)).fetchone()
+        return _range_pair(row)
+
+    def fx_date_range(self, currency: str) -> tuple[date | None, date | None]:
+        """First and last stored FX date for ``currency`` (no PIT filter)."""
+        row = self._conn.execute(
+            "SELECT MIN(rate_date) AS first_date, MAX(rate_date) AS last_date "
+            "FROM fx_rates WHERE currency = ?",
+            (str(currency or "").strip().upper(),)).fetchone()
+        return _range_pair(row)
 
     def save_backtest_run(self, run: Any) -> None:
         """Persist one strategy backtest and all of its rows atomically.

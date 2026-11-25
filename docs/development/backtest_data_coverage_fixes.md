@@ -63,15 +63,49 @@ No benchmark comparison: the requested index has no usable stored data
 
 GUI 的「績效分析」頁同一筆改顯示 `基準比較 ／（.NDX: 資料庫沒有任何價格紀錄）`。
 
+## 執行前資料覆蓋檢查（修改 2）
+
+`fa/application/backtesting.py` 新增純讀取的服務層函式：
+
+```python
+inspect_data_coverage(spec, *, repository_path=None) -> CoverageCheck
+CoverageCheck(tradable_start, tradable_end, messages)
+```
+
+- 使用 `Repository.price_date_range(ticker)` 與 `fx_date_range(currency)`（新方法，
+  只回 `MIN/MAX`，不做 PIT 判定），取每個標的「價格與匯率都有」的交集；
+  `tradable_start`／`tradable_end` 是所有標的交集的最早／最晚可交易日。
+- 無價格、無匯率、整個視窗都沒有資料時，`messages` 會逐條列出原因。
+- **不阻擋執行**：它回答「資料庫裡有沒有這些日期」，不是引擎的 PIT 判定。
+
+GUI：`BacktestWindow._coverage_check(form)` 以表單鍵快取結果，`start_preflight()`
+與 `submit()` 都會更新「執行前檢查」頁的 `資料覆蓋` 區塊；`_render_preflight()`
+的結果頁也附上同一區塊。只有 `repository_path` 有值時才查詢，避免任何呼叫端
+意外打開 production DB；`fa/gui/app.py` 明確傳入 `DEFAULT_DATABASE`。
+
+以使用者回報的設定（`AZN` GB/GBP、2024-06-15 起）實測：
+
+```
+tradable: 2026-11-03 -> 2026-11-18
+- 2024-06-15 → 2026-11-03 之間沒有同時具備價格與匯率（最早可交易日 2026-11-03）
+- 2026-11-18 → 2026-11-25 之間沒有資料（最後可交易日 2026-11-18）
+```
+
+也就是說：618 筆異常其實來自「只有 12 個可交易日」的資料視窗。
+
+## 異常分類顯示（修改 3）
+
+`fa/gui/formatting.py::anomaly_summary_lines(anomalies, *, detail_limit=50)`
+先按 `kind:` 前綴彙總（`missing-price × N`、`missing-fx × N`，依首次出現排序），
+再列前 50 筆原文，最後補「（共 N 筆，僅顯示前 50）」。GUI 的「異常」頁改用這個
+檢視；原始 `run.anomalies` 不變，報表／JSON 仍輸出完整清單。
+
 ## 尚未處理（後續修改項）
 
-1. 執行前的價格／FX 覆蓋檢查（修改 2）：`check_form()` 仍是純函式，覆蓋不足要等跑完
-   才從異常頁看到。
-2. 異常分類（修改 3）：618 筆逐條列出，尚未依 `missing-fx` / `missing-price` 分組。
-3. `.NDX` 的 ingestion（修改 4）：仍需要 `--benchmarks` 與 `market_prices` 寫入路徑。
-4. GBp 正規化（修改 5）：AZN 仍以「便士」數值標成 GBP，報酬率不受影響，但股數與單價
+1. `.NDX` 的 ingestion（修改 4）：仍需要 `--benchmarks` 與 `market_prices` 寫入路徑。
+2. GBp 正規化（修改 5）：AZN 仍以「便士」數值標成 GBP，報酬率不受影響，但股數與單價
    差 100 倍。
-5. 資料補齊：`scripts/ingest_market_data.py --years 3 --currencies USD,GBP` 尚未執行；
+3. 資料補齊：`scripts/ingest_market_data.py --years 3 --currencies USD,GBP` 尚未執行；
    目前 FX 只有 2026-11-03 之後 17 天。
 
 ## 資料庫狀態
