@@ -125,7 +125,9 @@ class _HistoryPane(ttk.Frame):
 
     def __init__(self, master: tk.Misc, *, columns, list_job, text_job,
                  export_job, filter_label: str,
-                 list_extra: tuple = (), detail_extra: tuple = ()) -> None:
+                 list_extra: tuple = (), detail_extra: tuple = (),
+                 multi_select: bool = False,
+                 on_compare=None) -> None:
         super().__init__(master)
         self._columns = columns
         self._list_job = list_job
@@ -133,6 +135,7 @@ class _HistoryPane(ttk.Frame):
         self._export_job = export_job
         self._list_extra = tuple(list_extra)
         self._detail_extra = tuple(detail_extra)
+        self.on_compare = on_compare
         self._closed = False
         self._rows: list[dict] = []
         self._run_id: str | None = None
@@ -155,7 +158,8 @@ class _HistoryPane(ttk.Frame):
         panes.pack(fill="both", expand=True, padx=6, pady=4)
         table = ttk.Frame(panes)
         self.tree = ttk.Treeview(table, columns=[c[0] for c in columns],
-                                 show="headings", height=9)
+                                 show="headings", height=9,
+                                 selectmode="extended" if multi_select else "browse")
         for key, title, width in columns:
             self.tree.heading(key, text=title)
             self.tree.column(key, width=width, anchor="w")
@@ -181,6 +185,12 @@ class _HistoryPane(ttk.Frame):
         self.export_button = ttk.Button(actions, text="匯出",
                                         command=self.export, state="disabled")
         self.export_button.pack(side="left")
+        self.compare_button = None
+        if on_compare is not None:
+            self.compare_button = ttk.Button(
+                actions, text="比較選取兩份", command=self._emit_compare,
+                state="disabled")
+            self.compare_button.pack(side="left", padx=(8, 0))
         self.path_var = tk.StringVar(value="")
         ttk.Label(actions, textvariable=self.path_var).pack(
             side="left", padx=8)
@@ -218,7 +228,28 @@ class _HistoryPane(ttk.Frame):
         except (IndexError, ValueError):
             return None
 
+    def _emit_compare(self) -> None:
+        if self.on_compare is None:
+            return
+        self.on_compare(tuple(self.tree.selection()))
+
+    def _clear_detail(self) -> None:
+        self._run_id = None
+        self._pending_run_id = None
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.configure(state="disabled")
+        self.export_button.configure(state="disabled")
+        self.status_var.set("")
+
     def _on_select(self, _event=None) -> None:
+        selection = self.tree.selection()
+        if self.compare_button is not None:
+            self.compare_button.configure(
+                state="normal" if len(selection) == 2 else "disabled")
+        if len(selection) != 1:
+            self._clear_detail()
+            return
         row = self._current()
         if row is None or self.bridge.is_running:
             return
@@ -285,6 +316,7 @@ class HistoryWindow(tk.Toplevel):
         self._closed = False
         self.repository_path = str(repository_path) if repository_path else None
         self.save_dir = str(save_dir) if save_dir else None
+        self._comparison_window = None
 
         notebook = ttk.Notebook(self)
         notebook.pack(fill="both", expand=True)
@@ -299,7 +331,8 @@ class HistoryWindow(tk.Toplevel):
             list_job=_backtests_job, text_job=_backtest_text_job,
             export_job=_backtest_export_job, filter_label="策略 ID",
             list_extra=(self.repository_path,),
-            detail_extra=(self.repository_path,))
+            detail_extra=(self.repository_path,),
+            multi_select=True, on_compare=self._compare_selected)
         notebook.add(self.estimation_pane, text="估算歷史")
         notebook.add(self.backtest_pane, text="回測歷史")
 
@@ -311,6 +344,41 @@ class HistoryWindow(tk.Toplevel):
             return
         self.estimation_pane.refresh()
         self.backtest_pane.refresh()
+
+    # -- comparison (F7) ---------------------------------------------------
+    def _compare_selected(self, indices) -> None:
+        pane = self.backtest_pane
+        if len(indices) != 2:
+            pane.status_var.set("請選取兩筆回測")
+            return
+        try:
+            left = pane._rows[int(indices[0])]["run_id"]
+            right = pane._rows[int(indices[1])]["run_id"]
+        except (IndexError, ValueError, KeyError):
+            pane.status_var.set("請選取兩筆回測")
+            return
+        try:
+            comparison = reporting.compare_backtest_runs(
+                str(left), str(right), repository_path=self.repository_path)
+        except LookupError as exc:
+            pane.status_var.set(str(exc))
+            return
+        except ValueError as exc:
+            pane.status_var.set(str(exc))
+            return
+        except Exception as exc:  # noqa: BLE001 - status line, never a traceback
+            pane.status_var.set(f"比較失敗：{exc}")
+            return
+        from fa.gui.run_comparison_window import RunComparisonWindow
+
+        window = RunComparisonWindow(
+            self, comparison, on_close=self._on_comparison_closed,
+            target_dir=self.save_dir)
+        self._comparison_window = window
+        pane.status_var.set("已開啟比較視窗")
+
+    def _on_comparison_closed(self) -> None:
+        self._comparison_window = None
 
     # -- lifecycle --------------------------------------------------------
     def close(self, *, timeout: float = 2.0) -> None:
@@ -324,6 +392,13 @@ class HistoryWindow(tk.Toplevel):
         if self._closed:
             return
         self._closed = True
+        window = self._comparison_window
+        self._comparison_window = None
+        if window is not None:
+            try:
+                window.close()
+            except Exception:
+                pass
         try:
             budget = max(0.0, min(float(timeout), 2.0))
         except (TypeError, ValueError):

@@ -567,7 +567,7 @@ python -m unittest discover -s tests -t .
 python -m pytest -q          # pytest.ini limits collection to tests/
 ```
 
-- **Python 3.10** — 1,131 tests, `OK` (~130 s on the reference machine).
+- **Python 3.10** — 1,533 tests, `OK` (~250 s on the reference machine).
 - Coverage of the documented core modules: **99.4 % (704/708)**, measured with
   `python scripts/coverage_core.py` (stdlib tracer, no `coverage` dependency);
   the per-module table and the four remaining defensive lines are in

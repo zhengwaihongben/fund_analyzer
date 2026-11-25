@@ -297,5 +297,94 @@ class HistoryWindowTests(unittest.TestCase):
                 self.run.run_id, repository_path=self.db).strip())
 
 
+class HistoryComparisonTests(HistoryWindowTests):
+    """F7: two selected runs open the read-only comparison window."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        repository = Repository(self.db)
+        try:
+            store = build_store(repository, days=40)
+            spec = make_spec(store, sessions=40, drift_threshold=0.0,
+                             spec_id="fixture-secondary")
+            self.second_run, _ = run_backtest(spec, repository, now=NOW)
+        finally:
+            repository.close()
+
+    def test_d03_window_lists_and_renders_the_stored_run(self):
+        window, pane = self._loaded_window()
+        pane.tree.selection_set(("0",))
+        self.assertTrue(self.pump(
+            lambda: pane.text.get("1.0", "end").strip() != ""))
+        newest = pane._rows[0]["run_id"]
+        shown = pane.text.get("1.0", "end").replace("\r\n", "\n").strip()
+        expected = reporting.render_backtest(
+            newest, repository_path=self.db).strip()
+        self.assertEqual(shown, expected)
+
+    def test_d07_export_button_writes_the_same_text(self):
+        window, pane = self._loaded_window()
+        pane.tree.selection_set(("0",))
+        self.assertTrue(self.pump(
+            lambda: str(pane.export_button["state"]) == "normal"))
+        pane.export()
+        self.assertTrue(self.pump(lambda: pane.path_var.get() != ""))
+        written = Path(pane.path_var.get())
+        self.assertTrue(written.exists())
+        newest = pane._rows[0]["run_id"]
+        self.assertEqual(
+            written.read_text(encoding="utf-8").replace("\r\n", "\n").strip(),
+            reporting.render_backtest(
+                newest, repository_path=self.db).strip())
+
+    def _loaded_window(self):
+        window = self._window()
+        pane = window.backtest_pane
+        self.assertTrue(self.pump(
+            lambda: len(pane.tree.get_children()) == 2))
+        return window, pane
+
+    def test_f7_compare_button_needs_exactly_two_rows(self):
+        window, pane = self._loaded_window()
+        self.assertEqual(str(pane.compare_button.cget("state")), "disabled")
+        pane.tree.selection_set(("0",))
+        self.root.update()
+        self.assertEqual(str(pane.compare_button.cget("state")), "disabled")
+        pane.tree.selection_set(("0", "1"))
+        self.root.update()
+        self.assertEqual(str(pane.compare_button.cget("state")), "normal")
+
+    def test_f7_two_selected_rows_clear_the_detail_pane(self):
+        window, pane = self._loaded_window()
+        pane.tree.selection_set(("0",))
+        self.assertTrue(self.pump(
+            lambda: pane.text.get("1.0", "end").strip() != ""))
+        pane.tree.selection_set(("0", "1"))
+        self.root.update()
+        self.assertEqual(pane.text.get("1.0", "end").strip(), "")
+
+    def test_f7_compare_opens_the_comparison_window(self):
+        window, pane = self._loaded_window()
+        window._compare_selected(("0", "1"))
+        self.root.update()
+        opened = window._comparison_window
+        self.assertIsNotNone(opened)
+        self.assertEqual(len(opened.metric_tree.get_children()), 13)
+        self.assertIn("已開啟比較視窗", pane.status_var.get())
+
+    def test_f7_closing_the_history_window_closes_the_comparison(self):
+        window, _pane = self._loaded_window()
+        window._compare_selected(("0", "1"))
+        self.root.update()
+        opened = window._comparison_window
+        window.close()
+        self.assertTrue(opened.closed)
+        self.assertIsNone(window._comparison_window)
+
+    def test_f7_estimation_pane_has_no_compare_button(self):
+        window, _pane = self._loaded_window()
+        self.assertIsNone(window.estimation_pane.compare_button)
+
+
 if __name__ == "__main__":
     unittest.main()

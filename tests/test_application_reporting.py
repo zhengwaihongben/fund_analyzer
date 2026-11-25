@@ -162,5 +162,79 @@ class ReportingTestCase(unittest.TestCase):
         self.assertEqual(_table_fingerprint(self.db), before)
 
 
+class RunComparisonServiceTests(ReportingTestCase):
+    """F7: comparing two persisted runs stays read-only."""
+
+    def _second_run(self):
+        repository = Repository(self.db)
+        try:
+            spec = make_spec(self.store, sessions=40, drift_threshold=0.0,
+                             spec_id="fixture-secondary")
+            run, _created = run_backtest(spec, repository, now=NOW)
+        finally:
+            repository.close()
+        return run
+
+    def _digest(self) -> str:
+        repository = Repository(self.db)
+        try:
+            repository.close()
+        finally:
+            pass
+        return hashlib.sha256(Path(self.db).read_bytes()).hexdigest()
+
+    def test_f7_compare_returns_both_runs(self):
+        second = self._second_run()
+        comparison = reporting.compare_backtest_runs(
+            self.run.run_id, second.run_id, repository_path=self.db)
+        self.assertEqual(comparison.identity.left_run_id, self.run.run_id)
+        self.assertEqual(comparison.identity.right_run_id, second.run_id)
+        self.assertEqual(len(comparison.metrics), 13)
+
+    def test_f7_compare_rejects_unknown_and_same_run(self):
+        with self.assertRaises(LookupError):
+            reporting.compare_backtest_runs(
+                self.run.run_id, "missing-run", repository_path=self.db)
+        with self.assertRaises(ValueError):
+            reporting.compare_backtest_runs(
+                self.run.run_id, self.run.run_id, repository_path=self.db)
+        with self.assertRaises(LookupError):
+            reporting.compare_backtest_runs("", self.run.run_id,
+                                            repository_path=self.db)
+
+    def test_f7_compare_does_not_write(self):
+        second = self._second_run()
+        before = self._digest()
+        repository = Repository(self.db)
+        try:
+            runs_before = repository.count_backtest_runs()
+        finally:
+            repository.close()
+        reporting.compare_backtest_runs(self.run.run_id, second.run_id,
+                                        repository_path=self.db)
+        repository = Repository(self.db)
+        try:
+            runs_after = repository.count_backtest_runs()
+        finally:
+            repository.close()
+        self.assertEqual(runs_before, runs_after)
+        self.assertEqual(before, self._digest())
+
+    def test_f7_export_matches_the_renderer_and_uses_crlf(self):
+        second = self._second_run()
+        target = reporting.export_comparison(
+            reporting.compare_backtest_runs(self.run.run_id, second.run_id,
+                                            repository_path=self.db))
+        self.assertEqual(
+            target.name,
+            f"{self.run.run_id}_vs_{second.run_id}.md")
+        raw = target.read_bytes()
+        self.assertIn(b"\r\n", raw)
+        expected = reporting.render_run_comparison(
+            reporting.compare_backtest_runs(self.run.run_id, second.run_id,
+                                            repository_path=self.db))
+        self.assertEqual(raw.decode("utf-8").replace("\r\n", "\n"), expected)
+
+
 if __name__ == "__main__":
     unittest.main()

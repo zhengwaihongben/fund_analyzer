@@ -15,6 +15,11 @@ __all__ = [
     "WeightsPreview",
     "anchor_text",
     "benchmark_rows",
+    "comparison_equity_rows",
+    "comparison_identity_rows",
+    "comparison_metric_rows",
+    "comparison_quality_rows",
+    "comparison_summary_rows",
     "bps_from_ratio",
     "color_for",
     "date_text",
@@ -499,3 +504,94 @@ def rolling_rows(report: Any) -> list[list[str]]:
             pct(point.max_drawdown),
         ])
     return rows
+
+def _comparison_value(value: Any, kind: str) -> str:
+    if kind == "pct":
+        return pct(value)
+    if kind == "money":
+        return money(value)
+    if kind == "int":
+        return MISSING if value is None else str(int(value))
+    return number(value)
+
+
+def comparison_identity_rows(comparison: Any) -> list[list[str]]:
+    """Left/right identity rows for the 「摘要」 tab (pure, no Tk)."""
+    identity = comparison.identity
+    return [
+        ["Run ID", identity.left_run_id, identity.right_run_id],
+        ["策略 ID", identity.left_spec_id, identity.right_spec_id],
+        ["期間", f"{date_text(identity.left_start)} → {date_text(identity.left_end)}",
+         f"{date_text(identity.right_start)} → {date_text(identity.right_end)}"],
+        ["基準貨幣", identity.left_base_currency, identity.right_base_currency],
+        ["基準指數", identity.left_benchmark or MISSING,
+         identity.right_benchmark or MISSING],
+        ["建立時間", date_text(identity.left_created_at),
+         date_text(identity.right_created_at)],
+    ]
+
+
+def comparison_summary_rows(comparison: Any) -> list[list[str]]:
+    summary = comparison.summary
+    return [
+        ["交易日", str(summary.left_sessions), str(summary.right_sessions), "—"],
+        ["共同交易日", str(summary.aligned_sessions), str(summary.aligned_sessions),
+         "—"],
+        ["初始資金（CNY）", money(summary.left_initial_capital),
+         money(summary.right_initial_capital), "—"],
+        ["期末價值（CNY）", money(summary.left_final_value),
+         money(summary.right_final_value), "—"],
+        ["總報酬", pct(summary.left_total_return), pct(summary.right_total_return),
+         pct(summary.total_return_difference)],
+        ["淨損益（CNY）", money(summary.left_net_profit),
+         money(summary.right_net_profit), money(summary.net_profit_difference)],
+        ["基準報酬", pct(summary.left_benchmark_return),
+         pct(summary.right_benchmark_return), "—"],
+        ["超額報酬", pct(summary.left_excess_return),
+         pct(summary.right_excess_return), pct(summary.excess_difference)],
+    ]
+
+
+def comparison_metric_rows(comparison: Any) -> list[list[str]]:
+    rows: list[list[str]] = []
+    for entry in comparison.metrics:
+        rows.append([
+            entry.label,
+            _comparison_value(entry.left, entry.kind),
+            _comparison_value(entry.right, entry.kind),
+            _comparison_value(entry.difference, entry.kind),
+        ])
+    return rows
+
+
+def comparison_equity_rows(comparison: Any, limit: int = 200) -> list[list[str]]:
+    equity = comparison.equity
+    total = len(equity.sessions)
+    start = max(0, total - max(0, int(limit)))
+    rows: list[list[str]] = []
+    for index in range(start, total):
+        rows.append([
+            date_text(equity.sessions[index]),
+            _comparison_value(equity.left[index], "number"),
+            _comparison_value(equity.right[index], "number"),
+            _comparison_value(equity.differences[index], "number"),
+        ])
+    return rows
+
+
+def comparison_quality_rows(comparison: Any) -> list[list[str]]:
+    quality = comparison.quality
+    def skipped(entries) -> str:
+        return "、".join(f"{name}={count}" for name, count in entries) or MISSING
+    return [
+        ["等級", quality.left_grade or MISSING, quality.right_grade or MISSING],
+        ["分數", number(quality.left_score, digits=1),
+         number(quality.right_score, digits=1)],
+        ["價格覆蓋", pct(quality.left_price_coverage),
+         pct(quality.right_price_coverage)],
+        ["匯率覆蓋", pct(quality.left_fx_coverage), pct(quality.right_fx_coverage)],
+        ["動能覆蓋", pct(quality.left_momentum_coverage),
+         pct(quality.right_momentum_coverage)],
+        ["略過訂單", skipped(quality.left_skipped), skipped(quality.right_skipped)],
+        ["異常筆數", str(quality.left_anomalies), str(quality.right_anomalies)],
+    ]

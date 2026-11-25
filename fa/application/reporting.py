@@ -19,10 +19,16 @@ from fa.application import backtesting, estimation
 from fa.config import PROJECT_ROOT
 from fa.reporting import backtest_report, estimation_report
 from fa.reporting.performance import PerformanceReport, analyze_performance
+from fa.reporting.run_comparison import (
+    RunComparison,
+    compare_runs,
+    render_comparison,
+)
 
 REPORTS_DIR = PROJECT_ROOT / "output" / "reports"
 BACKTEST_SUFFIX = ".md"
 ESTIMATION_SUFFIX = "_estimate.md"
+COMPARISON_SUFFIX = ".md"
 
 
 def history_estimations(fund_code: str | None = None, limit: int = 50,
@@ -78,6 +84,57 @@ def export_estimation(run_id: str, *, repository_path: str | Path | None = None,
     return _write(text, run_id, ESTIMATION_SUFFIX, target_dir)
 
 
+def compare_backtest_runs(
+    left_run_id: str,
+    right_run_id: str,
+    *,
+    repository_path: str | Path | None = None,
+) -> RunComparison:
+    """Load two persisted runs in one repository and close it in ``finally``.
+
+    Read-only: no ``save_*`` call, no table is created, no row changes.
+    """
+    left_id = str(left_run_id or "").strip()
+    right_id = str(right_run_id or "").strip()
+    if not left_id:
+        raise LookupError(f"找不到回測紀錄：{left_run_id}")
+    if not right_id:
+        raise LookupError(f"找不到回測紀錄：{right_run_id}")
+    if left_id == right_id:
+        raise ValueError("同一筆回測不需要比較")
+
+    from fa.data.database.repository import Repository
+
+    path = (Path(repository_path) if repository_path is not None
+            else backtesting.DEFAULT_DATABASE)
+    repository = Repository(path)
+    try:
+        left = repository.load_backtest_run(left_id)
+        right = repository.load_backtest_run(right_id)
+    finally:
+        repository.close()
+    if left is None:
+        raise LookupError(f"找不到回測紀錄：{left_id}")
+    if right is None:
+        raise LookupError(f"找不到回測紀錄：{right_id}")
+    return compare_runs(left, right)
+
+
+def render_run_comparison(comparison: RunComparison) -> str:
+    return render_comparison(comparison)
+
+
+def export_comparison(
+    comparison: RunComparison,
+    *,
+    target_dir: str | Path | None = None,
+) -> Path:
+    text = render_run_comparison(comparison)
+    name = (f"{comparison.identity.left_run_id}_vs_"
+            f"{comparison.identity.right_run_id}")
+    return _write(text, name, COMPARISON_SUFFIX, target_dir)
+
+
 def _write(text: str, run_id: str, suffix: str,
            target_dir: str | Path | None) -> Path:
     directory = Path(target_dir) if target_dir is not None else REPORTS_DIR
@@ -89,13 +146,17 @@ def _write(text: str, run_id: str, suffix: str,
 
 __all__ = [
     "BACKTEST_SUFFIX",
+    "COMPARISON_SUFFIX",
     "ESTIMATION_SUFFIX",
     "REPORTS_DIR",
+    "compare_backtest_runs",
     "export_backtest",
+    "export_comparison",
     "export_estimation",
     "history_backtests",
     "history_estimations",
     "performance_report",
     "render_backtest",
     "render_estimation",
+    "render_run_comparison",
 ]
