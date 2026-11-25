@@ -210,6 +210,24 @@ class LivePreviewTests(_TkCase):
         self.assertIn("合計：1.000000", text)
         self.assertIn("每月第 1 個交易日", text)
 
+    def test_a_weight_total_that_is_not_one_is_marked_in_red(self):
+        self.window.vars["weighting"].set("fixed")
+        self.set_entry("target_weights", "LLY=0.6, 0700=0.3")
+        self.window._refresh_preview()
+        text = self.window.preview_text.get("1.0", "end")
+        self.assertIn("誤差 -0.100000", text)
+        tagged = self.window.preview_text.tag_ranges("warn")
+        self.assertEqual(len(tagged), 2)
+        start, end = tagged
+        self.assertIn("目標權重", self.window.preview_text.get(start, end))
+        self.assertIn("0.900000", self.window.preview_text.get(start, end))
+
+    def test_a_correct_weight_total_is_not_tagged(self):
+        self.window.vars["weighting"].set("fixed")
+        self.set_entry("target_weights", "LLY=0.6, 0700=0.4")
+        self.window._refresh_preview()
+        self.assertEqual(self.window.preview_text.tag_ranges("warn"), ())
+
     def test_commission_and_drift_show_both_units(self):
         self.set_entry("drift_threshold", "0.02")
         self.set_entry("commission_rate", "0.0005")

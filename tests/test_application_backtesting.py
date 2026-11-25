@@ -239,13 +239,18 @@ class DescribeStrategyTests(unittest.TestCase):
         self.assertEqual(described.rebalance_text, "日曆未收錄（僅按週末判斷）")
         self.assertTrue(any("日曆未收錄" in item for item in described.warnings))
 
-    def test_describing_never_opens_a_repository(self):
-        def boom(*args, **kwargs):  # pragma: no cover - must not run
-            raise AssertionError("describe_strategy 不可開啟資料庫")
+    def test_describing_never_touches_the_data_layer(self):
+        """Purity: no repository, no DataAccess, and two calls agree."""
 
-        with mock.patch.object(service, "Repository", side_effect=boom):
-            service.describe_strategy(_spec())
-        self.assertEqual(FakeRepository.instances, [])
+        def boom(*args, **kwargs):  # pragma: no cover - must not run
+            raise AssertionError("describe_strategy 不可讀取資料")
+
+        with mock.patch.object(service, "Repository", side_effect=boom), \
+                mock.patch("fa.backtesting.data_access.DataAccess.__init__", boom):
+            first = service.describe_strategy(_spec())
+            second = service.describe_strategy(_spec())
+        self.assertEqual(first, second)
+        self.assertIsNotNone(first.anchor)
 
     def test_warnings_are_forwarded_not_swallowed(self):
         spec = _spec(start=date(2025, 1, 6), end=date(2025, 2, 3))

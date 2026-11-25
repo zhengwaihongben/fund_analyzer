@@ -270,7 +270,7 @@ _WEEKDAY_NAMES = ("週一", "週二", "週三", "週四", "週五")
 
 def _anchor_phrase(frequency: str, anchor: Any) -> str:
     if frequency == "daily":
-        return "daily（無錨點）"
+        return "每日（無錨點）"
     if anchor is None:
         return "無錨點"
     value = int(anchor)

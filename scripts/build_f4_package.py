@@ -41,7 +41,7 @@ What to look at:
   fa/application/backtesting.py        StrategyDescription, describe_strategy()
   fa/gui/backtest_window.py            labels, live preview, PreRunCheck,
                                        check_form(), anchor sync, submit flow
-  tests/test_gui_backtest_help.py      33 tests (conversions, anchor, weights,
+  tests/test_gui_backtest_help.py      35 tests (conversions, anchor, weights,
                                        check_form, submit, panel, help)
   tests/test_application_backtesting.py  DescribeStrategyTests (8 of 23)
   docs/development/v24_evidence/F4.md  design notes, test matrix, limits
@@ -50,7 +50,7 @@ What to look at:
 Verification (Python 3.10.9, Windows 10 25H2):
   tests.test_gui_backtest_help                33 tests OK
   tests.test_application_backtesting          23 tests OK
-  GUI suites (form/view/help/application)    113 tests OK
+  GUI suites (form/view/help/application)    115 tests OK
   unittest discover -s tests -t .            {suite}
   compileall                                 exit 0
   git diff --check                           exit 0

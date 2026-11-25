@@ -688,15 +688,23 @@ class BacktestWindow(tk.Toplevel):
                      f"{pct_from_bps(form.slippage_bps)}"
                      f"　換匯價差：{form.fx_spread_bps or '—'} bps = "
                      f"{pct_from_bps(form.fx_spread_bps)}")
+        warn_line = 0
         if weighting == "fixed":
             preview = weights_preview(form.target_weights)
             lines.append(f"目標權重：{weights_preview_text(preview)}")
+            if not preview.ok:
+                warn_line = len(lines)
         else:
             lines.append(f"目標權重：由 {weighting} 規則決定")
         lines.append("再平衡錨點：" + anchor_text(form.rebalance_frequency,
                                                  form.rebalance_anchor))
         self.preview_text.delete("1.0", "end")
         self.preview_text.insert("end", "\n".join(lines) + "\n")
+        self.preview_text.tag_configure("warn", foreground="#b00020")
+        self.preview_text.tag_remove("warn", "1.0", "end")
+        if warn_line:
+            self.preview_text.tag_add("warn", f"{warn_line}.0",
+                                      f"{warn_line}.end")
 
     def _sync_field_state(self) -> None:
         """Only the selected weighting / cost mode is editable; anchor follows."""
