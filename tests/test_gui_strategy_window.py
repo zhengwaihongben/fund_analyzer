@@ -177,6 +177,24 @@ class SaveLoadTests(_TkCase):
 
 
 class ManagerTests(_TkCase):
+    def test_a_cancelled_load_reports_cancellation(self):
+        window = window_module.BacktestWindow(
+            self.root, repository_path=str(self.db_path))
+        window.withdraw()
+        self.addCleanup(window.close)
+        saved = service.create_strategy(
+            _fixed_spec(), "Alpha", repository_path=str(self.db_path))
+        window.load_spec(saved.spec, name=saved.name)
+        with mock.patch.object(
+                window_module.messagebox, "askyesno", return_value=False):
+            manager = strategy_module.StrategyWindow(
+                self.root, on_load=window.load_strategy, repository_path=str(self.db_path))
+            self.addCleanup(manager.close)
+            manager.refresh()
+            manager.tree.selection_set([saved.strategy_id])
+            manager.load_selected()
+        self.assertEqual(manager.status_var.get(), "已取消：未載入策略")
+        self.assertEqual(window.form_values().spec_id, "s1")
     def test_the_list_shows_the_columns_and_the_empty_state(self):
         manager = self.manager()
         self.assertEqual(tuple(manager.tree["columns"]), LIST_COLUMNS)

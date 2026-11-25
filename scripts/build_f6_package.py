@@ -41,20 +41,20 @@ What to look at:
   fa/gui/app.py                         window registry wiring
   tests/test_strategies.py              26 tests (CRUD, sentinel, corrupt JSON, compare)
   tests/test_migration_007.py           10 tests (additive, idempotent, rollback)
-  tests/test_gui_strategy_window.py     16 tests (save/load/copy/delete/compare)
+  tests/test_gui_strategy_window.py     17 tests (save/load/copy/delete/compare)
   docs/development/v24_evidence/F6.md   design, rules, limits, delivery record
   docs/development/v24_evidence/F6/     strategy_list.png, comparison.png
 
 Verification (Python 3.10.9, Windows 10 25H2):
   tests.test_strategies                    26 tests OK
   tests.test_migration_007                 10 tests OK
-  tests.test_gui_strategy_window           16 tests OK
+  tests.test_gui_strategy_window           17 tests OK
   unittest discover -s tests -t .         {suite}
   compileall                              exit 0
   git diff --check                        exit 0
-  production DB SHA-256                   34BC4232…40E91D (see F6.md §7:
-                                          Migration 007 applied once by
-                                          tests/test_pipeline.py; stable after)
+  production DB SHA-256                   34BC4232…40E91D (schema 7 is the
+                                          expected end state; tests isolated,
+                                          hash unchanged before/after the suite)
 
 Semantics worth checking in review:
   * A saved strategy is a ``StrategySpec`` only — no ``RunConfig``, no lags,
@@ -68,6 +68,8 @@ Semantics worth checking in review:
     application service only (source-checked in the tests).
   * Migration 007 is additive: existing ``strategy_backtest_*`` row counts and
     a sha256 digest of their contents are compared before and after.
+  * The ZIP carries two attachments beyond the archive (``CHANGES_F6.diff``,
+    ``README_F6.txt``); every other file is byte-identical to ``git archive``.
 """
 
 

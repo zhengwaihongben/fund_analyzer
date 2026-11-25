@@ -30,6 +30,10 @@ class AnalyzeFundTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def _cfg(self):
+        # A temporary database: the pipeline must never open the production DB.
+        return {"benchmark": None, "db_path": str(self.tmp / "pipeline.db")}
+
     def _run(self, holdings=None, use_cache=True, mode="standard", estimate=None):
         nav = self.nav
 
@@ -56,7 +60,7 @@ class AnalyzeFundTests(unittest.TestCase):
                 mode, {"name": "測試基金", "type": mode, "source": "test"})
             m["estimate_qdii_nav"].return_value = estimate
             return analyze_fund("017436", base_output=self.out_dir,
-                                cfg={"benchmark": None}, use_cache=use_cache)
+                                cfg=self._cfg(), use_cache=use_cache)
 
     def test_success_summary_and_files(self):
         summary = self._run()
@@ -119,7 +123,7 @@ class AnalyzeFundTests(unittest.TestCase):
             m["fetch_nav"].return_value = pd.DataFrame()
             m["fetch_aum"].return_value = (None, None)
             summary = analyze_fund("017436", base_output=self.out_dir,
-                                   cfg={"benchmark": None})
+                                   cfg=self._cfg())
 
         self.assertFalse(summary["success"])
         self.assertIn("净值数据为空", summary["error"])
@@ -174,7 +178,7 @@ class AnalyzeFundTests(unittest.TestCase):
             m["resolve_fund_mode"].return_value = ("qdii", {"name": "X"})
             m["estimate_qdii_nav"].side_effect = boom
             summary = analyze_fund("017436", base_output=self.out_dir,
-                                   cfg={"benchmark": None})
+                                   cfg=self._cfg())
 
         self.assertTrue(summary["success"])
         self.assertEqual(summary["qdii_estimate"]["status"], "error")

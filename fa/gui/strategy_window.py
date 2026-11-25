@@ -189,8 +189,12 @@ class StrategyWindow(tk.Toplevel):
 
         detail = ttk.LabelFrame(self, text=" 詳細資料 ", padding=6)
         detail.pack(side="bottom", fill="x", padx=8, pady=6)
-        self.detail_text = tk.Text(detail, height=9, wrap="none")
-        self.detail_text.pack(fill="both", expand=True)
+        self.detail_text = tk.Text(detail, height=13, wrap="none")
+        self.detail_text.pack(side="left", fill="both", expand=True)
+        detail_scroll = ttk.Scrollbar(
+            detail, orient="vertical", command=self.detail_text.yview)
+        self.detail_text.configure(yscrollcommand=detail_scroll.set)
+        detail_scroll.pack(side="right", fill="y")
 
         frame = ttk.Frame(self)
         frame.pack(side="top", fill="both", expand=True, padx=8, pady=(8, 0))
@@ -262,9 +266,12 @@ class StrategyWindow(tk.Toplevel):
             self.status_var.set("此視窗無法載入到表單")
             return
         try:
-            self.on_load(selection[0])
+            loaded = self.on_load(selection[0])
         except Exception as exc:  # noqa: BLE001
             self.status_var.set(f"載入失敗：{exc}")
+            return
+        if loaded is False:
+            self.status_var.set("已取消：未載入策略")
             return
         self.status_var.set("已載入策略")
 
@@ -333,6 +340,12 @@ class StrategyWindow(tk.Toplevel):
 
     # -- lifecycle ----------------------------------------------------
     def close(self) -> None:
+        if self._comparison_window is not None:
+            try:
+                self._comparison_window.close()
+            except tk.TclError:  # pragma: no cover - already gone
+                pass
+            self._comparison_window = None
         if self.on_close is not None:
             try:
                 self.on_close()

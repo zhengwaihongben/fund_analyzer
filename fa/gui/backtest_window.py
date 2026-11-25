@@ -1081,16 +1081,17 @@ class BacktestWindow(tk.Toplevel):
         self.result = None
         self.status_var.set(f"已載入策略：{name}" if name else "已載入策略")
 
-    def load_strategy(self, strategy_id: str) -> None:
-        """Load one saved definition after confirming the form is replaced."""
+    def load_strategy(self, strategy_id: str) -> bool:
+        """Load one saved definition after confirming; False when cancelled."""
         saved = strategy_service.get_strategy(
             strategy_id, repository_path=self.repository_path)
         if not messagebox.askyesno(
                 "載入策略", "載入會覆蓋目前表單設定，確定？", parent=self):
             self.status_var.set("已取消：未載入策略")
-            return
+            return False
         self.load_spec(saved.spec, name=saved.name)
         self.lift()
+        return True
 
     def save_as_strategy(self) -> None:
         """Store the current form as a named strategy (no run, no preflight)."""
