@@ -151,5 +151,68 @@ class F3QualitySectionTests(unittest.TestCase):
         self.assertIn("strategy_backtest_quality", text)
 
 
+class F5PerformanceSectionTests(unittest.TestCase):
+    """F5-A13: the derived performance blocks come from analyze_performance()."""
+
+    def setUp(self) -> None:
+        self._tmp = TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repository = Repository(Path(self._tmp.name) / "performance.db")
+        self.addCleanup(self.repository.close)
+        build_store(self.repository, days=120)
+        self.run, _ = run_backtest(
+            make_spec(sessions=90, drift_threshold=0.0), self.repository, now=NOW)
+
+    def test_sections_sit_between_performance_and_costs(self) -> None:
+        text = reporting_render(self.run)
+        order = [text.index(heading) for heading in (
+            "## Performance", "## Benchmark comparison", "## Exposure",
+            "## Rolling performance", "## Drawdowns", "## Costs by side")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("| Initial capital |", text)
+        self.assertIn("| Aligned sessions (benchmark) |", text)
+        self.assertIn("| Peak | Trough | Recovery | Depth |", text)
+        self.assertIn("### 20-session window", text)
+        self.assertIn("### 60-session window", text)
+
+    def test_numbers_match_the_analysis_view(self) -> None:
+        from fa.reporting.performance import analyze_performance
+
+        view = analyze_performance(self.run)
+        text = reporting_render(self.run)
+        self.assertIn(f"| Final value | {view.summary.final_value:,.2f} CNY |",
+                      text)
+        self.assertIn(f"| Total return | {view.summary.total_return:.6%} |",
+                      text)
+        self.assertIn(f"- Average exposure: {view.exposure.average:.6%}", text)
+
+    def test_a_run_without_a_benchmark_says_so_explicitly(self) -> None:
+        text = reporting_render(self.run)
+        if self.run.equity_curve[-1].benchmark_base is None:
+            self.assertIn("No benchmark comparison was stored for this run.",
+                          text)
+        else:  # pragma: no cover - the fixture currently stores no benchmark
+            self.assertIn("| Benchmark total return |", text)
+
+    def test_a_short_curve_explains_the_missing_rolling_windows(self) -> None:
+        from datetime import date, timedelta
+
+        from fa.backtesting.models import BacktestMetrics, EquityPoint
+        from dataclasses import replace
+
+        start = date(2025, 1, 6)
+        curve = tuple(
+            EquityPoint(session=start + timedelta(days=index), cash_base=0.0,
+                        holdings_base=100.0, total_base=100.0 + index,
+                        exposure=0.5)
+            for index in range(5))
+        short = replace(self.run, equity_curve=curve,
+                        metrics=BacktestMetrics(sessions=5, trades=0))
+        text = reporting_render(short)
+        self.assertIn("Not enough sessions for a 20-session rolling window.", text)
+        self.assertIn("Not enough sessions for a 60-session rolling window.", text)
+        self.assertIn("No drawdown episode was recorded.", text)
+
+
 if __name__ == "__main__":
     unittest.main()

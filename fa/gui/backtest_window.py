@@ -27,6 +27,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from fa.application import backtesting as service
+from fa.application import reporting as reporting_service
 from fa.backtesting.models import (
     COST_MODEL_DEFAULT,
     BacktestRun,
@@ -37,10 +38,12 @@ from fa.backtesting.models import (
     StrategySpec,
     Weighting,
 )
-from fa.gui.formatting import (MISSING, anchor_text, bps_from_ratio, date_text,
-                               money, number, order_rows, pct, pct_from_bps,
-                               pct_from_ratio, quality_grade_text, quality_rows,
-                               rebalance_rows, weights_preview,
+from fa.gui.formatting import (MISSING, anchor_text, benchmark_rows,
+                               bps_from_ratio, date_text, drawdown_rows,
+                               exposure_rows, money, number, order_rows, pct,
+                               pct_from_bps, pct_from_ratio, performance_rows,
+                               quality_grade_text, quality_rows, rebalance_rows,
+                               rolling_rows, weights_preview,
                                weights_preview_text)
 from fa.gui.worker import WorkerBridge
 
@@ -579,6 +582,30 @@ class BacktestWindow(tk.Toplevel):
         self.summary_text = self._text_tab("摘要")
         self.metrics_tree = self._tree_tab(
             "指標", ("指標", "值"), (200, 200))
+        # F5: derived views of the persisted run — no extra storage.
+        performance_frame = ttk.Frame(self.notebook)
+        self.performance_tree = ttk.Treeview(
+            performance_frame, columns=("項目", "值"), show="headings", height=12)
+        self.performance_tree.heading("項目", text="項目")
+        self.performance_tree.heading("值", text="值")
+        self.performance_tree.column("項目", width=230, anchor="w")
+        self.performance_tree.column("值", width=240, anchor="w")
+        self.performance_tree.pack(fill="both", expand=True)
+        self.drawdown_tree = ttk.Treeview(
+            performance_frame,
+            columns=("峰值", "谷底", "回復", "深度", "到谷底", "回復交易日"),
+            show="headings", height=6)
+        for name, width in zip(
+                ("峰值", "谷底", "回復", "深度", "到谷底", "回復交易日"),
+                (110, 110, 110, 90, 80, 100)):
+            self.drawdown_tree.heading(name, text=name)
+            self.drawdown_tree.column(name, width=width, anchor="w")
+        self.drawdown_tree.pack(fill="x")
+        self.notebook.add(performance_frame, text="績效分析")
+        self.rolling_tree = self._tree_tab(
+            "滾動績效",
+            ("窗口", "交易日", "總報酬", "年化波動", "Sharpe", "視窗內最大回撤"),
+            (60, 110, 110, 110, 90, 130))
         self.runtime_tree = self._tree_tab(
             "執行設定（唯讀）", ("項目", "值"), (240, 260))
         self.cost_tree = self._tree_tab(
@@ -1014,7 +1041,8 @@ class BacktestWindow(tk.Toplevel):
         for tree in (self.metrics_tree, self.runtime_tree, self.cost_tree,
                      self.equity_tree, self.trades_tree,
                      self.rebalances_tree, self.orders_tree,
-                     self.quality_tree):
+                     self.quality_tree, self.performance_tree,
+                     self.drawdown_tree, self.rolling_tree):
             tree.delete(*tree.get_children())
         self.quality_summary.delete("1.0", "end")
         self._draw_chart(([], []))
@@ -1036,6 +1064,7 @@ class BacktestWindow(tk.Toplevel):
         self._fill_events(self.rebalances_tree, rebalance_rows(run))
         self._fill_events(self.orders_tree, order_rows(run))
         self._fill_quality(run)
+        self._fill_performance(run)
         self._fill_text(self.anomaly_text,
                         [(line, "") for line in anomaly_lines(run)])
         self._draw_chart(equity_series(run))
@@ -1092,6 +1121,30 @@ class BacktestWindow(tk.Toplevel):
         self.quality_summary.insert("end", "\n".join(lines) + "\n")
         for row in rows:
             self.quality_tree.insert("", "end", values=tuple(row))
+
+    def _fill_performance(self, run: BacktestRun) -> None:
+        """F5: summary + benchmark + exposure in one tree, drawdowns below."""
+        performance = reporting_service.performance_report(run)
+        rows = performance_rows(performance)
+        if performance.benchmark.available:
+            rows += [["", ""], ["基準比較", ""]]
+            rows += benchmark_rows(performance)
+        else:
+            rows += [["", ""], ["基準比較", "（未提供基準指數）"]]
+        rows += [["", ""], ["曝險", ""]]
+        rows += exposure_rows(performance)
+        self._fill_tree(self.performance_tree, rows)
+        self._fill_rows(self.drawdown_tree, drawdown_rows(performance),
+                        "（此回測沒有回撤事件）")
+        self._fill_rows(self.rolling_tree, rolling_rows(performance),
+                        "（此回測沒有滾動績效紀錄）")
+
+    @classmethod
+    def _fill_rows(cls, tree: ttk.Treeview, rows: Iterable[Sequence[Any]],
+                   placeholder: str) -> None:
+        """F5 tabs: an empty view says so instead of showing nothing."""
+        rows = list(rows)
+        cls._fill_tree(tree, rows or [(placeholder,)])
 
     def _draw_chart(self, series: tuple[list[float | None], list[float | None]]) -> None:
         totals, benchmarks = series

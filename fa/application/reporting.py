@@ -18,6 +18,7 @@ from pathlib import Path
 from fa.application import backtesting, estimation
 from fa.config import PROJECT_ROOT
 from fa.reporting import backtest_report, estimation_report
+from fa.reporting.performance import PerformanceReport, analyze_performance
 
 REPORTS_DIR = PROJECT_ROOT / "output" / "reports"
 BACKTEST_SUFFIX = ".md"
@@ -55,6 +56,14 @@ def render_estimation(run_id: str, *, repository_path: str | Path | None = None,
     return estimation_report.render(view)
 
 
+def performance_report(run) -> PerformanceReport:
+    """Pure derived view of one already-loaded run (F5).
+
+    No repository is opened here: the caller owns the loaded ``BacktestRun``.
+    """
+    return analyze_performance(run)
+
+
 def export_backtest(run_id: str, *, repository_path: str | Path | None = None,
                     target_dir: str | Path | None = None) -> Path:
     text = render_backtest(run_id, repository_path=repository_path)
@@ -86,6 +95,7 @@ __all__ = [
     "export_estimation",
     "history_backtests",
     "history_estimations",
+    "performance_report",
     "render_backtest",
     "render_estimation",
 ]

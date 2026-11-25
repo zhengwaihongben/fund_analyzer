@@ -14,9 +14,12 @@ __all__ = [
     "MISSING",
     "WeightsPreview",
     "anchor_text",
+    "benchmark_rows",
     "bps_from_ratio",
     "color_for",
     "date_text",
+    "drawdown_rows",
+    "exposure_rows",
     "money",
     "number",
     "order_rows",
@@ -24,11 +27,13 @@ __all__ = [
     "pct",
     "pct_from_bps",
     "pct_from_ratio",
+    "performance_rows",
     "quality_grade_text",
     "quality_rows",
     "quality_text",
     "rebalance_rows",
     "rebalance_status_text",
+    "rolling_rows",
     "scope_text",
     "status_text",
     "weights_preview",
@@ -399,3 +404,98 @@ def weights_preview_text(preview: WeightsPreview) -> str:
     sign = "+" if preview.error >= 0 else ""
     return (f"合計：{preview.total:.6f} / 1.000000"
             f"（誤差 {sign}{preview.error:.6f}）")
+
+
+# --- F5: performance analysis -------------------------------------------------
+# Every value here is already computed by ``fa.reporting.performance``; these
+# builders only format it or print ``—`` for a value the data cannot support.
+
+def performance_rows(report: Any) -> list[list[str]]:
+    """Two-column rows for the 「績效分析」 tab (pure, no Tk)."""
+    summary = report.summary
+    return [
+        ["初始資金（CNY）", money(summary.initial_capital)],
+        ["期末資產（CNY）", money(summary.final_value)],
+        ["淨損益（CNY）", money(summary.net_profit)],
+        ["總報酬", pct(summary.total_return)],
+        ["基準報酬", pct(summary.benchmark_return)],
+        ["超額報酬", pct(summary.excess_return)],
+        ["交易日數", str(summary.sessions)],
+        ["CAGR", pct(summary.cagr)],
+        ["年化波動度", pct(summary.annualised_vol)],
+        ["Sharpe", number(summary.sharpe)],
+        ["Sortino", number(summary.sortino)],
+        ["最大回撤", pct(summary.max_drawdown)],
+        ["Calmar", number(summary.calmar)],
+        ["周轉率", number(summary.turnover)],
+        ["勝率", pct(summary.hit_rate)],
+        ["平均持倉比重", pct(summary.exposure)],
+        ["成本拖累（年化）", pct(summary.cost_drag)],
+        ["總成本（CNY）", money(summary.total_costs_base)],
+    ]
+
+
+def benchmark_rows(report: Any) -> list[list[str]]:
+    """Two-column rows for the benchmark table; empty when no benchmark."""
+    comparison = report.benchmark
+    if not comparison.available:
+        return []
+    return [
+        ["對齊交易日數", str(comparison.aligned_sessions)],
+        ["基準總報酬", pct(comparison.benchmark_total_return)],
+        ["策略總報酬", pct(report.summary.total_return)],
+        ["超額報酬", pct(comparison.excess_return)],
+        ["Beta", number(comparison.beta)],
+        ["相關係數", number(comparison.correlation)],
+        ["追蹤誤差（年化）", pct(comparison.tracking_error)],
+        ["資訊比率（年化，rf = 0）", number(comparison.information_ratio)],
+        ["上漲捕獲", pct(comparison.up_capture)],
+        ["下跌捕獲", pct(comparison.down_capture)],
+    ]
+
+
+def exposure_rows(report: Any) -> list[list[str]]:
+    """Two-column rows for the exposure table (pure, no Tk)."""
+    exposure = report.exposure
+    return [
+        ["平均持倉比重", pct(exposure.average)],
+        ["最低持倉比重", pct(exposure.minimum)],
+        ["最高持倉比重", pct(exposure.maximum)],
+        ["平均現金比重", pct(exposure.average_cash)],
+        ["滿倉交易日（≥ 99.9%）", str(exposure.fully_invested_sessions)],
+        ["空倉交易日（≤ 0.1%）", str(exposure.empty_sessions)],
+    ]
+
+
+def drawdown_rows(report: Any) -> list[list[str]]:
+    """Table rows for the drawdown episodes (already capped by the model)."""
+    rows: list[list[str]] = []
+    for episode in report.drawdowns:
+        recovery = ("—" if episode.recovery_session is None
+                    else date_text(episode.recovery_session))
+        to_recover = ("—" if episode.sessions_to_recover is None
+                      else str(episode.sessions_to_recover))
+        rows.append([
+            date_text(episode.peak_session),
+            date_text(episode.trough_session),
+            recovery,
+            pct(episode.depth),
+            str(episode.sessions_to_trough),
+            to_recover,
+        ])
+    return rows
+
+
+def rolling_rows(report: Any) -> list[list[str]]:
+    """Table rows for the 「滾動績效」 tab, one block per window."""
+    rows: list[list[str]] = []
+    for point in report.rolling:
+        rows.append([
+            str(point.window),
+            date_text(point.session),
+            pct(point.total_return),
+            pct(point.annualised_vol),
+            number(point.sharpe),
+            pct(point.max_drawdown),
+        ])
+    return rows

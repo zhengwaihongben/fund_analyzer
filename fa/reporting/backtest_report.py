@@ -11,12 +11,22 @@ from __future__ import annotations
 
 import json
 
+from fa.reporting.performance import ROLLING_WINDOWS, analyze_performance
+
 #: Orders printed in full; the counter line reports the rest (F2 §8).
 ORDER_TABLE_LIMIT = 200
+#: Rolling rows printed per window (F5 §7).
+ROLLING_TABLE_LIMIT = 60
+#: Drawdown rows printed (F5 §7).
+DRAWDOWN_TABLE_LIMIT = 5
 
 
 def _pct(value: float | None) -> str:
     return "—" if value is None else f"{value:.6%}"
+
+
+def _money(value: float | None) -> str:
+    return "—" if value is None else f"{value:,.2f}"
 
 
 def _number(value: float | None) -> str:
@@ -35,6 +45,92 @@ def _rate(value: float | None) -> str:
     return "—" if value is None else f"{value:.6f}"
 
 
+def _benchmark_section(view) -> list[str]:
+    benchmark = view.benchmark
+    lines = ["## Benchmark comparison", ""]
+    if not benchmark.available:
+        return lines + ["No benchmark comparison was stored for this run.", ""]
+    lines += [
+        "| Metric | Value |",
+        "| --- | --- |",
+        f"| Benchmark total return | {_pct(benchmark.benchmark_total_return)} |",
+        f"| Strategy total return | {_pct(view.summary.total_return)} |",
+        f"| Excess return | {_pct(benchmark.excess_return)} |",
+        f"| Beta | {_number(benchmark.beta)} |",
+        f"| Correlation | {_number(benchmark.correlation)} |",
+        f"| Tracking error (annual) | {_pct(benchmark.tracking_error)} |",
+        f"| Information ratio (annual, rf = 0) | {_number(benchmark.information_ratio)} |",
+        f"| Up capture | {_pct(benchmark.up_capture)} |",
+        f"| Down capture | {_pct(benchmark.down_capture)} |",
+        f"| Aligned sessions | {benchmark.aligned_sessions} |",
+        "",
+        "Excess return compares the strategy's first-to-last equity point with the",
+        "benchmark's first-to-last stored level; `Aligned sessions` counts only the",
+        "sessions where both series have a usable daily return (nothing is interpolated).",
+        "",
+    ]
+    return lines
+
+
+def _exposure_section(view) -> list[str]:
+    exposure = view.exposure
+    return [
+        "## Exposure",
+        "",
+        f"- Average exposure: {_pct(exposure.average)}",
+        f"- Minimum exposure: {_pct(exposure.minimum)}",
+        f"- Maximum exposure: {_pct(exposure.maximum)}",
+        f"- Average cash weight: {_pct(exposure.average_cash)}",
+        f"- Fully invested sessions (>= 99.9%): {exposure.fully_invested_sessions}",
+        f"- Empty sessions (<= 0.1%): {exposure.empty_sessions}",
+        "",
+    ]
+
+
+def _rolling_section(view) -> list[str]:
+    lines = ["## Rolling performance", ""]
+    for window in ROLLING_WINDOWS:
+        rows = [row for row in view.rolling if row.window == window]
+        lines += [f"### {window}-session window", ""]
+        if not rows:
+            lines += [f"Not enough sessions for a {window}-session rolling window.", ""]
+            continue
+        shown = rows[-ROLLING_TABLE_LIMIT:]
+        lines += [
+            "| Session | Total return | Annualised volatility | Sharpe | Max drawdown |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+        for row in shown:
+            lines.append(
+                f"| {row.session} | {_pct(row.total_return)} | "
+                f"{_pct(row.annualised_vol)} | {_number(row.sharpe)} | "
+                f"{_pct(row.max_drawdown)} |")
+        hidden = len(rows) - len(shown)
+        if hidden:
+            lines += ["", f"> {hidden} earlier windows omitted"]
+        lines += [""]
+    return lines
+
+
+def _drawdown_section(view) -> list[str]:
+    lines = ["## Drawdowns", ""]
+    if not view.drawdowns:
+        return lines + ["No drawdown episode was recorded.", ""]
+    lines += [
+        "| Peak | Trough | Recovery | Depth | Sessions to trough | Sessions to recover |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for episode in view.drawdowns[:DRAWDOWN_TABLE_LIMIT]:
+        recovery = ("—" if episode.recovery_session is None
+                    else str(episode.recovery_session))
+        to_recover = ("—" if episode.sessions_to_recover is None
+                      else str(episode.sessions_to_recover))
+        lines.append(
+            f"| {episode.peak_session} | {episode.trough_session} | {recovery} | "
+            f"{_pct(episode.depth)} | {episode.sessions_to_trough} | {to_recover} |")
+    return lines + [""]
+
+
 def render(run) -> str:
     spec_json = json.loads(run.spec_json or "{}")
     runtime = spec_json.get("runtime") or {}
@@ -42,6 +138,7 @@ def render(run) -> str:
     first = run.equity_curve[0]
     last = run.equity_curve[-1]
     metrics = run.metrics
+    view = analyze_performance(run)
     lines = [
         f"# Backtest report — `{run.run_id}`",
         "",
@@ -72,6 +169,13 @@ def render(run) -> str:
         "",
         "| Metric | Value |",
         "| --- | --- |",
+        f"| Initial capital | {_money(view.summary.initial_capital)} CNY |",
+        f"| Final value | {_money(view.summary.final_value)} CNY |",
+        f"| Net profit | {_money(view.summary.net_profit)} CNY |",
+        f"| Total return | {_pct(view.summary.total_return)} |",
+        f"| Benchmark return | {_pct(view.summary.benchmark_return)} |",
+        f"| Excess return | {_pct(view.summary.excess_return)} |",
+        f"| Aligned sessions (benchmark) | {view.benchmark.aligned_sessions} |",
         f"| Sessions | {metrics.sessions} |",
         f"| Trades | {metrics.trades} |",
         f"| CAGR | {_pct(metrics.cagr)} |",
@@ -85,7 +189,12 @@ def render(run) -> str:
         f"| Exposure | {_pct(metrics.exposure)} |",
         f"| Cost drag (annual) | {_pct(metrics.cost_drag)} |",
         f"| Total costs | {metrics.total_costs_base:.2f} CNY |",
-        "",
+    ]
+    lines += _benchmark_section(view)
+    lines += _exposure_section(view)
+    lines += _rolling_section(view)
+    lines += _drawdown_section(view)
+    lines += [
         "## Costs by side",
         "",
         "| Side | Trades | Commission | Slippage | FX spread | Total |",

@@ -144,6 +144,23 @@ class ReportingTestCase(unittest.TestCase):
             reporting.render_backtest("missing", repository_path=self.db)
         self.assertEqual(_table_fingerprint(self.db), before)
 
+    def test_f5_performance_report_is_a_pure_derived_view(self):
+        from fa.reporting.performance import PerformanceReport, analyze_performance
+
+        stored = Repository(self.db)
+        try:
+            run = stored.load_backtest_run(self.run.run_id)
+        finally:
+            stored.close()
+        before = _table_fingerprint(self.db)
+        view = reporting.performance_report(run)
+        self.assertIsInstance(view, PerformanceReport)
+        self.assertEqual(view.summary.net_profit is not None,
+                         view.summary.final_value is not None)
+        self.assertEqual(view.summary.total_return,
+                         analyze_performance(run).summary.total_return)
+        self.assertEqual(_table_fingerprint(self.db), before)
+
 
 if __name__ == "__main__":
     unittest.main()
