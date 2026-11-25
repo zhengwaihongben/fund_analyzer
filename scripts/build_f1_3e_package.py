@@ -26,7 +26,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / "fund_analyzer_F1-3E_review.zip"
-SUMS = ROOT / "SHA256SUMS_F1-3E.txt"
+SUMS = ROOT / "docs" / "development" / "review_records" / "SHA256SUMS_F1-3E.txt"
 PREVIOUS = "e735ec1"  # F1-3D archive source
 
 README = """F1-3E review package — 2026-11-24

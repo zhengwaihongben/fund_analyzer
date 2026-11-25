@@ -24,7 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / "fund_analyzer_F1-3D_review.zip"
-SUMS = ROOT / "SHA256SUMS_F1-3D.txt"
+SUMS = ROOT / "docs" / "development" / "review_records" / "SHA256SUMS_F1-3D.txt"
 PREVIOUS = "e6ddb21^"  # parent of the first F1-3D commit
 
 README = """F1-3D review package — 2026-11-24

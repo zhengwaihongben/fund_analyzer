@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / "fund_analyzer_F3_review.zip"
-SUMS = ROOT / "SHA256SUMS_F3.txt"
+SUMS = ROOT / "docs" / "development" / "review_records" / "SHA256SUMS_F3.txt"
 PREVIOUS = "22f78b2"  # F2 digest commit
 
 README = """F3 review package — 2026-11-25

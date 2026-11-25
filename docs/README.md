@@ -42,6 +42,7 @@
 | [V2.3.1_stage2_audit.md](development/V2.3.1_stage2_audit.md) | 匯率階段前的資料審計 |
 | [stageA_legacy_backfill.md](development/stageA_legacy_backfill.md) | 舊資料回填與相容處理 |
 | [stageE_*.md](development/) | Stage E 的覆蓋率、驗收矩陣、真實 smoke、留存審計 |
+| [review_records/](development/review_records/) | 各批次交付包的 SHA-256、README 與 F1-3C 的完整 diff |
 | [v24_acceptance_matrix.md](development/v24_acceptance_matrix.md) | V2.4 驗收矩陣（各階段逐項狀態） |
 
 ## 驗收證據（`development/v24_evidence/`）
@@ -59,5 +60,6 @@
   [11_v24_gui_integration.md](technical_specification/V2/11_v24_gui_integration.md)
   與 [fund_analyzer_project_overview.md](development/fund_analyzer_project_overview.md)
   為準。
-* 根目錄的 `SHA256SUMS_*.txt`、`README_F*.txt`、`CHANGES_F*.diff` 是各批次
-  交付包的雜湊與說明，屬歷史紀錄，請勿刪除。
+* [review_records/](development/review_records/) 保存各批次交付包的
+  `SHA256SUMS_*.txt`、`README_F*.txt` 與 `CHANGES_F1-3C.diff`；這些是歷史
+  紀錄（哪個 ZIP digest 被交付／接受），請勿刪除。

@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / "fund_analyzer_F1-3B_review.zip"
-SUMS = ROOT / "SHA256SUMS_F1-3B.txt"
+SUMS = ROOT / "docs" / "development" / "review_records" / "SHA256SUMS_F1-3B.txt"
 
 REQUIRED = (
     "fa/backtesting/engine.py",
