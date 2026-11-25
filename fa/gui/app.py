@@ -690,7 +690,8 @@ class FundAnalyzerGUI:
     def _make_backtest_window(self, parent):
         from fa.gui.backtest_window import BacktestWindow
 
-        return BacktestWindow(parent, on_close=self._on_backtest_window_closed)
+        return BacktestWindow(parent, on_close=self._on_backtest_window_closed,
+                              registry=self.windows)
 
     def _on_backtest_window_closed(self):
         self.windows.remove("backtest")

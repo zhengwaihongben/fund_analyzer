@@ -14,7 +14,7 @@ run inside the same transaction as the SQL body.
 from __future__ import annotations
 
 #: Current schema version, i.e. the highest applied migration.
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 MIGRATION_001 = """
 CREATE TABLE IF NOT EXISTS funds (
@@ -405,6 +405,21 @@ CREATE INDEX IF NOT EXISTS idx_bt_quality_grade
     ON strategy_backtest_quality (grade);
 """
 
+#: Strategy definitions (F6).  Only additive: no existing table changes.
+MIGRATION_007 = """
+CREATE TABLE IF NOT EXISTS strategy_definitions (
+    strategy_id  TEXT PRIMARY KEY,
+    name         TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    description  TEXT NOT NULL DEFAULT '',
+    spec_json    TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_strategy_definitions_updated
+    ON strategy_definitions (updated_at DESC);
+"""
+
 #: Ordered migrations; append new versions, never edit old ones.
 MIGRATIONS: list[tuple[int, str]] = [
     (1, MIGRATION_001),
@@ -413,6 +428,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (4, MIGRATION_004),
     (5, MIGRATION_005),
     (6, MIGRATION_006),
+    (7, MIGRATION_007),
 ]
 
 #: Per-version column additions applied before the SQL body.

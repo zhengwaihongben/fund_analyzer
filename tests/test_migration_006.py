@@ -161,10 +161,18 @@ class Migration006OnBaselineTests(unittest.TestCase):
 
     def test_fresh_database_reaches_six(self) -> None:
         fresh = Path(self._tmp.name) / "fresh.db"
+        original = list(connection_mod.MIGRATIONS)
         conn = sqlite3.connect(str(fresh))
         try:
             conn.row_factory = sqlite3.Row
-            self.assertEqual(initialise(conn), 6)
+            # Scoped to Migration 006: later migrations (007) belong to their
+            # own test file and must not change what this one asserts.
+            try:
+                connection_mod.MIGRATIONS[:] = [
+                    (v, sql) for v, sql in original if v <= 6]
+                self.assertEqual(initialise(conn), 6)
+            finally:
+                connection_mod.MIGRATIONS[:] = original
         finally:
             conn.close()
         self.assertIn("strategy_backtest_quality", _tables(fresh))
@@ -207,7 +215,7 @@ class LegacyRunWithoutQualityTests(unittest.TestCase):
         try:
             with conn:
                 conn.execute("DROP TABLE strategy_backtest_quality")
-                conn.execute("DELETE FROM schema_version WHERE version = 6")
+                conn.execute("DELETE FROM schema_version WHERE version >= 6")
         finally:
             conn.close()
         self.assertEqual(_version(self.path), 5)

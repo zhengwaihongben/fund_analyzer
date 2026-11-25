@@ -24,10 +24,11 @@ from typing import Any, Iterable, Mapping, Sequence
 
 import json
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import messagebox, simpledialog, ttk
 
 from fa.application import backtesting as service
 from fa.application import reporting as reporting_service
+from fa.application import strategies as strategy_service
 from fa.backtesting.models import (
     COST_MODEL_DEFAULT,
     BacktestRun,
@@ -514,13 +515,15 @@ class BacktestWindow(tk.Toplevel):
     """Strategy configuration + persisted results."""
 
     def __init__(self, master, *, repository_path: str | None = None,
-                 on_close=None) -> None:
+                 on_close=None, registry=None) -> None:
         super().__init__(master)
         self.title("策略回測 — Fund Analyzer")
         self.geometry("1080x760")
         self.minsize(880, 620)
         self.repository_path = repository_path
         self.on_close = on_close
+        self.registry = registry
+        self.strategy_window = None
         self.state = IDLE_STATE
         self.result: service.BacktestRunResult | None = None
         self.preflight = None
@@ -574,6 +577,12 @@ class BacktestWindow(tk.Toplevel):
         self.preflight_button = ttk.Button(
             actions, text="資料預檢", command=self.start_preflight)
         self.preflight_button.pack(side="left", padx=4, pady=4)
+        self.save_strategy_button = ttk.Button(
+            actions, text="儲存為策略…", command=self.save_as_strategy)
+        self.save_strategy_button.pack(side="left", padx=4, pady=4)
+        self.strategies_button = ttk.Button(
+            actions, text="策略管理…", command=self.open_strategies)
+        self.strategies_button.pack(side="left", padx=4, pady=4)
         self.status_var = tk.StringVar(value="Idle")
         ttk.Label(actions, textvariable=self.status_var).pack(side="left", padx=10)
 
@@ -1033,6 +1042,123 @@ class BacktestWindow(tk.Toplevel):
         self.failure_text.delete("1.0", "end")
         self.failure_text.insert("end", "\n".join(lines) + "\n")
         self.notebook.select(self.failure_frame)
+
+    # -- saved strategies (F6) ---------------------------------------
+    _FORM_ENTRY_KEYS = (
+        "spec_id", "start", "end", "initial_capital", "rebalance_anchor",
+        "momentum_window", "drift_threshold", "benchmark", "target_weights",
+        "commission_rate", "min_commission", "slippage_bps", "fx_spread_bps",
+    )
+
+    def _apply_form(self, form: BacktestForm) -> None:
+        """Write a whole form back into the widgets (no side effects)."""
+        for key in self._FORM_ENTRY_KEYS:
+            entry = self.entries[key]
+            entry.configure(state="normal")
+            entry.delete(0, "end")
+            entry.insert(0, str(getattr(form, key, "")))
+        self.vars["weighting"].set(form.weighting)
+        self.vars["rebalance_frequency"].set(form.rebalance_frequency)
+        self.vars["cost_mode"].set(form.cost_mode)
+        self.universe_text.delete("1.0", "end")
+        self.universe_text.insert(
+            "1.0", "\n".join(
+                f"{row.get('ticker', '')},{row.get('market', '')},"
+                f"{row.get('currency', '')}"
+                for row in form.universe))
+        self._sync_field_state()
+        self._sync_anchor()
+        self._refresh_preview()
+
+    def load_spec(self, spec: StrategySpec, *, name: str | None = None) -> None:
+        """Replace the form with a saved spec; never runs or preflights."""
+        self._apply_form(BacktestForm.from_spec(spec))
+        self._clear_result_panels()
+        self._fill_text(self.preflight_text, [("狀態", "尚未預檢")])
+        self._fill_text(self.check_text, [])
+        self._fill_text(self.failure_text, [])
+        self.last_check = None
+        self.result = None
+        self.status_var.set(f"已載入策略：{name}" if name else "已載入策略")
+
+    def load_strategy(self, strategy_id: str) -> None:
+        """Load one saved definition after confirming the form is replaced."""
+        saved = strategy_service.get_strategy(
+            strategy_id, repository_path=self.repository_path)
+        if not messagebox.askyesno(
+                "載入策略", "載入會覆蓋目前表單設定，確定？", parent=self):
+            self.status_var.set("已取消：未載入策略")
+            return
+        self.load_spec(saved.spec, name=saved.name)
+        self.lift()
+
+    def save_as_strategy(self) -> None:
+        """Store the current form as a named strategy (no run, no preflight)."""
+        check = check_form(self.form_values())
+        if check.errors:
+            self._show_check(check)
+            self.status_var.set(f"設定錯誤：{check.errors[0]}")
+            return
+        try:
+            spec = self.form_values().to_spec()
+        except BacktestSpecError as exc:
+            self.status_var.set(f"設定錯誤：{exc}")
+            return
+        name = simpledialog.askstring(
+            "儲存為策略", "策略名稱：", initialvalue=spec.spec_id, parent=self)
+        if not name:
+            return
+        description = simpledialog.askstring(
+            "儲存為策略", "描述（可留空）：", initialvalue="", parent=self) or ""
+        try:
+            saved = strategy_service.create_strategy(
+                spec, name, description, repository_path=self.repository_path)
+        except strategy_service.StrategyError as exc:
+            self.status_var.set(f"儲存失敗：{exc}")
+            return
+        except Exception as exc:  # noqa: BLE001 - show the reason, not a traceback
+            self.status_var.set(f"儲存失敗：{exc}")
+            return
+        self.status_var.set(f"已儲存策略：{saved.name}")
+
+    def open_strategies(self) -> None:
+        """Open the strategy manager, reusing the registry when there is one."""
+        if self.registry is not None:
+            try:
+                if "strategies" not in self.registry.keys():
+                    self.registry.register("strategies", self._make_strategy_window)
+                window = self.registry.open("strategies")
+                window.lift()
+                self.strategy_window = window
+                return
+            except Exception:  # noqa: BLE001 - fall back to a local window
+                pass
+        if self.strategy_window is not None:
+            try:
+                if self.strategy_window.winfo_exists():
+                    self.strategy_window.lift()
+                    return
+            except tk.TclError:  # pragma: no cover - destroyed
+                pass
+        self.strategy_window = self._make_strategy_window(self)
+
+    def _make_strategy_window(self, parent):
+        from fa.gui.strategy_window import StrategyWindow
+
+        return StrategyWindow(
+            parent,
+            on_load=self.load_strategy,
+            on_close=self._on_strategy_window_closed,
+            repository_path=self.repository_path,
+        )
+
+    def _on_strategy_window_closed(self) -> None:
+        self.strategy_window = None
+        if self.registry is not None:
+            try:
+                self.registry.remove("strategies")
+            except Exception:  # noqa: BLE001 - registry already closed
+                pass
 
     def _clear_result_panels(self) -> None:
         """A failed run must not leave the previous run's numbers on screen."""

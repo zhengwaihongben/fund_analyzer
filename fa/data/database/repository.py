@@ -34,6 +34,21 @@ class DuplicateRunError(DatabaseError):
     """A run with this ``run_id`` already exists; history is append-only."""
 
 
+class StrategyNameTaken(DatabaseError):
+    """Another strategy already uses this name (ASCII case-insensitive)."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"策略名稱已被使用: {name}")
+
+
+def _required_dt(value: Any, label: str) -> datetime:
+    if not isinstance(value, datetime):
+        raise DatabaseError(f"{label} 必須是 datetime: {value!r}")
+    if value.tzinfo is None:
+        raise DatabaseError(f"{label} 必須帶時區: {value!r}")
+    return value
+
+
 def _as_date(value: Any) -> date | None:
     if value in (None, ""):
         return None
@@ -1673,3 +1688,127 @@ class Repository:
                 "total_costs_base": row["total_costs_base"],
             })
         return result
+
+    # -- strategy definitions (F6) --------------------------------------------
+    def list_strategies(self) -> list[dict]:
+        """Every saved strategy, newest update first.
+
+        Corrupt ``spec_json`` is not judged here: the caller decides whether a
+        row is readable, so the list itself can never fail because of one bad
+        row.
+        """
+        try:
+            rows = self._conn.execute(
+                """
+                SELECT strategy_id, name, description, spec_json,
+                       created_at, updated_at
+                FROM strategy_definitions
+                ORDER BY updated_at DESC, strategy_id
+                """
+            ).fetchall()
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"讀取策略清單失敗: {exc}") from exc
+        return [
+            {
+                "strategy_id": row["strategy_id"],
+                "name": row["name"],
+                "description": row["description"] or "",
+                "spec_json": row["spec_json"],
+                "created_at": _as_dt(row["created_at"]),
+                "updated_at": _as_dt(row["updated_at"]),
+            }
+            for row in rows
+        ]
+
+    def load_strategy(self, strategy_id: str) -> dict | None:
+        """One saved strategy (``None`` when the id is unknown)."""
+        try:
+            row = self._conn.execute(
+                """
+                SELECT strategy_id, name, description, spec_json,
+                       created_at, updated_at
+                FROM strategy_definitions
+                WHERE strategy_id = ?
+                """,
+                (str(strategy_id),),
+            ).fetchone()
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"讀取策略失敗: {exc}") from exc
+        if row is None:
+            return None
+        return {
+            "strategy_id": row["strategy_id"],
+            "name": row["name"],
+            "description": row["description"] or "",
+            "spec_json": row["spec_json"],
+            "created_at": _as_dt(row["created_at"]),
+            "updated_at": _as_dt(row["updated_at"]),
+        }
+
+    def insert_strategy(self, strategy_id: str, name: str, description: str,
+                        spec_json: str, created_at: datetime,
+                        updated_at: datetime) -> None:
+        """Insert one definition; a duplicate name raises ``StrategyNameTaken``."""
+        try:
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO strategy_definitions
+                        (strategy_id, name, description, spec_json,
+                         created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(strategy_id),
+                        str(name),
+                        str(description),
+                        str(spec_json),
+                        iso_utc(_required_dt(created_at, "created_at")),
+                        iso_utc(_required_dt(updated_at, "updated_at")),
+                    ),
+                )
+        except sqlite3.IntegrityError as exc:
+            if "UNIQUE" in str(exc):
+                raise StrategyNameTaken(str(name)) from exc
+            raise DatabaseError(f"新增策略失敗: {exc}") from exc
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"新增策略失敗: {exc}") from exc
+
+    def update_strategy(self, strategy_id: str, name: str, description: str,
+                        spec_json: str, updated_at: datetime) -> bool:
+        """Replace name/description/spec; ``False`` when the id is unknown."""
+        try:
+            with self._conn:
+                cursor = self._conn.execute(
+                    """
+                    UPDATE strategy_definitions
+                       SET name = ?, description = ?, spec_json = ?, updated_at = ?
+                     WHERE strategy_id = ?
+                    """,
+                    (
+                        str(name),
+                        str(description),
+                        str(spec_json),
+                        iso_utc(_required_dt(updated_at, "updated_at")),
+                        str(strategy_id),
+                    ),
+                )
+        except sqlite3.IntegrityError as exc:
+            if "UNIQUE" in str(exc):
+                raise StrategyNameTaken(str(name)) from exc
+            raise DatabaseError(f"更新策略失敗: {exc}") from exc
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"更新策略失敗: {exc}") from exc
+        return cursor.rowcount > 0
+
+    def delete_strategy(self, strategy_id: str) -> bool:
+        """Delete one definition; backtest runs are never touched."""
+        try:
+            with self._conn:
+                cursor = self._conn.execute(
+                    "DELETE FROM strategy_definitions WHERE strategy_id = ?",
+                    (str(strategy_id),),
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"刪除策略失敗: {exc}") from exc
+        return cursor.rowcount > 0
