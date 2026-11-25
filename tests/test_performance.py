@@ -37,13 +37,16 @@ def curve_from(totals, benchmarks=None, exposures=None):
     return tuple(points)
 
 
-def run_from(curve, *, initial_capital=100.0, risk_free=0.02, metrics=None):
+def run_from(curve, *, initial_capital=100.0, risk_free=0.02, metrics=None,
+             benchmark=None, anomalies=()):
     payload = {"initial_capital": initial_capital,
-               "runtime": {"risk_free_rate": risk_free}}
+               "runtime": {"risk_free_rate": risk_free},
+               "benchmark": benchmark}
     return SimpleNamespace(
         equity_curve=curve,
         metrics=metrics or BacktestMetrics(sessions=len(curve), trades=0),
         spec_json=json.dumps(payload),
+        anomalies=tuple(anomalies),
     )
 
 
@@ -111,6 +114,32 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(report.rolling, ())
         self.assertEqual(report.drawdowns, ())
         self.assertIsNone(report.exposure.average)
+
+
+class RequestedBenchmarkTests(unittest.TestCase):
+    """A named-but-missing benchmark must not read as "not provided"."""
+
+    def test_a_requested_index_reports_the_engine_reason(self):
+        curve = curve_from([100, 101, 102])
+        report = performance.analyze_performance(run_from(
+            curve, benchmark=".NDX",
+            anomalies=("benchmark-unavailable: 找不到 .NDX 的價格紀錄",)))
+        self.assertFalse(report.benchmark.available)
+        self.assertTrue(report.benchmark.requested)
+        self.assertEqual(report.benchmark.reason, "找不到 .NDX 的價格紀錄")
+
+    def test_no_declared_benchmark_is_not_requested(self):
+        report = performance.analyze_performance(run_from(curve_from([100, 101])))
+        self.assertFalse(report.benchmark.requested)
+        self.assertIsNone(report.benchmark.reason)
+
+    def test_an_available_benchmark_carries_no_reason(self):
+        curve = curve_from([100, 110, 105, 120], [100, 105, 102, 110])
+        report = performance.analyze_performance(
+            run_from(curve, benchmark="^NDX"))
+        self.assertTrue(report.benchmark.available)
+        self.assertTrue(report.benchmark.requested)
+        self.assertIsNone(report.benchmark.reason)
 
 
 class BenchmarkTests(unittest.TestCase):

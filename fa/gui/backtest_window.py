@@ -1256,6 +1256,9 @@ class BacktestWindow(tk.Toplevel):
         if performance.benchmark.available:
             rows += [["", ""], ["基準比較", ""]]
             rows += benchmark_rows(performance)
+        elif performance.benchmark.requested:
+            reason = performance.benchmark.reason or "沒有足夠的共同交易日"
+            rows += [["", ""], ["基準比較", f"（{reason}）"]]
         else:
             rows += [["", ""], ["基準比較", "（未提供基準指數）"]]
         rows += [["", ""], ["曝險", ""]]

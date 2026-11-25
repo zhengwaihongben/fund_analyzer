@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -193,6 +194,18 @@ class F5PerformanceSectionTests(unittest.TestCase):
                           text)
         else:  # pragma: no cover - the fixture currently stores no benchmark
             self.assertIn("| Benchmark total return |", text)
+
+    def test_a_requested_benchmark_without_data_names_the_reason(self) -> None:
+        payload = json.loads(self.run.spec_json)
+        payload["benchmark"] = ".NDX"
+        no_data = replace(
+            self.run,
+            spec_json=json.dumps(payload),
+            anomalies=("benchmark-unavailable: 找不到 .NDX 的價格紀錄",),
+        )
+        text = reporting_render(no_data)
+        self.assertIn("the requested index has no usable stored data", text)
+        self.assertIn("找不到 .NDX 的價格紀錄", text)
 
     def test_a_short_curve_explains_the_missing_rolling_windows(self) -> None:
         from datetime import date, timedelta

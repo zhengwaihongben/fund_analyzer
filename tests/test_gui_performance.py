@@ -7,6 +7,7 @@ database, so a GUI that recomputes or reformats the numbers fails here.
 from __future__ import annotations
 
 import gc
+import json
 import shutil
 import tempfile
 import unittest
@@ -147,6 +148,26 @@ class PerformanceTabTests(_RunCase):
                   for item in self.window.performance_tree.get_children()]
         self.assertIn("（未提供基準指數）", [value for row in values
                                             for value in row])
+
+    def test_a_requested_benchmark_without_data_shows_the_reason(self) -> None:
+        payload = json.loads(self.run.spec_json)
+        payload["benchmark"] = ".NDX"
+        no_data = replace(
+            self.run,
+            spec_json=json.dumps(payload),
+            anomalies=("benchmark-unavailable: 找不到 .NDX 的價格紀錄",),
+        )
+        self.window.render(self._result(no_data))
+        values = [value for item in self.window.performance_tree.get_children()
+                  for value in self.window.performance_tree.item(item, "values")]
+        self.assertIn("（找不到 .NDX 的價格紀錄）", values)
+        self.assertNotIn("（未提供基準指數）", values)
+
+    def test_no_declared_benchmark_still_says_not_provided(self) -> None:
+        self.window.render(self._result())
+        values = [value for item in self.window.performance_tree.get_children()
+                  for value in self.window.performance_tree.item(item, "values")]
+        self.assertIn("（未提供基準指數）", values)
 
     def test_an_empty_rolling_view_shows_one_placeholder(self) -> None:
         self.window._fill_rows(self.window.rolling_tree, [], "尚無滾動績效")

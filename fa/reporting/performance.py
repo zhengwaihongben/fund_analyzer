@@ -62,8 +62,12 @@ class PerformanceSummary:
 class BenchmarkComparison:
     """Strategy versus benchmark, over the days where both have a return.
 
-    ``available`` is False when there is no usable benchmark; every other
-    field is then ``None`` and the report prints one fixed sentence.
+    ``available`` is False when there is no usable benchmark.  ``requested``
+    separates the two reasons a caller may care about: the strategy simply
+    named no benchmark, or it named one and the stored data was missing or too
+    short.  In the latter case ``reason`` carries the engine's own anomaly text
+    (``benchmark-unavailable: …``) so the surface can quote it instead of
+    saying "not provided".
     """
 
     available: bool
@@ -76,6 +80,8 @@ class BenchmarkComparison:
     information_ratio: float | None
     up_capture: float | None
     down_capture: float | None
+    requested: bool = False
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -199,7 +205,27 @@ def _returns(totals: Sequence[float]) -> list[float | None]:
     return out
 
 
+def _spec_benchmark(run) -> str:
+    """The benchmark ticker the strategy declared, or ``""`` for none."""
+    try:
+        payload = json.loads(run.spec_json or "{}")
+    except (TypeError, ValueError):
+        return ""
+    value = payload.get("benchmark") if isinstance(payload, dict) else None
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _benchmark_unavailable_reason(run) -> str | None:
+    """The engine's own ``benchmark-unavailable: …`` anomaly, without prefix."""
+    for entry in getattr(run, "anomalies", ()) or ():
+        if isinstance(entry, str) and entry.startswith("benchmark-unavailable:"):
+            return entry.split(":", 1)[1].strip() or None
+    return None
+
+
 def _benchmark_comparison(run, curve, total_return: float | None) -> BenchmarkComparison:
+    requested = bool(_spec_benchmark(run))
+    reason = _benchmark_unavailable_reason(run) if requested else None
     strategy: list[float] = []
     benchmark: list[float] = []
     for index in range(1, len(curve)):
@@ -233,6 +259,8 @@ def _benchmark_comparison(run, curve, total_return: float | None) -> BenchmarkCo
             information_ratio=None,
             up_capture=None,
             down_capture=None,
+            requested=requested,
+            reason=reason,
         )
 
     covariance = _covariance(strategy, benchmark)
@@ -283,6 +311,7 @@ def _benchmark_comparison(run, curve, total_return: float | None) -> BenchmarkCo
         information_ratio=information_ratio,
         up_capture=capture(True),
         down_capture=capture(False),
+        requested=requested,
     )
 
 

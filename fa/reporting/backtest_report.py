@@ -49,6 +49,11 @@ def _benchmark_section(view) -> list[str]:
     benchmark = view.benchmark
     lines = ["## Benchmark comparison", ""]
     if not benchmark.available:
+        if benchmark.requested:
+            reason = benchmark.reason or "fewer than two usable sessions"
+            return lines + [
+                f"No benchmark comparison: the requested index has no usable "
+                f"stored data ({reason}).", ""]
         return lines + ["No benchmark comparison was stored for this run.", ""]
     lines += [
         "| Metric | Value |",
