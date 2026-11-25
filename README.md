@@ -699,6 +699,7 @@ five log files, and `python_path.txt` (optional interpreter override for
 | [`docs/usage.md`](docs/usage.md) | GUI walkthrough, full CLI reference and estimation scoring |
 | [`docs/troubleshooting.md`](docs/troubleshooting.md) | Failure symptoms, log files and fixes |
 | [`docs/technical_specification/V2/`](docs/technical_specification/V2/) | Specifications: roadmap, database schema, testing, FX pipeline, backtest engine, GUI integration |
+| [`docs/README.md`](docs/README.md) | Index of every document and evidence file under `docs/` |
 
 The full backtest design (fingerprint content, execution rules, metric
 definitions) is in `10_v232_backtest_engine.md`; the GUI contract is

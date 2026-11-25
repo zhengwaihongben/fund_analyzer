@@ -1,0 +1,63 @@
+# 文件索引
+
+本目錄保存設計文件、開發紀錄與驗收證據。日常使用說明在專案根目錄的
+[README](../README.md)、[使用說明](usage.md) 與 [疑難排解](troubleshooting.md)。
+
+## 使用與操作
+
+| 文件 | 內容 |
+|---|---|
+| [usage.md](usage.md) | CLI、GUI、QDII 估算、回測、報表匯出的操作步驟 |
+| [troubleshooting.md](troubleshooting.md) | 常見錯誤、資料來源限制、環境問題 |
+| [../README.md](../README.md) | 專案總覽、安裝、架構摘要、測試現況 |
+
+## 技術規格（`technical_specification/V2/`）
+
+| 文件 | 內容 |
+|---|---|
+| [00_overview.md](technical_specification/V2/00_overview.md) | V2 資產模型與整體目標 |
+| [01_asset_data_models.md](technical_specification/V2/01_asset_data_models.md) | 資產、持倉、行情資料模型 |
+| [02_return_calculation.md](technical_specification/V2/02_return_calculation.md) | 各資產類別報酬公式（股、ETF、債、現金、外匯） |
+| [03_market_calendar_and_alignment.md](technical_specification/V2/03_market_calendar_and_alignment.md) | 交易日曆與跨市場對齊規則 |
+| [04_database_schema.md](technical_specification/V2/04_database_schema.md) | SQLite 結構、遷移規則、各版本欄位 |
+| [05_module_interfaces.md](technical_specification/V2/05_module_interfaces.md) | 模組邊界與公開介面 |
+| [06_testing_and_acceptance.md](technical_specification/V2/06_testing_and_acceptance.md) | 測試標準與驗收門檻 |
+| [07_development_roadmap.md](technical_specification/V2/07_development_roadmap.md) | V2.3–V2.4 的批次與階段規劃 |
+| [08_v231_data_foundation.md](technical_specification/V2/08_v231_data_foundation.md) | V2.3.1 時間模型與資料基礎（Stage 1–5） |
+| [09_v231_stage2_fx_pipeline.md](technical_specification/V2/09_v231_stage2_fx_pipeline.md) | 匯率管線與 PIT 匯率 |
+| [10_v232_backtest_engine.md](technical_specification/V2/10_v232_backtest_engine.md) | 回測引擎、成本、指標、指紋與持久化 |
+| [11_v24_gui_integration.md](technical_specification/V2/11_v24_gui_integration.md) | V2.4 GUI 整合、worker 邊界與驗收矩陣 |
+| [12_f1_momentum_engine_guard.md](technical_specification/V2/12_f1_momentum_engine_guard.md) | F1 動能暖機期與引擎前置檢查 |
+
+## 開發紀錄（`development/`）
+
+| 文件 | 內容 |
+|---|---|
+| [fund_analyzer_project_overview.md](development/fund_analyzer_project_overview.md) | 專案整體現況與模組地圖 |
+| [backlog.md](development/backlog.md) | 尚未排入批次的待辦與已知限制 |
+| [release_manifest_v2.4.0.md](development/release_manifest_v2.4.0.md) | V2.4.0 釋出清單與 digest |
+| [V2.3_codebase_audit.md](development/V2.3_codebase_audit.md) | V2.3 開工前的程式與資料審計 |
+| [V2.3_historical_data_audit.md](development/V2.3_historical_data_audit.md) | 歷史資料覆蓋率審計 |
+| [V2.3.1_stage1_review_round2.md](development/V2.3.1_stage1_review_round2.md)、[V2.3.1_stage1_review_excerpts.md](development/V2.3.1_stage1_review_excerpts.md) | V2.3.1 Stage 1 的審查紀錄 |
+| [V2.3.1_stage2_audit.md](development/V2.3.1_stage2_audit.md) | 匯率階段前的資料審計 |
+| [stageA_legacy_backfill.md](development/stageA_legacy_backfill.md) | 舊資料回填與相容處理 |
+| [stageE_*.md](development/) | Stage E 的覆蓋率、驗收矩陣、真實 smoke、留存審計 |
+| [v24_acceptance_matrix.md](development/v24_acceptance_matrix.md) | V2.4 驗收矩陣（各階段逐項狀態） |
+
+## 驗收證據（`development/v24_evidence/`）
+
+每個批次一個 markdown，圖檔在同名子目錄：
+
+* V2.4 階段：`A-*`、`B-*`、`C-*`、`D-*`、`E-*`（含桌面驅動截圖與 driver JSON）。
+* Stage F 批次：`F1-1`…`F1-5`、`F2`、`F3`、`F4`、`F5`、`F6`、`F7`
+  （各自的設計、測試清單、驗證行、限制與交付紀錄）。
+* 截圖子目錄：`E-01`…`E-10`、`F1-4`、`F4`、`F5`、`F6`、`F7`。
+
+## 其他
+
+* `architecture/` 目前只有佔位檔，架構說明暫以
+  [11_v24_gui_integration.md](technical_specification/V2/11_v24_gui_integration.md)
+  與 [fund_analyzer_project_overview.md](development/fund_analyzer_project_overview.md)
+  為準。
+* 根目錄的 `SHA256SUMS_*.txt`、`README_F*.txt`、`CHANGES_F*.diff` 是各批次
+  交付包的雜湊與說明，屬歷史紀錄，請勿刪除。
