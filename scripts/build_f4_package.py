@@ -48,7 +48,7 @@ What to look at:
   docs/development/v24_evidence/F4/    param_help.png, pre_run_check.png
 
 Verification (Python 3.10.9, Windows 10 25H2):
-  tests.test_gui_backtest_help                33 tests OK
+  tests.test_gui_backtest_help                35 tests OK
   tests.test_application_backtesting          23 tests OK
   GUI suites (form/view/help/application)    115 tests OK
   unittest discover -s tests -t .            {suite}
