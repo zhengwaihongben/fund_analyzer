@@ -91,10 +91,10 @@ production DB。
 
 | 測試 | 數量 | 內容 |
 | --- | --- | --- |
-| `tests.test_data_backfill` | 23 | 計畫（equal / momentum）、別名、去重、驗證、呼叫順序、repository 關閉、部分失敗、空計畫、摘要文字、缺口計畫（TMO 71.88%、無缺口、缺基準、動能 warm-up、universe 順序、無 quality）、`repository_path` 守衛、部分失敗不誤稱「未變更」。 |
+| `tests.test_data_backfill` | 25 | 計畫（equal / momentum）、別名、去重、驗證、呼叫順序、repository 關閉、部分失敗、空計畫、摘要文字、缺口計畫（TMO 71.88%、無缺口、缺基準、動能 warm-up、universe 順序、無 quality）、`repository_path` 守衛、部分失敗不誤稱「未變更」、單一 skipped 不得誤報完成、部分失敗原因取自 `errors` 而非成功訊息。 |
 | `BackfillGateTests` | 7 | 空 DB 攔截且不建立回測、部分標的取消、補齊成功後重查、失敗保留快取、30 秒節流、auto 模式、`^NDX → .NDX`。 |
-| `GapBackfillTests` | 5 | invalid → 按鈕可用且顯示「缺口：TMO」；warning 無缺口 → 停用；確認後只提交 TMO 計畫；失敗訊息與按鈕恢復；未指定 DB 時不呼叫 service。 |
-| 全量 | 1607 | `Ran 1607 tests in 307.358s OK`。 |
+| `GapBackfillTests` | 7 | invalid → 按鈕可用且顯示「缺口：TMO」；warning 無缺口 → 停用；確認後只提交 TMO 計畫；失敗訊息與按鈕恢復；未指定 DB 時不呼叫 service；補齊期間「執行回測」維持停用；worker 忙碌時 submit 被拒且顯示狀態。 |
+| 全量 | 1611 | `Ran 1611 tests in 265.781s OK`。 |
 
 改動後的完整驗證：見 §6。
 
@@ -127,9 +127,9 @@ MaxDD −33.60%。`missing-fx` / `missing-price` 全數消失，是本次問題�
 
 ## 6. 驗證
 
-* 目標套件：`tests.test_data_backfill` → `Ran 23 tests in 0.017s OK`；
-  `tests.test_gui_backtest_view` → `Ran 59 tests in 49.689s OK`。
-* 全量：`Ran 1607 tests in 307.358s OK`。
+* 目標套件：`tests.test_data_backfill` → `Ran 25 tests in 0.006s OK`；
+  `tests.test_gui_backtest_view` → `Ran 61 tests in 32.082s OK`。
+* 全量：`Ran 1611 tests in 265.781s OK`。
 * `python -m compileall -q fa tests scripts fund_analyzer.py fund_analyzer_gui.py` → 0。
 * `git diff --check` → 0。
 * production DB 在測試期間沒有被寫入：`strategy_backtest_runs` 維持 20 筆
@@ -164,7 +164,7 @@ MaxDD −33.60%。`missing-fx` / `missing-price` 全數消失，是本次問題�
 
 * 資料品質分頁底部有「補齊本次缺口」；`_fill_quality()` 顯示
   「缺口：TMO（價格覆蓋 71.88% < 95%）」或停用的原因。
-* 確認框列出下載標的、幣別、期間與原因，並說明會寫入 production DB、
+* 確認框列出下載標的、幣別、期間與原因，並說明會寫入目前指定的資料庫、
   新回測會有新 fingerprint。
 * 成功：狀態「已補齊，請重新按執行回測」，品質摘要附加補齊結果；**不會自動重跑**，
   也不會改寫這場回測的 quality。
@@ -186,12 +186,13 @@ MaxDD −33.60%。`missing-fx` / `missing-price` 全數消失，是本次問題�
 warning 無缺口時給 `NO_GAP_TEXT`、缺基準時加入 `.NDX`、動能缺口從 warm-up 起算、
 universe 順序、計畫不含 runtime、沒有 quality 時不可補。
 `RepositoryGuardTests`（2）：`repository_path` 必填；部分失敗不可聲稱「未變更」。
-`GapBackfillTests`（5）：按鈕啟停、缺口文字、確認後只提交 TMO 計畫、
-失敗訊息、未指定 DB 不呼叫 service。
+`GapBackfillTests`（7）：按鈕啟停、缺口文字、確認後只提交 TMO 計畫、
+失敗訊息、未指定 DB 不呼叫 service、補齊期間「執行回測」停用、
+worker 忙碌時 submit 被拒。
 
 ## 8. 已知限制
 
-1. 補齊只下載價格與 FX；不含 GBp 正規化（另行處理）。
+1. 補齊會下載價格、FX，以及（缺基準時）基準指數；不含 GBp 正規化（另行處理）。
 2. 補齊會更新既有價格，產生 revision 與新的 fingerprint；舊回測紀錄仍可讀，
    但同資料的新回測不會重用舊 run id。
 3. 覆蓋查詢仍在 Tk 主執行緒同步執行（既有行為）；本批只加了 mtime 快取。
@@ -202,3 +203,16 @@ universe 順序、計畫不含 runtime、沒有 quality 時不可補。
 7. 「補齊本次缺口」只依 `run.quality` 判定，品質紀錄缺失或全部覆蓋 ≥ 95% 時停用；
    它不會修改 spec、不會移動 `start`、也不會自動重跑。
 8. 缺口補齊後，該場回測的 quality 仍是舊值；要看到新覆蓋率必須重新執行回測。
+
+## 9. 審查修正（2026-11-26，P1／P2-1／P2-2／P3）
+
+| 項目 | 問題 | 修正 |
+| --- | --- | --- |
+| P1 | 單一標的下載失敗（`skipped` 非空）仍回報成功 | `run_backfill()` 對每個 updater 呼叫 `note_skipped()`；只要有任何 `skipped` 就 `ok=False`，並把該行同時寫進 `messages` 與 `errors`。新增 `test_one_skipped_ticker_among_successes_is_not_complete`。 |
+| P2-1 | `summary_text()` 取 `messages[0]` 當失敗原因，但第一行是成功訊息 | `BackfillResult` 新增 `errors: tuple[str, ...]`；`summary_text()` 改用 `errors[0]`，沒有錯誤時才用「未知原因」。新增 `test_partial_failure_reason_is_an_error_not_a_success_line`。 |
+| P2-2 | 補齊進行中按「執行回測」會讓 `WorkerBridge` 丟 `RuntimeError` | `submit()` 開頭檢查 `self.worker.is_running`，改顯示「背景工作進行中，請稍候再執行回測」；`start_backfill()`／`start_gap_backfill()` 停用 `run_button`，兩個結果處理常式恢復。新增兩個 GUI 測試。 |
+| P3 | 成功訊息漏列基準下載；確認框一律寫 production DB；限制條目說只下載價格與 FX | 成功訊息在 `benchmark` 存在時加「基準新增 N 筆」；確認框改「會寫入目前指定的資料庫」；§8 第 1 條改為價格、FX、缺基準時的基準指數。 |
+
+驗證：`tests.test_data_backfill` 25 OK、`tests.test_gui_backtest_view` 61 OK、
+全量 `Ran 1611 tests in 265.781s OK`；`compileall` 0、`git diff --check` 0；
+production DB 內容雜湊 `A50A9E6F261DE367832C5249A14BD016B4007F49544660F1F8532D75C37E7D0B`（測試前後一致）。

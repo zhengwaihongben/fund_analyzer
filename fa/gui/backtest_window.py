@@ -976,6 +976,11 @@ class BacktestWindow(tk.Toplevel):
     def submit(self) -> None:
         if self.state == RUNNING_STATE or self._closed:
             return
+        if self.worker.is_running:
+            # P2-2: a backfill may be running; running the backtest now would
+            # raise from WorkerBridge.submit inside the Tk callback.
+            self.status_var.set("背景工作進行中，請稍候再執行回測")
+            return
         form = self.form_values()
         check = check_form(form)
         if check.errors:
@@ -1084,6 +1089,7 @@ class BacktestWindow(tk.Toplevel):
                 return
         self._backfill_at = now
         self.backfill_button.state(["disabled"])
+        self.run_button.state(["disabled"])
         self.status_var.set("補齊中…")
         self.worker.submit(
             _backfill_job,
@@ -1097,6 +1103,7 @@ class BacktestWindow(tk.Toplevel):
         if self._closed:
             return
         self.backfill_button.state(["!disabled"])
+        self.run_button.state(["!disabled"])
         if not ok or payload is None:
             self.status_var.set("資料補齊失敗，未變更既有資料")
             self._fill_text(self.check_text,
@@ -1140,13 +1147,14 @@ class BacktestWindow(tk.Toplevel):
             return
         body = ("\n".join(plan.plan.describe())
                 + "\n\n原因：\n" + "\n".join(plan.reasons)
-                + "\n\n這會寫入 production DB；新回測會有新的 fingerprint。"
+                + "\n\n這會寫入目前指定的資料庫；新回測會有新的 fingerprint。"
                 "\n\n仍要繼續嗎？")
         if not messagebox.askyesno("補齊本次缺口", body):
             self.status_var.set("已取消：未補齊資料")
             return
         self._backfill_at = now
         self.gap_button.state(["disabled"])
+        self.run_button.state(["disabled"])
         self.status_var.set("補齊中…")
         self.worker.submit(
             _backfill_job,
@@ -1159,6 +1167,7 @@ class BacktestWindow(tk.Toplevel):
     def _on_gap_backfill_result(self, ok: bool, payload: Any) -> None:
         if self._closed:
             return
+        self.run_button.state(["!disabled"])
         if not ok or payload is None:
             self.gap_button.state(["!disabled"])
             self.status_var.set(

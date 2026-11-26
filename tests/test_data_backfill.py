@@ -211,6 +211,39 @@ class RunTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("LLY：下載失敗（timeout）", result.messages)
 
+    def test_one_skipped_ticker_among_successes_is_not_complete(self):
+        """P1: a skipped row among successful ones must fail the whole result."""
+
+        def partial(request, repository=None):
+            self.price_calls.append(request)
+            series = {ticker: object() for ticker in request.tickers
+                      if ticker != "TMO"}
+            return PriceUpdateOutcome(series=series, inserted=6, updated=0,
+                                      skipped={"TMO": "timeout"})
+
+        plan = module.BackfillPlan(tickers=("LLY", "TMO"), benchmark=None,
+                                   currencies=(), start=START, end=END)
+        with self._repo_patch():
+            result = module.run_backfill(plan, repository_path=Path("x.db"),
+                                         price_updater=partial,
+                                         fx_updater=self._fx)
+        self.assertFalse(result.ok)
+        self.assertIn("TMO：下載失敗（timeout）", result.errors)
+        self.assertTrue(result.summary_text().startswith("資料補齊部分失敗"))
+
+    def test_partial_failure_reason_is_an_error_not_a_success_line(self):
+        """P2-1: the reason must come from ``errors``, not from ``messages[0]``."""
+        result = module.BackfillResult(
+            plan=module.BackfillPlan(tickers=("LLY",), benchmark=None,
+                                     currencies=(), start=START, end=END),
+            messages=("價格：新增 6", "USD：下載失敗（timeout）"),
+            ok=False,
+            errors=("USD：下載失敗（timeout）",),
+        )
+        text = result.summary_text()
+        self.assertIn("USD：下載失敗（timeout）", text)
+        self.assertNotIn("價格：新增 6", text)
+
 
 class RunBackfillPlanTests(unittest.TestCase):
     """The post-run button only fetches the assets this run was short of."""

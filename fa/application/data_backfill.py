@@ -99,6 +99,7 @@ class BackfillResult:
     fx: FxUpdateOutcome | None = None
     messages: tuple[str, ...] = ()
     ok: bool = True
+    errors: tuple[str, ...] = ()
 
     @property
     def inserted(self) -> int:
@@ -117,16 +118,20 @@ class BackfillResult:
     def summary_text(self) -> str:
         """The fixed success/failure sentence of the GUI status line."""
         if not self.ok:
-            reason = self.messages[0] if self.messages else "未知原因"
+            # P2-1: the first *failure* line, never a success message.
+            reason = self.errors[0] if self.errors else "未知原因"
             if self.inserted or self.updated:
                 # The P1-B rule: never claim "nothing changed" after a partial
                 # download that did write rows.
                 return (f"資料補齊部分失敗：{reason}；"
                         f"已寫入 {self.inserted} 筆、更新 {self.updated} 筆。")
             return f"資料補齊失敗：{reason}；未變更既有資料。"
-        return (f"資料補齊完成：價格新增 {_count(self.prices, 'inserted')} 筆、"
-                f"更新 {_count(self.prices, 'updated')} 筆；"
-                f"匯率新增 {_count(self.fx, 'inserted')} 筆。")
+        parts = [f"價格新增 {_count(self.prices, 'inserted')} 筆、"
+                 f"更新 {_count(self.prices, 'updated')} 筆"]
+        if self.benchmark is not None:
+            parts.append(f"基準新增 {_count(self.benchmark, 'inserted')} 筆")
+        parts.append(f"匯率新增 {_count(self.fx, 'inserted')} 筆")
+        return "資料補齊完成：" + "；".join(parts) + "。"
 
 
 @dataclass(frozen=True)
@@ -356,10 +361,25 @@ def run_backfill(
 
     path = Path(repository_path)
     messages: list[str] = []
+    errors: list[str] = []
     prices: PriceUpdateOutcome | None = None
     benchmark: PriceUpdateOutcome | None = None
     fx: FxUpdateOutcome | None = None
     ok = True
+
+    def note_skipped(outcome: Any) -> None:
+        """Record ``skipped`` rows as failures, not as a silent success.
+
+        P1: one skipped ticker among successful ones must not be reported as
+        "已補齊"; the GUI keeps saying so until ``ok`` is False here.
+        """
+        nonlocal ok
+        skipped = _skipped_messages(outcome)
+        if not skipped:
+            return
+        messages.extend(skipped)
+        errors.extend(skipped)
+        ok = False
 
     repository = Repository(path)
     try:
@@ -368,12 +388,18 @@ def run_backfill(
                 prices = price_updater(PriceRequest(
                     list(plan.tickers), plan.start, plan.end), repository)
                 messages.append(_price_message("價格", prices))
-                messages.extend(_skipped_messages(prices))
+                note_skipped(prices)
                 if not prices.series:
                     ok = False
+                    if not prices.skipped:
+                        message = "價格：沒有取得任何序列"
+                        messages.append(message)
+                        errors.append(message)
             except Exception as exc:
                 ok = False
-                messages.append(f"價格：下載失敗（{exc}）")
+                message = f"價格：下載失敗（{exc}）"
+                messages.append(message)
+                errors.append(message)
 
         if plan.benchmark and plan.benchmark not in plan.tickers:
             try:
@@ -382,29 +408,42 @@ def run_backfill(
                 messages.append(
                     f"基準 {plan.benchmark}：{len(benchmark.series)} 個序列、"
                     f"{benchmark.downloads} 次下載")
-                messages.extend(_skipped_messages(benchmark))
+                note_skipped(benchmark)
                 if not benchmark.series:
                     ok = False
+                    if not benchmark.skipped:
+                        message = f"基準 {plan.benchmark}：沒有取得任何序列"
+                        messages.append(message)
+                        errors.append(message)
             except Exception as exc:
                 ok = False
-                messages.append(f"基準 {plan.benchmark}：下載失敗（{exc}）")
+                message = f"基準 {plan.benchmark}：下載失敗（{exc}）"
+                messages.append(message)
+                errors.append(message)
 
         if plan.currencies:
             try:
                 fx = fx_updater(FxRequest(
                     list(plan.currencies), plan.start, plan.end), repository)
                 messages.append(_fx_message("匯率", fx))
-                messages.extend(_skipped_messages(fx))
+                note_skipped(fx)
                 if not fx.series:
                     ok = False
+                    if not fx.skipped:
+                        message = "匯率：沒有取得任何序列"
+                        messages.append(message)
+                        errors.append(message)
             except Exception as exc:
                 ok = False
-                messages.append(f"匯率：下載失敗（{exc}）")
+                message = f"匯率：下載失敗（{exc}）"
+                messages.append(message)
+                errors.append(message)
     finally:
         repository.close()
 
     return BackfillResult(plan=plan, prices=prices, benchmark=benchmark,
-                          fx=fx, messages=tuple(messages), ok=ok)
+                          fx=fx, messages=tuple(messages), ok=ok,
+                          errors=tuple(errors))
 
 
 __all__ = [

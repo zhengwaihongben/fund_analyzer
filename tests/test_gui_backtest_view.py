@@ -1076,6 +1076,24 @@ class GapBackfillTests(_TkCase):
         finally:
             other.close(timeout=0.5)
 
+    def test_the_run_button_stays_disabled_until_the_backfill_finishes(self):
+        """P2-2: a second submit must not reach WorkerBridge mid-backfill."""
+        self.window.result = SimpleNamespace(run=self._run())
+        with mock.patch.object(window_module.backfill_service,
+                               "plan_backfill_for_run", return_value=self._plan()), \
+                mock.patch.object(self.window.worker, "submit"):
+            self.window.start_gap_backfill()
+            self.assertIn("disabled", self.window.run_button.state())
+        self.window._on_gap_backfill_result(False, "boom")
+        self.assertNotIn("disabled", self.window.run_button.state())
+
+    def test_submitting_while_a_worker_runs_is_refused_with_a_status(self):
+        self.window.worker = mock.Mock(is_running=True)
+        self.window.submit()
+        self.assertFalse(self.window.worker.submit.called)
+        self.assertEqual(self.window.status_var.get(),
+                         "背景工作進行中，請稍候再執行回測")
+
 
 if __name__ == "__main__":
     unittest.main()
