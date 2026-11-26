@@ -494,15 +494,22 @@ def spec_from_json(payload: Mapping[str, Any]) -> StrategySpec:
 class CoverageCheck:
     """A cheap "can this window be traded at all?" warning.
 
-    ``tradable_start``/``tradable_end`` are the days where **every** instrument
-    in the universe has both a stored price and a stored FX rate.  This is a
-    stored-date check, not the engine's point-in-time check: it exists so the
-    user sees an empty data window before a run, and it never blocks one.
+    ``tradable_start``/``tradable_end`` are the part of the requested window
+    where every instrument **that has data** has both a stored price and a
+    stored FX rate.  The window is always intersected with
+    ``spec.start``/``spec.end``.  ``complete`` is False when at least one
+    instrument (or its currency) has no stored data at all; the window then
+    describes only the remaining instruments.
+
+    This is a stored-date check, not the engine's point-in-time check: it
+    exists so the user sees an empty data window before a run, and it never
+    blocks one.
     """
 
     tradable_start: date | None
     tradable_end: date | None
     messages: tuple[str, ...] = ()
+    complete: bool = True
 
 
 def inspect_data_coverage(
@@ -510,22 +517,28 @@ def inspect_data_coverage(
 ) -> CoverageCheck:
     """Report the stored price/FX coverage of ``spec`` without running anything.
 
-    Read-only and PIT-agnostic: it answers "does the database contain the
-    dates at all", which is exactly the failure the engine reports as hundreds
-    of ``missing-price`` / ``missing-fx`` anomalies afterwards.
+    ``repository_path`` is required: a coverage hint must never open the
+    default (production) database implicitly.  The check is PIT-agnostic: it
+    answers "does the database contain these dates at all", not "was the price
+    public at the decision instant".
     """
     if not isinstance(spec, StrategySpec):
         raise TypeError(f"spec 必須是 StrategySpec: {spec!r}")
+    if repository_path is None:
+        raise ValueError("inspect_data_coverage 必須指定 repository_path")
     messages: list[str] = []
+    missing: list[str] = []
     starts: list[date] = []
     ends: list[date] = []
     fx_cache: dict[str, tuple[date | None, date | None]] = {}
     repository = Repository(repository_path)
     try:
         for instrument in spec.universe:
-            price_start, price_end = repository.price_date_range(instrument.ticker)
+            price_start, price_end = repository.price_date_range(
+                instrument.ticker, market=instrument.market)
             if price_start is None or price_end is None:
                 messages.append(f"{instrument.ticker} 沒有任何價格資料")
+                missing.append(instrument.ticker)
                 continue
             currency = (instrument.currency or "").strip().upper()
             if currency == "CNY" or not currency:
@@ -535,7 +548,10 @@ def inspect_data_coverage(
                     fx_cache[currency] = repository.fx_date_range(currency)
                 fx_start, fx_end = fx_cache[currency]
                 if fx_start is None or fx_end is None:
-                    messages.append(f"{currency} 沒有任何匯率資料")
+                    message = f"{currency} 沒有任何匯率資料"
+                    if message not in messages:
+                        messages.append(message)
+                    missing.append(instrument.ticker)
                     continue
             start = max(price_start, fx_start) if fx_start is not None else price_start
             end = min(price_end, fx_end) if fx_end is not None else price_end
@@ -544,20 +560,34 @@ def inspect_data_coverage(
     finally:
         repository.close()
 
-    tradable_start = max(starts) if starts else None
-    tradable_end = min(ends) if ends else None
-    if tradable_start is None or tradable_end is None:
+    complete = not missing
+    if not starts or not ends:
         messages.append("沒有任何標的同時具備價格與匯率資料")
-        return CoverageCheck(None, None, tuple(messages))
-    if spec.start < tradable_start:
+        return CoverageCheck(None, None, tuple(messages), complete=False)
+
+    data_start = max(starts)
+    data_end = min(ends)
+    if data_start > data_end:
         messages.append(
-            f"{spec.start} → {tradable_start} 之間沒有同時具備價格與匯率"
-            f"（最早可交易日 {tradable_start}）")
-    if spec.end > tradable_end:
+            "價格與匯率沒有共同區間"
+            f"（起始 {data_start} 晚於結束 {data_end}）")
+        return CoverageCheck(None, None, tuple(messages), complete=complete)
+
+    window_start = max(data_start, spec.start)
+    window_end = min(data_end, spec.end)
+    if window_start > window_end:
         messages.append(
-            f"{tradable_end} → {spec.end} 之間沒有資料"
-            f"（最後可交易日 {tradable_end}）")
-    return CoverageCheck(tradable_start, tradable_end, tuple(messages))
+            f"請求期間 {spec.start} → {spec.end} 內沒有同時具備價格與匯率")
+        return CoverageCheck(None, None, tuple(messages), complete=complete)
+    if spec.start < window_start:
+        messages.append(
+            f"{spec.start} 之前沒有同時具備價格與匯率；"
+            f"最早有紀錄的日期是 {window_start}")
+    if spec.end > window_end:
+        messages.append(
+            f"{window_end} 之後沒有資料；最後有紀錄的日期是 {window_end}")
+    return CoverageCheck(window_start, window_end, tuple(messages),
+                         complete=complete)
 
 
 __all__ = [

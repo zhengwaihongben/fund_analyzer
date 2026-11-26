@@ -134,3 +134,7 @@ class AnomalySummaryTests(unittest.TestCase):
     def test_a_zero_detail_limit_shows_only_the_counts(self):
         lines = formatting.anomaly_summary_lines(["a: 1", "a: 2"], detail_limit=0)
         self.assertEqual(lines, ["a × 2", "（共 2 筆，僅顯示前 0）"])
+
+
+if __name__ == "__main__":
+    unittest.main()

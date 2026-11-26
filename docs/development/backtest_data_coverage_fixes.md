@@ -1,4 +1,4 @@
-# 回測資料覆蓋：基準訊息的修正紀錄
+# 回測資料覆蓋：基準訊息、資料覆蓋與異常摘要的修正紀錄
 
 ## 症狀（2026-11-25 的回測）
 
@@ -49,8 +49,7 @@
 | `tests/test_reports_backtest.py::RendererMoveTests` | `test_a_requested_benchmark_without_data_names_the_reason` |
 
 驗證：`python -m unittest tests.test_performance tests.test_reports_backtest
-tests.test_gui_performance` → 55 tests OK；全量 `Ran 1539 tests in 316.493s OK`；
-`compileall` 0；`git diff --check` 0。
+tests.test_gui_performance` → 55 tests OK；`compileall` 0；`git diff --check` 0。
 
 以資料庫中那筆失敗的回測（`68c49614…58195a`）重跑報告：
 
@@ -68,27 +67,36 @@ GUI 的「績效分析」頁同一筆改顯示 `基準比較 ／（.NDX: 資料�
 `fa/application/backtesting.py` 新增純讀取的服務層函式：
 
 ```python
-inspect_data_coverage(spec, *, repository_path=None) -> CoverageCheck
-CoverageCheck(tradable_start, tradable_end, messages)
+inspect_data_coverage(spec, *, repository_path) -> CoverageCheck
+CoverageCheck(tradable_start, tradable_end, messages, complete=True)
 ```
 
-- 使用 `Repository.price_date_range(ticker)` 與 `fx_date_range(currency)`（新方法，
-  只回 `MIN/MAX`，不做 PIT 判定），取每個標的「價格與匯率都有」的交集；
-  `tradable_start`／`tradable_end` 是所有標的交集的最早／最晚可交易日。
-- 無價格、無匯率、整個視窗都沒有資料時，`messages` 會逐條列出原因。
+`repository_path` 為必填（`None` → `ValueError`）：`Repository(None)` 會開／建預設 DB
+並跑 WAL 與 migration，不是唯讀，所以服務層直接拒絕。
+
+- 使用 `Repository.price_date_range(ticker, market=…)` 與 `fx_date_range(currency)`
+  （只回 `MIN/MAX`，不做 PIT 判定，且價格查詢按 `market` 隔離 venue），取每個標的
+  「價格與匯率都有」的交集，再與請求的 `spec.start`／`spec.end` 取交集：
+  `[max(data_start, spec.start), min(data_end, spec.end)]`。
+- 價格與匯率沒有共同區間 → `tradable_start/end = None` 並說明，不再回倒置窗口。
+- 有標的或幣別完全沒有資料 → `complete=False`，窗口只描述其餘標的，GUI 會標
+  「部分標的缺資料」。
+- 訊息用邊界語意（「<日期> 之前沒有…」「<日期> 之後沒有資料」），不再把第一個
+  有資料的日期說成缺口。
 - **不阻擋執行**：它回答「資料庫裡有沒有這些日期」，不是引擎的 PIT 判定。
 
-GUI：`BacktestWindow._coverage_check(form)` 以表單鍵快取結果，`start_preflight()`
-與 `submit()` 都會更新「執行前檢查」頁的 `資料覆蓋` 區塊；`_render_preflight()`
-的結果頁也附上同一區塊。只有 `repository_path` 有值時才查詢，避免任何呼叫端
-意外打開 production DB；`fa/gui/app.py` 明確傳入 `DEFAULT_DATABASE`。
+GUI：`BacktestWindow._coverage_check(form)` 以「表單鍵 + DB mtime」快取結果
+（補完資料後同一份表單會重查），`start_preflight()` 與 `submit()` 都會更新
+「執行前檢查」頁的 `資料覆蓋（非 PIT）` 區塊；`_render_preflight()` 的結果頁也附上
+同一區塊。只有 `repository_path` 有值時才查詢；`fa/gui/app.py` 明確傳
+`DEFAULT_DATABASE`。
 
 以使用者回報的設定（`AZN` GB/GBP、2024-06-15 起）實測：
 
 ```
 tradable: 2026-11-03 -> 2026-11-18
-- 2024-06-15 → 2026-11-03 之間沒有同時具備價格與匯率（最早可交易日 2026-11-03）
-- 2026-11-18 → 2026-11-25 之間沒有資料（最後可交易日 2026-11-18）
+- 2026-11-03 之前沒有同時具備價格與匯率；最早有紀錄的日期是 2026-11-03
+- 2026-11-18 之後沒有資料；最後有紀錄的日期是 2026-11-18
 ```
 
 也就是說：618 筆異常其實來自「只有 12 個可交易日」的資料視窗。
@@ -99,6 +107,35 @@ tradable: 2026-11-03 -> 2026-11-18
 先按 `kind:` 前綴彙總（`missing-price × N`、`missing-fx × N`，依首次出現排序），
 再列前 50 筆原文，最後補「（共 N 筆，僅顯示前 50）」。GUI 的「異常」頁改用這個
 檢視；原始 `run.anomalies` 不變，報表／JSON 仍輸出完整清單。
+
+### 硬化（審查 P1-A…D、P2）
+
+| 項目 | 修正 |
+| --- | --- |
+| P1-A 未與請求期間取交集 | 窗口改為 `[max(data, spec.start), min(data, spec.end)]` |
+| P1-B 倒置窗口 | `data_start > data_end` 或 `window_start > window_end` → `None` + 訊息 |
+| P1-C 部分缺資料仍宣稱完整 | `CoverageCheck.complete=False`，GUI 標「部分標的缺資料」 |
+| P1-D 無路徑開預設 DB | `repository_path` 必填，`None` → `ValueError` |
+| P2 market 混用 | `price_date_range(ticker, market=…)` |
+| P2 off-by-one 訊息 | 改為邊界語意（見上） |
+| P2 「可交易日」過強 | 訊息與 GUI 皆標「非 PIT」 |
+| P2 快取過期 | key 加入 DB `st_mtime_ns` |
+
+硬化補丁由審查者提供（`coverage_hardening.patch`，5 檔 +181/−33），以 `1d10989`
+為基準，`git apply --check` 通過。
+
+## 測試
+
+| 檔案 | 覆蓋 |
+| --- | --- |
+| `tests/test_data_coverage.py`（14） | 必填路徑、窗口裁切、disjoint → None、partial → `complete=False`、market 隔離、訊息邊界、空庫、唯讀 |
+| `tests/test_gui_backtest_view.py::CoverageHintTests`（3） | 缺資料窗口、完整窗口、partial 標示 |
+| `tests/test_gui_formatting.py::AnomalySummaryTests`（4） | 分組、截斷、空清單、`detail_limit=0` |
+| `tests/test_gui_backtest_view.py::F5AnomalyViewTests`（1） | 異常頁先顯示分組 |
+
+驗證：`tests.test_data_coverage tests.test_gui_backtest_view` → 61 tests OK；
+全量 **`Ran 1561 tests in 311.089s OK`**；`compileall` 0；`git diff --check` 0；
+production DB 前後 SHA-256 相同。
 
 ## 尚未處理（後續修改項）
 
@@ -113,4 +150,5 @@ tradable: 2026-11-03 -> 2026-11-18
 production DB `data/database/fund_analyzer.db`：schema 7、價格 5 107 筆、
 `fx_rates` 51 筆、`strategy_backtest_runs` 15 筆、`official_nav` 1 187 筆、
 `estimation_runs` 40 筆（後兩者含使用者近日的即時執行）。
-本次全量測試前後 SHA-256 相同（`4E00F246…B5BBF545`），測試不寫 production DB。
+本次全量測試前後 SHA-256 相同（`4E00F246FBE043C2EEA77FE23527A63DF6F504B32F63848D405CDA11B5BBF545`），
+測試不寫 production DB。

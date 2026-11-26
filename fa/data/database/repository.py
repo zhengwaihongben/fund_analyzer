@@ -1220,16 +1220,24 @@ class Repository:
             "currencies": currencies,
         }
 
-    def price_date_range(self, ticker: str) -> tuple[date | None, date | None]:
+    def price_date_range(
+        self, ticker: str, *, market: str | None = None
+    ) -> tuple[date | None, date | None]:
         """First and last stored price date for ``ticker`` (no PIT filter).
 
         Read-only; used by the pre-run coverage warning, never to price a
-        backtest.  ``None`` on both sides means the ticker has no rows at all.
+        backtest.  ``market`` restricts the check to one venue: a ticker stored
+        in two venues must not inherit the other venue's coverage.  ``None`` on
+        both sides means the ticker has no rows at all.
         """
-        row = self._conn.execute(
+        sql = (
             "SELECT MIN(price_date) AS first_date, MAX(price_date) AS last_date "
-            "FROM market_prices WHERE ticker = ?",
-            (str(ticker or "").strip().upper(),)).fetchone()
+            "FROM market_prices WHERE ticker = ?")
+        params: list[str] = [str(ticker or "").strip().upper()]
+        if market:
+            sql += " AND market = ?"
+            params.append(str(market).strip().upper())
+        row = self._conn.execute(sql, tuple(params)).fetchone()
         return _range_pair(row)
 
     def fx_date_range(self, currency: str) -> tuple[date | None, date | None]:

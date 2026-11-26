@@ -20,6 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date
 import json
+from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 import json
@@ -673,7 +674,7 @@ class BacktestWindow(tk.Toplevel):
         self.failure_frame = self.failure_text.master
         self.last_check: PreRunCheck | None = None
         self.last_coverage: service.CoverageCheck | None = None
-        self._coverage_key: str | None = None
+        self._coverage_key: tuple[str, int | None] | None = None
         self._preview_job: str | None = None
         for key in ("weighting", "cost_mode"):
             self.vars[key].trace_add("write", lambda *_: self._on_mode_change())
@@ -870,6 +871,15 @@ class BacktestWindow(tk.Toplevel):
         return BacktestForm(**values)
 
     # -- coverage -----------------------------------------------------
+    def _repository_stamp(self) -> int | None:
+        """mtime of the coverage database, so an ingest invalidates the cache."""
+        if self.repository_path is None:
+            return None
+        try:
+            return Path(self.repository_path).stat().st_mtime_ns
+        except OSError:
+            return None
+
     def _coverage_check(self, form: BacktestForm) -> service.CoverageCheck | None:
         """Stored price/FX coverage of the current form (read-only, cached)."""
         if self.repository_path is None:
@@ -882,7 +892,7 @@ class BacktestWindow(tk.Toplevel):
             self.last_coverage = None
             self._coverage_key = None
             return None
-        key = _form_key(form)
+        key = (_form_key(form), self._repository_stamp())
         if self._coverage_key == key:
             return self.last_coverage
         try:
@@ -903,10 +913,14 @@ class BacktestWindow(tk.Toplevel):
         if coverage is None:
             return []
         if coverage.tradable_start is None or coverage.tradable_end is None:
-            lines = [("資料覆蓋", "沒有可交易的日期")]
+            head = "沒有可交易的日期"
         else:
-            lines = [("資料覆蓋",
-                      f"{coverage.tradable_start} → {coverage.tradable_end}")]
+            head = f"{coverage.tradable_start} → {coverage.tradable_end}"
+        if not coverage.complete:
+            head += "（部分標的缺資料）"
+        lines = [("資料覆蓋（非 PIT）", head)]
+        if not coverage.complete:
+            lines.append(("覆蓋範圍", "以上窗口僅適用於有資料的標的"))
         for index, message in enumerate(coverage.messages, start=1):
             lines.append((f"覆蓋提醒 {index}", message))
         return lines

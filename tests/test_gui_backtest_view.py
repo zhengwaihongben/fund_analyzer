@@ -737,6 +737,21 @@ class CoverageHintTests(_TkCase):
         self.assertIsNotNone(coverage.tradable_end)
         self.assertLessEqual(coverage.tradable_start, coverage.tradable_end)
 
+    def test_a_partial_universe_is_labelled(self):
+        repository = Repository(self._db_path)
+        self.addCleanup(repository.close)
+        build_store(repository, days=40)
+        repository._conn.execute(
+            "DELETE FROM fx_rates WHERE currency = 'USD'")
+        repository._conn.commit()
+        coverage = self.window._coverage_check(self.window.form_values())
+        self.assertFalse(coverage.complete)
+        self.window._show_check(window_module.check_form(
+            self.window.form_values()), coverage)
+        text = self.window.check_text.get("1.0", "end")
+        self.assertIn("部分標的缺資料", text)
+        self.assertIn("以上窗口僅適用於有資料的標的", text)
+
 
 class F5AnomalyViewTests(_TkCase):
     """修改 3: the anomaly tab groups a 600-row list before listing details."""
