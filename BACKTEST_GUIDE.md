@@ -663,8 +663,8 @@ AMGN,US,USD
 ## 15. 相關文件
 
 - `README.md`：專案總覽與安裝
-- `docs/usage.md`：一般使用說明
-- `docs/troubleshooting.md`：常見問題
+- `docs/guides/usage.md`：一般使用說明
+- `docs/guides/troubleshooting.md`：常見問題
 - `docs/technical_specification/V2/10_v232_backtest_engine.md`：回測引擎規格
 - `docs/technical_specification/V2/11_v24_gui_integration.md`：GUI 整合規格
 - `docs/technical_specification/V2/12_f1_momentum_engine_guard.md`：動能 guard 規格

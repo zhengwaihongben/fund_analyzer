@@ -267,7 +267,7 @@ to `launch_stdout.log`.
 Start the GUI with `python fund_analyzer_gui.py` (or `launch.vbs`); the CLI is
 `python fund_analyzer.py <fund_code> [options]`. A walkthrough of the four areas,
 the full CLI option table and the estimation-scoring flow are in
-[`docs/usage.md`](docs/usage.md).
+[`docs/guides/usage.md`](docs/guides/usage.md).
 
 ## Fund analysis
 
@@ -711,7 +711,7 @@ a normal user installation is not affected.
 Common failures — Eastmoney `SSLEOFError` / TLS handshake, a hang bounded by
 `FA_REQUEST_TIMEOUT`, `ModuleNotFoundError`, a GUI that closes immediately, a
 combined report that will not open — and how to read `crash.log` / `fatal.log`
-are covered in [`docs/troubleshooting.md`](docs/troubleshooting.md).
+are covered in [`docs/guides/troubleshooting.md`](docs/guides/troubleshooting.md).
 
 ## Benchmark reference
 
@@ -836,10 +836,10 @@ five log files, and `python_path.txt` (optional interpreter override for
 | [`docs/development/stageE_bt_matrix.md`](docs/development/stageE_bt_matrix.md) | BT-01…BT-14 backtest evidence matrix |
 | [`docs/development/release_manifest_v2.4.0.md`](docs/development/release_manifest_v2.4.0.md) | Tag/commit, test environment, coverage, artefact verification |
 | [`docs/development/backlog.md`](docs/development/backlog.md) | Non-blocking notes for the next developer |
-| [`docs/usage.md`](docs/usage.md) | GUI walkthrough, full CLI reference and estimation scoring |
-| [`docs/troubleshooting.md`](docs/troubleshooting.md) | Failure symptoms, log files and fixes |
+| [`docs/guides/usage.md`](docs/guides/usage.md) | GUI walkthrough, full CLI reference and estimation scoring |
+| [`docs/guides/troubleshooting.md`](docs/guides/troubleshooting.md) | Failure symptoms, log files and fixes |
 | [`docs/technical_specification/V2/`](docs/technical_specification/V2/) | Specifications: roadmap, database schema, testing, FX pipeline, backtest engine, GUI integration |
-| [`docs/README.md`](docs/README.md) | Index of every document and evidence file under `docs/` |
+| [`docs/guides/document_index.md`](docs/guides/document_index.md) | Index of every document and evidence file under `docs/` |
 
 The full backtest design (fingerprint content, execution rules, metric
 definitions) is in `10_v232_backtest_engine.md`; the GUI contract is
