@@ -73,6 +73,7 @@ _EXCHANGE_NAMES = {
     "NCM": "US",
     "NYQ": "US",
     "NYE": "US",
+    "NIM": "US",   # Nasdaq Global Indexes（^NDX 等指數的 exchangeName）
     "PCX": "US",
     "ASE": "US",
     "BATS": "US",

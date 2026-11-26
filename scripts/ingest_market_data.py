@@ -20,6 +20,10 @@ Examples::
     python scripts/ingest_market_data.py --years 2 --tickers LLY,JNJ \
         --database _scratch/ingest.db
 
+    # only the Nasdaq-100 index, so a .NDX benchmark gains PIT history
+    python scripts/ingest_market_data.py --years 3 --tickers " " \
+        --benchmarks .NDX --currencies USD
+
 Exit codes: 0 when every requested ticker and currency produced at least one
 bar, 1 otherwise (the per-item outcome is printed either way).
 """
@@ -40,6 +44,11 @@ from fa.data.price_pipeline import PriceRequest, update_prices  # noqa: E402
 
 DEFAULT_TICKERS = ("LLY", "JNJ", "AZN", "NOVN", "ROP SW", "MRK", "ABBV", "UNH", "TMO", "AMGN")
 DEFAULT_CURRENCIES = ("USD", "HKD", "CHF", "GBP")
+#: Benchmark indices the backtester can compare against.  The key is the
+#: spelling a strategy stores in ``spec_json["benchmark"]``; the provider maps it
+#: onto the vendor symbol (``fa.data.qdii_market.SYMBOL_OVERRIDES``).  Their rows
+#: land under the same key, so ``DataAccess.instrument_metadata`` resolves them.
+DEFAULT_BENCHMARKS = (".NDX",)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -48,6 +57,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--tickers",
         default=",".join(DEFAULT_TICKERS),
         help="comma-separated tickers (Eastmoney or Yahoo spelling)",
+    )
+    parser.add_argument(
+        "--benchmarks",
+        default=",".join(DEFAULT_BENCHMARKS),
+        help="comma-separated benchmark indices to store alongside the tickers",
     )
     parser.add_argument(
         "--currencies",
@@ -76,30 +90,33 @@ def main(argv: list[str] | None = None) -> int:
         print("--years must be at least 1")
         return 2
     tickers = [part.strip() for part in args.tickers.split(",") if part.strip()]
+    benchmarks = [part.strip() for part in args.benchmarks.split(",") if part.strip()]
     currencies = [part.strip() for part in args.currencies.split(",") if part.strip()]
-    if not tickers:
-        print("no tickers requested")
+    if not tickers and not benchmarks:
+        print("no tickers or benchmarks requested")
         return 2
     end = args.end or date.today()
     start = end - timedelta(days=365 * args.years + args.years // 4)
     args.database.parent.mkdir(parents=True, exist_ok=True)
     repository = Repository(args.database)
+    requested = list(dict.fromkeys([*tickers, *benchmarks]))
     try:
         print(f"window: {start} … {end}")
-        prices = update_prices(PriceRequest(tickers, start, end), repository)
+        prices = update_prices(PriceRequest(requested, start, end), repository)
         print(
             "prices: "
             f"downloads={prices.downloads} inserted={prices.inserted} "
             f"updated={prices.updated} revisions={prices.revisions}"
         )
-        for ticker in tickers:
+        for ticker in requested:
             series = prices.series.get(ticker)
             if series is None:
                 print(f"  {ticker}: no bars ({prices.skipped.get(ticker, 'unknown')})")
             else:
                 print(
                     f"  {ticker}: {len(series.points)} bars "
-                    f"{series.points[0].price_date} … {series.points[-1].price_date}"
+                    f"{series.points[0].price_date} … {series.points[-1].price_date} "
+                    f"[{series.market or '?'}/{series.currency or '?'}]"
                 )
         fx = update_fx(FxRequest(currencies, start, end), repository)
         print(
@@ -117,9 +134,19 @@ def main(argv: list[str] | None = None) -> int:
                     f"{series.points[0].price_date} … {series.points[-1].price_date}"
                 )
         complete = (
-            all(ticker in prices.series for ticker in tickers)
+            all(ticker in prices.series for ticker in requested)
             and all(currency in fx.series for currency in currencies)
         )
+        for benchmark in benchmarks:
+            metadata = repository.price_metadata(benchmark)
+            if metadata is None:
+                print(f"  benchmark {benchmark}: 沒有寫入任何價格紀錄")
+                continue
+            market, currency = metadata
+            print(f"  benchmark {benchmark}: market={market} currency={currency}")
+            if currency != "CNY" and currency not in fx.series:
+                print(f"  benchmark {benchmark}: 注意，基準以 {currency} 計價，"
+                      f"但本次沒有取得 {currency} 匯率，人民幣換算會缺資料")
         return 0 if complete else 1
     finally:
         repository.close()

@@ -307,6 +307,44 @@ class BenchmarkCompatibilityTests(BenchmarkTestCase):
                                         lag_minutes=LAG), series.rows())
 
 
+class BenchmarkIndexTests(BenchmarkTestCase):
+    """修改 4: a stored index ticker (``.NDX``) can serve as the benchmark.
+
+    The rows are seeded the way ``scripts/ingest_market_data.py`` writes them:
+    key ``.NDX``, market ``US``, currency ``USD``.  Nothing in the benchmark
+    reader special-cases index symbols — the metadata comes from the rows.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.spec = make_spec(benchmark=".NDX", sessions=6)
+
+    def test_a_stored_index_produces_levels_and_no_unavailable_anomaly(self) -> None:
+        self.save_prices(".NDX", "US", "USD", [18_000.0 + 50.0 * index
+                                              for index in range(6)])
+        series = self.curve()
+        self.assertIsNotNone(series)
+        self.assertEqual((series.market, series.currency), ("US", "USD"))
+        self.assertEqual(len(series.levels), len(self.days))
+        self.assertTrue(all(level is not None for level in series.levels))
+        self.assertFalse(any(item.startswith("benchmark-unavailable")
+                             for item in series.anomalies))
+        self.assertTrue(series.price_rows)
+
+    def test_the_index_joins_the_equity_curve(self) -> None:
+        sessions = trading_days(20)
+        points = [price_point(day, 18_000.0 + 50.0 * index, ticker=".NDX",
+                              market="US", currency="USD")
+                  for index, day in enumerate(sessions)]
+        self.repository.save_prices(_series(".NDX", "US", "USD", points))
+        spec = make_spec(benchmark=".NDX", sessions=20)
+        run, created = run_backtest(spec, self.repository, now=NOW)
+        self.assertTrue(created)
+        levels = [point.benchmark_base for point in run.equity_curve]
+        self.assertTrue(all(level is not None for level in levels))
+        self.assertFalse(any(item.startswith("benchmark-") for item in run.anomalies))
+
+
 class BenchmarkEquityCurveTests(BenchmarkTestCase):
     """``run_backtest`` puts the curve on the equity points."""
 

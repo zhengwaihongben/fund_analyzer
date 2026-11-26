@@ -45,6 +45,7 @@ SYMBOL_OVERRIDES = {
     "ROG": "ROP.SW",
     "NOVN": "NOVN.SW",
     "AZN": "AZN.L",      # 倫敦掛牌（GBp 計價，見 _normalise_currency）
+    ".NDX": "^NDX",      # 納斯達克 100 指數：基金頁寫成 .NDX，Yahoo 是 ^NDX
 }
 
 # 裸代碼解析失敗時依序嘗試的交易所後綴

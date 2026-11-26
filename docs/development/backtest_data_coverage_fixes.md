@@ -137,13 +137,47 @@ tradable: 2026-11-03 -> 2026-11-18
 全量 **`Ran 1561 tests in 311.089s OK`**；`compileall` 0；`git diff --check` 0；
 production DB 前後 SHA-256 相同。
 
+## 修改 4：`.NDX` 的 ingestion（2026-11-26）
+
+基準索引不再依賴分析頁的即時抓取，而是與其他標的一樣寫進 `market_prices`：
+
+* `fa/data/qdii_market.py::SYMBOL_OVERRIDES` 新增 `".NDX": "^NDX"`；策略
+  `spec_json["benchmark"]` 的 `.NDX` 因此解析到 Yahoo 的 `^NDX`。
+* `fa/utils/calendars/__init__.py::_EXCHANGE_NAMES` 新增 `"NIM": "US"`：
+  `^NDX` 的 `exchangeName` 是 `NIM`（Nasdaq Global Indexes），沒有這個對照時
+  市場會留成 `NIM`，US 行事曆與 `DataAccess._check_market` 都無法接受。
+* `scripts/ingest_market_data.py` 新增 `--benchmarks`（預設 `.NDX`），索引與
+  標的一起交給 `update_prices()`，因此 `available_at`／`source` 與修訂帳本
+  完全走既有的 Price Pipeline；執行後會印出
+  `benchmark .NDX: market=US currency=USD`，若該幣別沒有匯率也會提示。
+* 沒有把新浪等即時報價寫進資料庫；PIT 語意仍由 `available_at` 決定。
+
+實測（暫存庫 `_ndx_scratch.db`，2025-11-26 … 2026-11-26）：
+
+```
+prices: downloads=1 inserted=251 updated=0 revisions=0
+  .NDX: 251 bars 2025-11-26 … 2026-11-25 [US/USD]
+  benchmark .NDX: market=US currency=USD
+```
+
+`.NDX` 以 USD 計價，人民幣換算仍需要 USD 匯率；補齊前基準曲線在缺匯率的
+交易日會留空並記 `benchmark-missing-fx`，這是既有規則，不是新缺陷。
+
+## 測試（修改 4）
+
+| 檔案 | 覆蓋 |
+| --- | --- |
+| `tests/test_ingest_market_data.py`（5） | `.NDX → ^NDX`、`NIM → US`、預設與逗號 list、`--benchmarks` 併入 `PriceRequest` |
+| `tests/test_backtest_benchmark.py::BenchmarkIndexTests`（2） | 以 `.NDX`/US/USD 種子資料得到完整 levels、無 `benchmark-unavailable`、進入 `equity_curve` |
+
 ## 尚未處理（後續修改項）
 
-1. `.NDX` 的 ingestion（修改 4）：仍需要 `--benchmarks` 與 `market_prices` 寫入路徑。
-2. GBp 正規化（修改 5）：AZN 仍以「便士」數值標成 GBP，報酬率不受影響，但股數與單價
-   差 100 倍。
-3. 資料補齊：`scripts/ingest_market_data.py --years 3 --currencies USD,GBP` 尚未執行；
-   目前 FX 只有 2026-11-03 之後 17 天。
+1. GBp 正規化（修改 5）：AZN 仍以「便士」數值標成 GBP，報酬率不受影響，但股數與單價
+   差 100 倍；改寫已存 close 會改變 `data_fingerprint` 與既有 `run_id`，需要獨立的
+   資料版本批次。
+2. 資料補齊：`scripts/ingest_market_data.py --years 3 --currencies USD,GBP` 尚未在
+   production DB 執行；目前 FX 只有 2026-11-03 之後 17 天，`.NDX` 也還沒寫入
+   production DB（只在暫存庫驗證）。
 
 ## 資料庫狀態
 
