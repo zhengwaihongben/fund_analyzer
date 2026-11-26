@@ -15,9 +15,13 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
+import time
 import tkinter as tk
+from datetime import date
 
 from fa.application import backtesting as service
+from fa.data.fx_pipeline import FxUpdateOutcome
+from fa.data.price_pipeline import PriceUpdateOutcome
 from fa.backtesting import run_backtest
 from fa.backtesting.models import BacktestSpecError
 from fa.data.database.repository import Repository
@@ -188,14 +192,26 @@ class _TkCase(unittest.TestCase):
             window_module.messagebox, "askyesno", return_value=True)
         self._ask.start()
         self.addCleanup(self._ask.stop)
+        # A blocking modal would hang the suite: capture the error dialog and
+        # let individual tests assert on it.
+        self._error = mock.patch.object(
+            window_module.messagebox, "showerror", return_value=None)
+        self._error.start()
+        self.addCleanup(self._error.stop)
         self.root = tk.Tk()
         self.root.withdraw()
-        # 修改 2: the coverage hint reads a repository.  Give every window an
-        # empty temporary database so no test can touch the production file.
+        # 修改 2: the coverage hint reads a repository.  Give every window a
+        # temporary database seeded with the fixture window so no test can
+        # touch the production file, and so submit() is not blocked by an
+        # empty database (the blocked path has its own tests).
         self._db_dir = Path(tempfile.mkdtemp(prefix="gui-db-"))
         self.addCleanup(shutil.rmtree, self._db_dir, True)
         self._db_path = self._db_dir / "fund_analyzer.db"
-        Repository(self._db_path).close()
+        repository = Repository(self._db_path)
+        try:
+            build_store(repository, days=40)
+        finally:
+            repository.close()
         self.window = BacktestWindow(self.root, repository_path=self._db_path)
         for key, value in (("start", "2025-01-06"), ("end", "2025-02-28")):
             entry = self.window.entries[key]
@@ -717,6 +733,14 @@ class CoverageHintTests(_TkCase):
     """修改 2: the 執行前檢查 panel shows the stored data window."""
 
     def test_the_check_panel_shows_a_missing_data_window(self):
+        # The fixture database is seeded, so empty it deliberately: this is
+        # the "nothing stored yet" state of the coverage hint.
+        repository = Repository(self._db_path)
+        self.addCleanup(repository.close)
+        repository._conn.execute("DELETE FROM market_prices")
+        repository._conn.execute("DELETE FROM price_revisions")
+        repository._conn.execute("DELETE FROM fx_rates")
+        repository._conn.commit()
         coverage = self.window._coverage_check(self.window.form_values())
         self.assertIsNotNone(coverage)
         self.assertTrue(any("沒有任何價格資料" in message
@@ -833,6 +857,131 @@ class F3QualityTabTests(_TkCase):
         run, _ = run_backtest(make_spec(sessions=40, drift_threshold=0.0),
                               repository)
         return run
+
+
+class BackfillGateTests(_TkCase):
+    """The GUI refuses to run without data and can backfill on demand."""
+
+    def _empty_window(self):
+        tmpdir = Path(tempfile.mkdtemp(prefix="empty-db-"))
+        self.addCleanup(shutil.rmtree, tmpdir, True)
+        path = tmpdir / "fund_analyzer.db"
+        Repository(path).close()
+        other = BacktestWindow(self.root, repository_path=path)
+        self.addCleanup(lambda: self._safe_close(other))
+        for key, value in (("start", "2025-01-06"), ("end", "2025-02-28")):
+            entry = other.entries[key]
+            entry.delete(0, "end")
+            entry.insert(0, value)
+        return other
+
+    @staticmethod
+    def _safe_close(window) -> None:
+        try:
+            if not window._closed:
+                window.close(timeout=0.5)
+        except Exception:
+            pass
+
+    def _poll(self, window) -> None:
+        window.worker._thread.join(5.0)
+        window.worker._poll()
+
+    def _plan(self):
+        from fa.application import data_backfill as backfill
+        return backfill.BackfillPlan(
+            tickers=("LLY",), benchmark=".NDX", currencies=("USD",),
+            start=date(2025, 1, 6), end=date(2025, 2, 28))
+
+    def test_an_empty_database_blocks_the_run(self):
+        window = self._empty_window()
+        window.submit()
+        self.assertEqual(window.state, "idle")
+        self.assertEqual(window.status_var.get(), "資料不足，未執行")
+        self.assertTrue(window_module.messagebox.showerror.called)
+        self.assertFalse(window.worker.is_running)
+        self.assertIn("無法回測",
+                      window_module.messagebox.showerror.call_args[0][0])
+
+    def test_a_partial_universe_can_be_cancelled(self):
+        # Add a ticker with no stored prices: the window still exists for the
+        # seeded instruments, so coverage is partial rather than absent.
+        self.window.universe_text.delete("1.0", "end")
+        self.window.universe_text.insert(
+            "1.0", "LLY,US,USD\n0700,HK,HKD\nAZN,US,USD")
+        coverage = self.window._coverage_check(self.window.form_values())
+        self.assertIsNotNone(coverage)
+        self.assertFalse(coverage.complete)
+        self.assertIsNotNone(coverage.tradable_start)
+        with mock.patch.object(window_module.messagebox, "askyesno",
+                               side_effect=[True, False]) as ask:
+            self.window.submit()
+        self.assertEqual(ask.call_count, 2)
+        self.assertEqual(self.window.state, "idle")
+        self.assertEqual(self.window.status_var.get(),
+                         "已取消：部分標的缺資料")
+
+    def test_backfill_reports_and_rechecks(self):
+        from fa.application import data_backfill as backfill
+        plan = self._plan()
+        result = backfill.BackfillResult(
+            plan=plan,
+            prices=PriceUpdateOutcome(series={"LLY": object()}, inserted=9),
+            fx=FxUpdateOutcome(series={"USD": object()}, inserted=4),
+            messages=("價格：新增 9、更新 0、revision 0",))
+        with mock.patch.object(window_module.backfill_service,
+                               "plan_backfill", return_value=plan), \
+                mock.patch.object(window_module.backfill_service,
+                                  "run_backfill", return_value=result):
+            self.window.start_backfill()
+            self._poll(self.window)
+        self.assertEqual(self.window.status_var.get(),
+                         "已補齊，請重新按執行回測")
+        self.assertIs(self.window.last_backfill, result)
+        text = self.window.check_text.get("1.0", "end")
+        self.assertIn("資料補齊結果：成功", text)
+        self.assertIn("新增 9", text)
+
+    def test_backfill_failure_is_reported_and_re_enables_the_button(self):
+        plan = self._plan()
+        with mock.patch.object(window_module.backfill_service,
+                               "plan_backfill", return_value=plan), \
+                mock.patch.object(window_module.backfill_service,
+                                  "run_backfill",
+                                  side_effect=RuntimeError("network down")):
+            self.window.start_backfill()
+            self._poll(self.window)
+        self.assertEqual(self.window.status_var.get(),
+                         "資料補齊失敗，未變更既有資料")
+        self.assertIn("network down",
+                      self.window.check_text.get("1.0", "end"))
+        self.assertNotIn("disabled", self.window.backfill_button.state())
+
+    def test_the_backfill_button_is_rate_limited(self):
+        plan = self._plan()
+        self.window._backfill_at = time.monotonic()
+        with mock.patch.object(window_module.backfill_service,
+                               "plan_backfill", return_value=plan) as planned:
+            self.window.start_backfill()
+        self.assertFalse(planned.called)
+        self.assertEqual(self.window.status_var.get(),
+                         "補齊間隔過短，請稍後再試")
+
+    def test_auto_mode_starts_the_backfill_instead_of_running(self):
+        window = self._empty_window()
+        with mock.patch.object(window_module.config,
+                               "BACKTEST_AUTO_BACKFILL", True), \
+                mock.patch.object(type(window), "start_backfill") as started:
+            window.submit()
+        self.assertTrue(started.called)
+        self.assertEqual(started.call_args.kwargs, {"auto": True})
+        self.assertEqual(window.state, "idle")
+
+    def test_to_spec_normalises_the_benchmark(self):
+        self.window.entries["benchmark"].delete(0, "end")
+        self.window.entries["benchmark"].insert(0, "^NDX")
+        spec = self.window.form_values().to_spec()
+        self.assertEqual(spec.benchmark, ".NDX")
 
 
 if __name__ == "__main__":

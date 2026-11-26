@@ -116,6 +116,9 @@ BACKTEST_EXECUTION_LAG_SESSIONS = int(os.environ.get("FA_BACKTEST_EXECUTION_LAG_
 BACKTEST_FRACTIONAL_SHARES = os.environ.get(
     "FA_BACKTEST_FRACTIONAL_SHARES", "1").strip().lower() not in ("0", "false", "no", "off")
 
+BACKTEST_AUTO_BACKFILL = os.environ.get(
+    "FA_BACKTEST_AUTO_BACKFILL", "0").strip().lower() in ("1", "true", "yes", "on")
+
 
 def merge_config(cfg: dict | None = None) -> dict:
     """Return ``DEFAULT_CONFIG`` overlaid with every key present in ``cfg``.

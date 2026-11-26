@@ -24,10 +24,13 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 import json
+import time
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
+from fa import config
 from fa.application import backtesting as service
+from fa.application import data_backfill as backfill_service
 from fa.application import reporting as reporting_service
 from fa.application import strategies as strategy_service
 from fa.backtesting.models import (
@@ -41,7 +44,7 @@ from fa.backtesting.models import (
     Weighting,
 )
 from fa.gui.formatting import (MISSING, anchor_text, anomaly_summary_lines,
-                               benchmark_rows,
+                               backfill_lines, benchmark_rows,
                                bps_from_ratio, date_text, drawdown_rows,
                                exposure_rows, money, number, order_rows, pct,
                                pct_from_bps, pct_from_ratio, performance_rows,
@@ -147,7 +150,7 @@ class BacktestForm:
             target_weights=_parse_weights(self.target_weights),
             momentum_window=int(momentum_text) if momentum_text else None,
             drift_threshold=_parse_float(self.drift_threshold, "drift_threshold"),
-            benchmark=str(self.benchmark or "").strip() or None,
+            benchmark=service.normalise_benchmark(str(self.benchmark or "").strip() or None),
             costs=self._costs(),
         )
 
@@ -458,6 +461,14 @@ def _preflight_job(reporter, form_values: Mapping[str, Any],
     return service.preflight_momentum(spec, repository_path)
 
 
+def _backfill_job(reporter, plan: Any, repository_path: str | None):
+    """Worker entry point: download the plan through the price/FX pipelines."""
+    reporter.report("下載價格與匯率資料…")
+    result = backfill_service.run_backfill(plan, repository_path=repository_path)
+    reporter.report("資料補齊結束，重新檢查覆蓋範圍…")
+    return result
+
+
 def _preflight_header(preflight: Any) -> str:
     """One sentence per real situation — never promise a different outcome."""
     if preflight.required_sessions == 0:
@@ -668,6 +679,12 @@ class BacktestWindow(tk.Toplevel):
         self._fill_text(self.preflight_text, [("狀態", "尚未預檢")])
         self.check_text = self._text_tab("執行前檢查")
         self.check_frame = self.check_text.master
+        self.backfill_button = ttk.Button(
+            self.check_frame, text="補齊資料並重新檢查",
+            command=self.start_backfill)
+        self.backfill_button.pack(side="bottom", fill="x", padx=6, pady=4)
+        self.last_backfill: Any = None
+        self._backfill_at = 0.0
         self.help_text = self._text_tab("參數說明")
         self.help_text.insert("end", "\n".join(HELP_LINES) + "\n")
         self.failure_text = self._text_tab("失敗原因")
@@ -966,6 +983,38 @@ class BacktestWindow(tk.Toplevel):
                 self.status_var.set("已取消：有未確認的提醒")
                 return
         coverage = self._coverage_check(form)
+        if coverage is None:
+            if self.repository_path is not None:
+                # A database was supplied but could not be read: never turn a
+                # failed check into a silent pass.
+                self._show_check(check)
+                self.status_var.set("無法檢查資料覆蓋，未執行")
+                return
+        elif coverage.tradable_start is None:
+            self._show_check(check, coverage)
+            try:
+                self.notebook.select(self.check_frame)
+            except Exception:  # pragma: no cover - tab already gone
+                pass
+            messagebox.showerror(
+                "無法回測",
+                "此期間沒有同時具備價格與匯率的交易日。\n\n"
+                + "\n".join(coverage.messages)
+                + "\n\n請先按「補齊資料並重新檢查」。")
+            if config.BACKTEST_AUTO_BACKFILL:
+                self.start_backfill(auto=True)
+                self.status_var.set("資料不足，已開始補齊")
+            else:
+                self.status_var.set("資料不足，未執行")
+            return
+        elif not coverage.complete:
+            if not messagebox.askyesno(
+                    "部分標的缺資料",
+                    "以下標的沒有完整價格或匯率：\n"
+                    + "\n".join(coverage.messages)
+                    + "\n\n仍要執行嗎？"):
+                self.status_var.set("已取消：部分標的缺資料")
+                return
         if coverage is not None and coverage.messages:
             self._show_check(check, coverage, focus=False)
         key = _form_key(form)
@@ -988,6 +1037,79 @@ class BacktestWindow(tk.Toplevel):
             on_result=self._on_result,
             on_progress=self._on_progress,
         )
+
+    # -- data backfill -------------------------------------------------
+    def start_backfill(self, *, auto: bool = False) -> None:
+        """Download the strategy's price/FX data, then re-check coverage.
+
+        This is the only GUI path that writes market data; it never runs a
+        backtest afterwards and it confirms the production-DB side effect
+        unless ``auto`` is set explicitly.
+        """
+        if self._closed or self.state == RUNNING_STATE or self.worker.is_running:
+            return
+        now = time.monotonic()
+        if now - self._backfill_at < 30.0:
+            self.status_var.set("補齊間隔過短，請稍後再試")
+            return
+        form = self.form_values()
+        check = check_form(form)
+        if check.errors:
+            self._show_check(check)
+            self.status_var.set(f"設定錯誤：{check.errors[0]}")
+            return
+        try:
+            spec = form.to_spec()
+        except BacktestSpecError as exc:
+            self._show_check(check)
+            self.status_var.set(f"設定錯誤：{exc}")
+            return
+        plan = backfill_service.plan_backfill(spec)
+        if plan.is_empty:
+            self.status_var.set(backfill_service.EMPTY_PLAN_TEXT)
+            return
+        if not auto:
+            body = ("\n".join(plan.describe())
+                    + "\n\n這會下載上述資料並寫入 production DB；"
+                    "既有價格可能產生 revision，已保存的回測紀錄不受影響，"
+                    "但新回測會有新的 fingerprint。\n\n仍要繼續嗎？")
+            if not messagebox.askyesno("補齊回測資料", body):
+                self.status_var.set("已取消：未補齊資料")
+                return
+        self._backfill_at = now
+        self.backfill_button.state(["disabled"])
+        self.status_var.set("補齊中…")
+        self.worker.submit(
+            _backfill_job,
+            plan,
+            self.repository_path,
+            on_result=self._on_backfill_result,
+            on_progress=self._on_progress,
+        )
+
+    def _on_backfill_result(self, ok: bool, payload: Any) -> None:
+        if self._closed:
+            return
+        self.backfill_button.state(["!disabled"])
+        if not ok or payload is None:
+            self.status_var.set("資料補齊失敗，未變更既有資料")
+            self._fill_text(self.check_text,
+                            [("狀態", "資料補齊失敗"),
+                             ("原因", str(payload))])
+            return
+        result = payload
+        self.last_backfill = result
+        # The database changed on disk, so the cached coverage is stale.
+        self.last_coverage = None
+        self._coverage_key = None
+        form = self.form_values()
+        check = check_form(form)
+        coverage = None if check.errors else self._coverage_check(form)
+        self._show_check(check, coverage, focus=False)
+        self.check_text.insert(
+            "end", "\n" + "\n".join(backfill_lines(result)) + "\n")
+        self.status_var.set(
+            "已補齊，請重新按執行回測" if result.ok else result.summary_text())
 
     # -- preflight ----------------------------------------------------
     def start_preflight(self) -> None:

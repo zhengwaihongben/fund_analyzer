@@ -64,3 +64,4 @@ _scratch/
 # F1 review archives are built from git archive; their companion diff and
 # README files are tracked so the archive itself can carry them.
 fund_analyzer_F1-*_review.zip
+data/database/*.bak-*

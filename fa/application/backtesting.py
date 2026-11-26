@@ -15,7 +15,7 @@ environment.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -205,6 +205,43 @@ def preflight_momentum(
     )
 
 
+BENCHMARK_ALIASES: dict[str, str] = {
+    "NDX": ".NDX",
+    ".NDX": ".NDX",
+    "^NDX": ".NDX",
+    "NDX.US": ".NDX",
+    "NASDAQ100": ".NDX",
+    "NASDAQ-100": ".NDX",
+}
+
+BENCHMARK_CURRENCIES: dict[str, str] = {
+    ".NDX": "USD",
+}
+
+
+def normalise_benchmark(value: str | None) -> str | None:
+    """Map the accepted spellings of a benchmark onto its stored symbol.
+
+    The engine resolves ``.NDX`` through ``SYMBOL_OVERRIDES``; the aliases only
+    spare users from remembering the leading dot.  Unknown values are returned
+    unchanged (stripped), never guessed.
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    return BENCHMARK_ALIASES.get(text.upper(), text)
+
+
+def benchmark_currency(value: str | None) -> str | None:
+    """The pricing currency of a known benchmark, if the project knows it."""
+    symbol = normalise_benchmark(value)
+    if symbol is None:
+        return None
+    return BENCHMARK_CURRENCIES.get(symbol)
+
+
 def run_strategy(
     spec: StrategySpec,
     repository_path: Path | str | None = None,
@@ -221,6 +258,12 @@ def run_strategy(
     class name without inventing a category.
     """
     source = request_cost_source(spec)
+    # Defensive: a caller that built the spec itself may still spell the
+    # benchmark as NDX/^NDX.  Normalising here keeps the persisted spec_json
+    # consistent with what the GUI saves.
+    symbol = normalise_benchmark(spec.benchmark)
+    if symbol != spec.benchmark:
+        spec = replace(spec, benchmark=symbol)
     repository = repository_factory(_database_path(repository_path))
     try:
         run, created = runner(spec, repository, now=now, force=force)
@@ -591,6 +634,8 @@ def inspect_data_coverage(
 
 
 __all__ = [
+    "BENCHMARK_ALIASES",
+    "BENCHMARK_CURRENCIES",
     "BacktestDataMissingError",
     "BacktestRunResult",
     "COST_SOURCE_CUSTOM",
@@ -600,12 +645,14 @@ __all__ = [
     "MomentumHistoryUnavailableError",
     "StrategyDescription",
     "UNKNOWN_COST_SOURCE_TEXT",
+    "benchmark_currency",
     "cost_model_from_json",
     "cost_model_to_json",
     "count_runs",
     "describe_strategy",
     "inspect_data_coverage",
     "load_run",
+    "normalise_benchmark",
     "preflight_momentum",
     "request_cost_source",
     "run_strategy",

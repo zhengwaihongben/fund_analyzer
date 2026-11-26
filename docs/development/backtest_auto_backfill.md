@@ -1,0 +1,146 @@
+# 回測資料補齊：攔截、補齊服務與一鍵重新檢查
+
+本批（代號：auto backfill）解決一個具體問題：GUI 在資料不足時仍然執行回測，產生
+數百筆 `missing-price` / `missing-fx` 異常、水平資金曲線與 `invalid` 資料品質，
+使用者卻只能靠逐筆閱讀異常才發現原因。
+
+本次改動把「資料不足」變成**執行前就必須處理的狀態**，並提供一個受控的補齊動作；
+回測引擎本身仍然完全離線，`run_strategy()` / `run_backtest()` 不會下載任何東西。
+
+## 1. 根因
+
+| 代號 | 根因 |
+| --- | --- |
+| R1 | `submit()` 只把資料覆蓋顯示在「執行前檢查」分頁，沒有阻擋執行。 |
+| R2 | 沒有任何應用層服務可以把「這個策略需要哪些資料」變成一次下載。 |
+| R3 | 使用者輸入 `NDX` / `^NDX` 時，`benchmark` 沒有統一成 `.NDX`。 |
+| R4 | 補齊窗口若只取 `spec.start`，動能策略的 warm-up 期間仍會缺資料。 |
+| R5 | 引擎必須保持離線（PIT 語意、可重現性），所以補齊只能發生在引擎之外。 |
+
+## 2. 設計
+
+### 2.1 執行前的硬性攔截（R1）
+
+`fa/gui/backtest_window.py::submit()` 在表單檢查通過後讀取一次資料覆蓋：
+
+1. `repository_path` 有值但覆蓋查詢失敗（`None`）→ 狀態 `無法檢查資料覆蓋，未執行`，
+   不建立任何回測。
+2. `tradable_start is None`（期間內沒有同時具備價格與匯率的交易日）→ 顯示
+   `無法回測` 對話框，列出 `coverage.messages`，狀態 `資料不足，未執行`；
+   若 `FA_BACKTEST_AUTO_BACKFILL` 開啟，會自動啟動補齊（同樣不執行回測）。
+3. `complete=False`（部分標的缺資料）→ 使用者必須在 `部分標的缺資料` 對話框確認，
+   取消即 `已取消：部分標的缺資料`。
+
+`repository_path is None` 是測試或嵌入呼叫的情境，仍維持原本可執行，不會偷偷打開
+production DB。
+
+### 2.2 補齊服務（R2、R4）
+
+新增 `fa/application/data_backfill.py`：
+
+* `plan_backfill(spec)` → `BackfillPlan(tickers, benchmark, currencies, start, end)`；
+  標的依 universe 順序去重、`benchmark` 經 `normalise_benchmark()`、幣別
+  = universe 非 CNY 幣別 + benchmark 幣別；`start` 對動能策略取
+  `min(spec.start, 各標的 warmup_start) − 7 天`，其餘取 `spec.start`。
+* `run_backfill(plan, *, repository_path=None, price_updater=update_prices,
+  fx_updater=update_fx, now=None)`：只開一次 `Repository`（`finally` 關閉），
+  依序呼叫既有的 Price Pipeline（universe 標的 + benchmark）與 FX Pipeline；
+  每一步各自 `try/except`，失敗寫成訊息而不是中斷；回傳
+  `BackfillResult(plan, prices, benchmark, fx, messages)`。
+* 這個服務是唯一會寫入市場資料的應用層入口；它不建立回測、不改 spec、不改 fingerprint。
+
+### 2.3 一鍵補齊（R2）
+
+`BacktestWindow` 在「執行前檢查」分頁新增按鈕 `補齊資料並重新檢查`：
+
+* 先做 `check_form()` 與 `plan_backfill()`；空計畫顯示 `資料已完整，無需補齊`。
+* 非 auto 模式會先確認，對話框明列標的、幣別與期間，並警告會寫入 production DB、
+  可能產生 revision、已保存的回測紀錄不受影響但新回測會有新 fingerprint。
+* 補齊在共用 worker 執行；成功後清空覆蓋快取、重新查詢並更新面板（附
+  `資料補齊結果：…`），狀態 `已補齊，請重新按執行回測`；失敗則保留既有資料、
+  顯示 `資料補齊失敗，未變更既有資料`。
+* 30 秒節流，避免連點造成重複下載。
+
+### 2.4 基準別名（R3）
+
+`fa/application/backtesting.py` 新增 `BENCHMARK_ALIASES`
+（`NDX` / `.NDX` / `^NDX` / `NDX.US` / `NASDAQ100` / `NASDAQ-100` → `.NDX`）、
+`benchmark_currency()`（`.NDX` → `USD`）、`normalise_benchmark()`；
+`BacktestForm.to_spec()` 會正規化，`run_strategy()` 再防禦性正規化一次。
+`SYMBOL_OVERRIDES` 仍把 `.NDX` 對到 Yahoo 的 `^NDX`。
+
+### 2.5 自動模式（R5 的邊界）
+
+`fa/config.py::BACKTEST_AUTO_BACKFILL`（環境變數 `FA_BACKTEST_AUTO_BACKFILL`，
+預設 `False`）只影響「被攔截時是否自動啟動補齊」；即使開啟，回測也不會自動重跑。
+
+## 3. 檔案
+
+| 檔案 | 變更 |
+| --- | --- |
+| `fa/application/data_backfill.py` | 新增：計畫、執行、結果與摘要文字。 |
+| `fa/application/backtesting.py` | 基準別名、幣別與正規化；`run_strategy()` 防禦性正規化。 |
+| `fa/config.py` | `BACKTEST_AUTO_BACKFILL`。 |
+| `fa/gui/backtest_window.py` | 硬性攔截、補齊按鈕與流程、覆蓋快取失效、`_backfill_job`。 |
+| `fa/gui/formatting.py` | `backfill_lines()`。 |
+| `tests/test_data_backfill.py` | 新增 14 項服務測試。 |
+| `tests/test_gui_backtest_view.py` | 新增 7 項 `BackfillGateTests`；測試 fixture 改為每個測試自己的臨時 DB。 |
+| `scripts/check_backfill_live.py` | 複製 production DB 後實測補齊與回測的證據腳本。 |
+
+## 4. 測試
+
+| 測試 | 數量 | 內容 |
+| --- | --- | --- |
+| `tests.test_data_backfill` | 14 | 計畫（equal / momentum）、別名、去重、驗證、呼叫順序、repository 關閉、部分失敗、空計畫、摘要文字。 |
+| `BackfillGateTests` | 7 | 空 DB 攔截且不建立回測、部分標的取消、補齊成功後重查、失敗保留快取、30 秒節流、auto 模式、`^NDX → .NDX`。 |
+| 全量 | 1593 | `Ran 1593 tests in 268.633s OK`（改動前的基線）；改動後 `Ran 1593 tests in 165.316s OK`。 |
+
+改動後的完整驗證：見 §6。
+
+## 5. 複製 DB 的實測（2024-06-15 策略）
+
+策略：`LLY, UNH, AZN(LSE/GBP)`、equal、weekly anchor 2、3,000 CNY、
+2024-06-15 → 2026-11-24、benchmark `.NDX`。
+
+`scripts/check_backfill_live.py` 把 production DB 複製成
+`data/database/fund_analyzer_backfill_test.db` 後：
+
+| 項目 | 補齊前 | 補齊後 |
+| --- | --- | --- |
+| 可交易窗口 | 2026-11-03 → 2026-11-17 | 2024-06-15 → 2026-11-24 |
+| `market_prices` | 6,612 | 6,847（新增 235、更新 1,008、revision 308） |
+| `fx_rates` | 812 | 1,433（新增 621、更新 16） |
+| 回測異常 | `missing-price` 46、`missing-fx` 99、`benchmark-unavailable` 1 | `missing-price` 0、`missing-fx` 0、`benchmark-unavailable` 0 |
+| 其他異常 | `cash-limited` 1、`stale-valuation` 9 | `cash-limited` 2、`stale-valuation` 17 |
+| 資料品質 | `invalid` | `warning` |
+
+補齊後的回測在複製 DB 上執行，`equity_curve` 637 點、123 筆交易、CAGR 4.02%、
+MaxDD −33.60%。`missing-fx` / `missing-price` 全數消失，是本次問題的直接反證。
+
+`stale-valuation` 仍存在 17 筆：那些日期是各市場休市不同步造成的估值落後
+（US 有價格、HK/GB 沒有），不是資料缺口；`quality` 因此降為 `warning` 而非 `good`。
+
+> 註：production DB 在本次驗證期間已由使用者自行補齊過一次
+> （`market_prices` 6,612 / `fx_rates` 812），因此「補齊前」的窗口是 2026-11-03 起，
+> 而不是原始回報的 2024-11-18。所有寫入都發生在複製檔，production DB 未被本腳本修改。
+
+## 6. 驗證
+
+* 目標套件：`tests.test_data_backfill tests.test_gui_backtest_view` →
+  `Ran 68 tests in 45.524s OK`（正規化前後各跑一次）。
+* 全量：`Ran 1593 tests in 165.316s OK`。
+* `python -m compileall -q fa tests scripts fund_analyzer.py fund_analyzer_gui.py` → 0。
+* `git diff --check` → 0。
+* production DB SHA-256 在測試前後相同：`8A25E758E4C671453AF8A6B50B077C99F0C71ABBFB9CBD23335E9232E4100904`。
+* 複製 DB 實測：見 §5；證據腳本可重跑，會先刪除舊複製檔。
+
+## 7. 已知限制
+
+1. 補齊只下載價格與 FX；不含 GBp 正規化（另行處理）。
+2. 補齊會更新既有價格，產生 revision 與新的 fingerprint；舊回測紀錄仍可讀，
+   但同資料的新回測不會重用舊 run id。
+3. 覆蓋查詢仍在 Tk 主執行緒同步執行（既有行為）；本批只加了 mtime 快取。
+4. 30 秒節流是 UI 層的粗略保護，不是全域鎖。
+5. `stale-valuation` 不會被補齊消除，因為它是各市場交易日不同步，不是缺資料。
+6. 自動補齊（`FA_BACKTEST_AUTO_BACKFILL`）仍會顯示 `無法回測` 對話框說明原因，
+   只是不需要再按一次按鈕。

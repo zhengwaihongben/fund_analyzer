@@ -11,6 +11,7 @@ from datetime import date, datetime
 from typing import Any
 
 __all__ = [
+    "backfill_lines",
     "MISSING",
     "WeightsPreview",
     "anchor_text",
@@ -625,3 +626,13 @@ def comparison_quality_rows(comparison: Any) -> list[list[str]]:
         ["略過訂單", skipped(quality.left_skipped), skipped(quality.right_skipped)],
         ["異常筆數", str(quality.left_anomalies), str(quality.right_anomalies)],
     ]
+
+
+def backfill_lines(result: Any) -> list[str]:
+    """Readable lines for one backfill outcome (pure, no formatting state)."""
+    header = "資料補齊結果：成功" if result.ok else "資料補齊結果：部分失敗"
+    lines = [header]
+    lines.extend(result.plan.describe())
+    for message in result.messages:
+        lines.append(str(message))
+    return lines
