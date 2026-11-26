@@ -4,9 +4,19 @@ A desktop research tool for Chinese public funds (公募基金): fund and holdin
 analysis, QDII NAV estimation, point-in-time strategy backtesting, and a
 persistent report/history catalogue — all on one local SQLite database.
 
-**Status:** V2.4.0 — the V2.0–V2.4 plan is complete and accepted. V2.3.2
-(backtesting) and V2.4 (GUI integration) were accepted on 2026-11-21; the release
-record is in [`docs/development/release_manifest_v2.4.0.md`](docs/development/release_manifest_v2.4.0.md).
+**Status:**
+
+- **v2.4.0 (tag, accepted 2026-11-21)** — the V2.0–V2.4 plan is complete and
+  accepted; the release record is in
+  [`docs/development/release_manifest_v2.4.0.md`](docs/development/release_manifest_v2.4.0.md).
+- **Stage F (post-v2.4.0, delivered 2026-11-27, not yet tagged)** — F1 momentum
+  warm-up and guard, F2 rebalance/order events, F3 data-quality summary, F4
+  parameter help and pre-run check, F5 performance analysis, F6 strategy
+  management, F7 run comparison, plus automatic and gap-driven data backfill.
+  Each batch has its own evidence file under
+  [`docs/development/v24_evidence/`](docs/development/v24_evidence/) (`F1-*.md`
+  … `F7.md`). The working database is at schema 7 as a result of F6's
+  `MIGRATION_007`.
 
 ## Introduction
 
@@ -79,6 +89,39 @@ with the data that was *actually available* at the time.
   and metrics in SQLite; identical inputs reuse the stored run (`created=False`),
   `force` creates a new one.
 
+### Backtesting after v2.4.0 (Stage F)
+- **F1 — momentum warm-up and guard.** A momentum window is read inside that
+  market's own calendar; the run is refused at the first decision session when no
+  instrument has enough PIT history (`動能歷史不足，回測未執行`), and when history
+  runs out later the engine holds the last weights instead of inventing signals.
+  A pre-run 「資料預檢」 reports, per instrument, the required and visible
+  observation counts.
+- **F2 — rebalance and order events.** Every evaluated rebalance day and every
+  attempted order is persisted with its reason (`executed`, `skipped_below_drift`,
+  `skipped_missing_fx`, `reduced_by_cash`, …), so a flat curve can be explained
+  without re-running anything.
+- **F3 — data-quality summary.** Per-run grade (`good` / `warning` / `poor` /
+  `invalid`), score, per-asset price/FX/momentum coverage, excluded assets, stale
+  valuations and data-skipped order counts, in the report and the GUI.
+- **F4 — parameter help and pre-run check.** Labels carry the engine's units with
+  live conversions (ratio ↔ %, ratio ↔ bps), the anchor is validated per
+  rebalance frequency, warnings require confirmation, and a read-only
+  「執行前檢查」 tab lists errors, facts and warnings before anything runs.
+- **F5 — performance analysis.** Summary, benchmark comparison (beta,
+  correlation, tracking error, information ratio, up/down capture), exposure,
+  top-five drawdown episodes and 20/60-session rolling windows, all derived from
+  the stored run.
+- **F6 — strategy management.** Save the current form as a named strategy, load
+  it back (default or explicit cost model preserved), duplicate, delete, and
+  compare two definitions field by field. Deleting a strategy never deletes runs.
+- **F7 — run comparison.** Compare two stored runs side by side: metrics with
+  `right − left` differences, equity normalised to 100, quality, warnings for a
+  different base currency or benchmark, and a Markdown export.
+- **Data backfill.** 「補齊資料並重新檢查」 (before a run) downloads the whole
+  spec's window; 「補齊本次缺口」 (after a run) plans only the assets whose
+  coverage in that run is below 95 %, so a good dataset is not re-downloaded.
+  Neither button ever runs the backtest automatically.
+
 ### Data infrastructure
 - **Multi-market** — US / CN / HK / JP trading calendars (rule-based, with
   hand-maintained 2025–2026 holidays), DST-aware session closes.
@@ -89,17 +132,24 @@ with the data that was *actually available* at the time.
 - **Pipeline** — price and FX providers write through a pipeline that fills
   availability metadata, keeps a 5-session / 12-day overlap and records
   revisions instead of silently overwriting.
-- **SQLite** — 4 schema versions of additive migrations, one repository for every
-  table, WAL mode, migrations applied on connect.
+- **SQLite** — 7 schema versions of additive migrations (`MIGRATION_001`–`007`,
+  `SCHEMA_VERSION = 7`; 004 backtest runs, 005 rebalance/order events, 006 data
+  quality, 007 strategies), one repository for every table, WAL mode, migrations
+  applied on connect.
 
-### GUI (V2.4)
+### GUI (V2.4, extended in Stage F)
 - Four areas in one window, a shared worker bridge and a window registry.
-- Long tasks (analysis, estimate, backtest, history query, export) run off the
-  Tk main thread and report back through a queue.
+- Long tasks (analysis, estimate, backtest, history query, export, backfill) run
+  off the Tk main thread and report back through a queue.
 - Formatting helpers keep numbers/dates consistent and never print `0` for a
   missing value.
 - Startup is lazy: only the analysis tab is built, heavy imports load with the
   window that needs them (median cold start 1.5 s on the reference machine).
+- Backtest window tabs: 摘要, 指標, 績效分析, 滾動績效, 執行設定（唯讀）,
+  成本來源, 權益曲線, 資產走勢, 交易明細, 異常, 調倉事件, 訂單明細, 資料品質,
+  資料預檢, 執行前檢查, 參數說明, 失敗原因.
+- Child windows: 策略管理 (list, detail, load/copy/delete) with a comparison
+  window, 報告與歷史 with a 回測比較 window, and the QDII estimate window.
 
 ## System architecture
 
@@ -107,15 +157,18 @@ with the data that was *actually available* at the time.
                  Fund Analyzer (Tkinter GUI / CLI)
                               |
                  Application services  fa/application/
-             estimation.py  backtesting.py  reporting.py
+     estimation.py  backtesting.py  reporting.py  strategies.py
+     data_backfill.py (pre-run and gap-driven backfill)
                               |
    +--------------+-----------+-----------+--------------+
    |              |                       |              |
 fa/analysis/  fa/backtesting/        fa/reporting/   fa/pipeline.py
 valuation,    models, data_access,   backtest +      fund analysis
 returns,      engine, costs,         estimation      (NAV → charts)
-risk,         benchmark, metrics,    renderers
-estimators    runner
+risk,         benchmark, metrics,    renderers,
+estimators    runner, warmup,        performance,
+              momentum_observations, run_comparison
+              quality
    |              |                       |
    +--------------+-----------+-----------+
                               |
@@ -149,8 +202,8 @@ four areas:
 | :--- | :--- |
 | **基金分析** (Fund analysis) | Fund code, benchmark, risk-free rate, start date, output directory; runs the analysis and lists the produced files. Buttons: 開始分析, 盘后监控(实时预估), QDII 淨值估算, 打开综合报告, 打開輸出目錄. |
 | **QDII 估算** (QDII estimation) | Live estimation (through the application service, read-back persisted), stored estimation by `run_id`, and the history list with a fund filter. |
-| **策略回測** (Strategy backtest) | Opens the backtest window: a `StrategySpec`-shaped form, a read-only runtime panel, and result tabs for summary, metrics, cost source, equity curve/chart, trades and anomalies. |
-| **報告與歷史** (Reports & history) | Opens the history window: estimation and backtest lists, filters, a read-only preview and Markdown export. |
+| **策略回測** (Strategy backtest) | Opens the backtest window: a `StrategySpec`-shaped form with units and live conversions, a read-only runtime panel, 資料預檢, 執行前檢查 and 參數說明 tabs, and result tabs for summary, metrics, performance and rolling windows, cost source, equity curve/chart, trades, rebalance/order events, data quality, anomalies and failure reasons. |
+| **報告與歷史** (Reports & history) | Opens the history window: estimation and backtest lists, filters, a read-only preview and Markdown export, and 回測比較 (select exactly two runs) with a Markdown export of the comparison. |
 
 Behaviour worth knowing:
 
@@ -400,6 +453,48 @@ Reports go to `output/reports/<run_id>.md` and contain only values read back
 from the database, so a report is traceable to its run. The GUI backtest window
 shows the same data plus a Tk line chart of the portfolio versus the benchmark.
 
+The same flow in the GUI:
+
+| Step | Where | What happens |
+| :--- | :--- | :--- |
+| 1. Define | 策略回測 form | Units are shown on every field (`動能窗口（交易日）`, `偏離閾值（0–1）`, `傭金率（比例）`…); 即時換算 shows `0.02 = 2.00%`, `0.0005 = 5.0 bps = 0.05%`, the fixed-weight total and the anchor meaning |
+| 2. Pre-flight | 資料預檢 | Per instrument: required/visible momentum observations at the strategy anchor |
+| 3. Check | 執行前檢查 | Errors block; warnings (short period, drift 0, tiny capital) need confirmation; the 資料覆蓋（非 PIT） block shows the window with both prices **and** FX |
+| 4. Run | 執行回測 | Refused with a dialog when the period has no common price/FX window; otherwise runs on the worker thread |
+| 5. Explain | result tabs | 績效分析 / 滾動績效 / 調倉事件 / 訂單明細 / 資料品質 / 異常 |
+| 6. Repair | 資料品質 → 補齊本次缺口 | Plans only the assets below 95 % coverage in that run, downloads them, and asks for a re-run instead of re-running silently |
+
+Data for a backtest is not downloaded while it runs. The only supported way to
+obtain it is `scripts/ingest_market_data.py`, which writes through the price and
+FX pipelines:
+
+```bash
+# default universe + .NDX, two years into the working database
+python scripts/ingest_market_data.py --years 2
+# a strategy's own universe, three years, plus the benchmark and one currency
+python scripts/ingest_market_data.py --years 3 --tickers LLY,UNH,AZN,TMO \
+    --currencies USD,GBP --benchmarks .NDX
+# write somewhere else (recommended for a trial run)
+python scripts/ingest_market_data.py --years 2 --database _scratch/ingest.db
+```
+
+| Flag | Default | Meaning |
+| :--- | :--- | :--- |
+| `--tickers` | ten large caps | Comma-separated tickers in either spelling (`ROP SW` or `ROP.SW`) |
+| `--currencies` | `USD,HKD,CHF,GBP` | Foreign currencies stored against CNY |
+| `--benchmarks` | `.NDX` | Indices stored alongside; `.NDX` is written under the key `.NDX` with market US and currency USD |
+| `--years` | `2` | Calendar years requested (must be ≥ 1) |
+| `--end` | today | Last session to request |
+| `--database` | `data/database/fund_analyzer.db` | Target SQLite file |
+
+**Prices and FX are two independent windows.** A ticker can have years of prices
+and no FX at all; the backtester then records `missing-fx` for every non-CNY leg
+and never trades. Ingesting prices alone does not make a backtest tradable —
+ingest the currencies too, and add the benchmark when the strategy compares
+against an index. `--years 5` is needed for a five-year window (the
+`FA_PRICE_DEFAULT_YEARS` / `FA_FX_DEFAULT_YEARS` defaults of 2 only apply to a
+first download inside the application).
+
 Acceptance and maintenance helpers:
 
 | Script | Purpose |
@@ -408,7 +503,7 @@ Acceptance and maintenance helpers:
 | `scripts/smoke_backtest_real.py` | Short real-data run with PIT-priced fills |
 | `scripts/audit_working_db.py` | Read-only audit of the working database |
 | `scripts/audit_backtest_retention.py` | Integrity audit (no pruning policy) |
-| `scripts/ingest_market_data.py` | Documented two-year price/FX ingest through the pipelines |
+| `scripts/ingest_market_data.py` | Multi-year price / FX / benchmark ingest through the pipelines |
 | `scripts/coverage_core.py` | Stdlib statement coverage of the core modules |
 
 The full backtest specification (benchmark rules, fingerprint content, metric
@@ -446,7 +541,7 @@ fallback rather than pretending to be exact.
 ### SQLite
 
 The durable store is `data/database/fund_analyzer.db` (git-ignored; override with
-`cfg["db_path"]`). Schema version 4, additive migrations, WAL mode.
+`cfg["db_path"]`). Schema version 7, additive migrations, WAL mode.
 
 | Table group | Contents |
 | :--- | :--- |
@@ -455,6 +550,9 @@ The durable store is `data/database/fund_analyzer.db` (git-ignored; override wit
 | `market_prices`, `price_revisions`, `fx_rates`, `fx_revisions`, `official_nav` | Prices, revision ledgers, FX and the official NAV series |
 | `estimation_runs`, `estimation_inputs`, `estimation_results` | One immutable row set per estimate |
 | `strategy_backtest_runs`, `_metrics`, `_trades`, `_equity` | One immutable row set per backtest |
+| `strategy_backtest_rebalances`, `_orders` | Why each rebalance ran (or was skipped) and what each attempted order did |
+| `strategy_backtest_quality` | The data-quality report of a run |
+| `strategy_definitions` | Saved `StrategySpec` definitions (deleting one never deletes runs) |
 | `backtest_results` | Estimation-vs-official-NAV scoring |
 
 If the database cannot be opened the analysis still runs from files only; the
@@ -463,8 +561,14 @@ database is a durability layer, not a dependency.
 ## Reports and history
 
 - **Backtest reports** — a Markdown renderer shared by the CLI (`scripts/backtest_report.py`)
-  and the GUI history window; sections: identity/config, performance, costs by
-  side, equity curve, trades, anomalies, provenance.
+  and the GUI history window; sections: identity/config, performance, benchmark,
+  exposure and drawdowns, rolling windows, costs by side, equity curve, trades,
+  rebalances, orders, data quality, anomalies, provenance.
+- **Run comparison** — select exactly two runs in the history window
+  (`回測比較`) to see identity, summary, the 13 metrics with `right − left`
+  differences, equity normalised to 100, quality and warnings; the same view
+  exports as `output/reports/<left>_vs_<right>.md`. A comparison never re-runs a
+  backtest and never writes to the database.
 - **Estimation reports** — official vs estimated NAV, coverage, asset
   contributions, attribution, quality block (quarter, scope, disclosure date,
   price type, warnings, source), look-ahead status and provenance.
@@ -472,7 +576,8 @@ database is a durability layer, not a dependency.
   preview and export. Every query and export reads the stored run; nothing is
   recomputed, and a test asserts that row counts and the JSON files are unchanged
   after browsing.
-- **Exports** — `output/reports/<run_id>.md` and `<run_id>_estimate.md`.
+- **Exports** — `output/reports/<run_id>.md`, `<run_id>_estimate.md` and
+  `<left>_vs_<right>.md` (all under `output/reports/`, not the fund folder).
 
 ## Configuration
 
@@ -502,6 +607,7 @@ database is a durability layer, not a dependency.
 | `FA_BACKTEST_DECISION_LAG_MINUTES` | `30` | Minutes after the close at which that close is visible |
 | `FA_BACKTEST_EXECUTION_LAG_SESSIONS` | `1` | Sessions between decision and fill |
 | `FA_BACKTEST_FRACTIONAL_SHARES` | `1` | Allow 6-dp fractional quantities |
+| `FA_BACKTEST_AUTO_BACKFILL` | `0` | Start the pre-run backfill without the confirmation dialog when a period has no data (the backtest never runs by itself) |
 
 A `CostModel` embedded in a `StrategySpec` wins over the `FA_BACKTEST_*` cost
 defaults; the runtime values actually used are shown in the backtest window and
@@ -567,10 +673,14 @@ python -m unittest discover -s tests -t .
 python -m pytest -q          # pytest.ini limits collection to tests/
 ```
 
-- **Python 3.10** — 1,533 tests, `OK` (~250 s on the reference machine).
+- **Python 3.10** — 1,611 tests, `OK` (about 260–350 s on the reference machine;
+  `python -m unittest discover -s tests -t .`).
 - Coverage of the documented core modules: **99.4 % (704/708)**, measured with
-  `python scripts/coverage_core.py` (stdlib tracer, no `coverage` dependency);
-  the per-module table and the four remaining defensive lines are in
+  `python scripts/coverage_core.py` (stdlib tracer, no `coverage` dependency)
+  during Stage E on **2026-11-21**; the number predates the Stage F modules
+  (`momentum_observations`, `quality`, `performance`, `run_comparison`,
+  `data_backfill`, `strategies`) and has not been re-measured. The per-module
+  table and the four remaining defensive lines are in
   [`docs/development/stageE_coverage.md`](docs/development/stageE_coverage.md).
 - `python -m compileall -q fa fund_analyzer.py fund_analyzer_gui.py` passes.
 - The suite requires the project dependencies: modules that import `akshare`
@@ -581,9 +691,12 @@ Areas covered: configuration and utilities; NAV/holdings/benchmark fetching;
 indicators and risk metrics; calendars and price alignment; SQLite migrations and
 the PIT/revision queries; return calculators and portfolio valuation; QDII
 estimation end to end and its FX wiring; the backtest models, PIT access, costs,
-engine, metrics, benchmark and runner; the application services for estimation,
-backtesting and reporting; the report renderers; and the GUI worker, formatting,
-navigation, lifecycle, startup guard and view-mode tests.
+engine, metrics, benchmark, runner, momentum warm-up/observations and quality; the
+application services for estimation, backtesting, reporting, strategies and
+backfill; the report renderers, performance analysis and run comparison; and the
+GUI worker, formatting, navigation, lifecycle, startup guard, backtest form,
+performance/quality/event tabs, strategy manager, comparison window and
+view-mode tests.
 
 Verified second environment: Python 3.11.16 (conda) + pytest 9.2.0 — the same
 tests pass except `test_gui.py::…test_analysis_result_is_marshalled_to_main_thread`,
@@ -629,6 +742,20 @@ python fund_analyzer.py 005827 --benchmark HSI --benchmark-market auto --show
 python fund_analyzer.py 017436 --benchmark "" --show
 ```
 
+Two different paths use the same code:
+
+- **Fund analysis** fetches the index quote live and does **not** write it to the
+  database.
+- **Backtesting** only reads PIT rows from `market_prices`. A benchmark has to be
+  ingested first (`python scripts/ingest_market_data.py --benchmarks .NDX
+  --currencies USD --years 3`); otherwise the run records
+  `benchmark-unavailable: .NDX: 資料庫沒有任何價格紀錄`, the excess-return metrics
+  stay empty, and the report says
+  `No benchmark comparison: the requested index has no usable stored data (…)`
+  instead of pretending no benchmark was asked for. `.NDX` also needs USD FX
+  history to be converted into CNY, and the aliases `NDX`, `^NDX`, `NDX.US`,
+  `NASDAQ100` and `NASDAQ-100` are stored as `.NDX`.
+
 ## Project structure
 
 ```
@@ -636,14 +763,18 @@ fund_analyzer/
 ├── fund_analyzer.py            CLI entry point (thin shim)
 ├── fund_analyzer_gui.py        GUI entry point (owns the pythonw stderr guard)
 ├── yf_helper.py                yfinance helper, run in a child process
+├── BACKTEST_GUIDE.md           Backtest manual: parameters, data needs, common errors
 ├── fa/
-│   ├── application/            estimation.py · backtesting.py · reporting.py
+│   ├── application/            estimation · backtesting · reporting ·
+│   │                           strategies (F6) · data_backfill (pre-run and
+│   │                           gap-driven backfill)
 │   ├── analysis/               technical · risk · valuation_dates ·
 │   │                           price_alignment · nav_estimator ·
 │   │                           estimation_backtest · post_market ·
 │   │                           returns/ · valuation/
 │   ├── backtesting/            models · data_access · engine · costs ·
-│   │                           benchmark · metrics · runner
+│   │                           benchmark · metrics · runner · warmup (F1) ·
+│   │                           momentum_observations (F1) · quality (F3)
 │   ├── data/                   nav · holdings · qdii_holdings · aum ·
 │   │                           benchmark · asset_classifier · fund_info ·
 │   │                           qdii_market · fx · price_provider ·
@@ -653,22 +784,28 @@ fund_analyzer/
 │   │                           database/{connection,schema,repository}
 │   ├── gui/                    app · navigation · worker · formatting ·
 │   │                           qdii_estimate · backtest_window ·
-│   │                           history_window · post_market · crash · launcher
+│   │                           history_window · strategy_window (F6) ·
+│   │                           run_comparison_window (F7) ·
+│   │                           post_market · crash · launcher
 │   ├── models/                 asset · holding · market_data ·
 │   │                           return_result · estimation
-│   ├── reporting/              backtest_report · estimation_report
+│   ├── reporting/              backtest_report · estimation_report ·
+│   │                           performance (F5) · run_comparison (F7)
 │   ├── utils/                  logging_setup · net · cache · dates · tickers ·
 │   │                           calendar · calendars/{base,china,us,hong_kong,japan} ·
-│   │                           data_quality
+│   │                           coverage · data_quality
 │   ├── viz/                    charts · master
 │   ├── cli.py  config.py  errors.py  pipeline.py
 ├── config/backtests/           example StrategySpec files
-├── scripts/                    analysis/acceptance/maintenance helpers
-├── tests/                      54 modules, stdlib unittest
+├── scripts/                    analysis/acceptance/maintenance/packaging helpers
+│                               (ingest_market_data · backtest_report ·
+│                               coverage_core · build_*_package)
+├── tests/                      76 modules (test_*.py), stdlib unittest
 ├── docs/
 │   ├── technical_specification/V2/   design documents and specifications
-│   └── development/                  roadmap, acceptance matrix, evidence,
-│                                     release manifest, backlog
+│   └── development/                  roadmap, acceptance matrix, per-batch
+│                                     evidence (v24_evidence/), review
+│                                     records, release manifest, backlog
 ├── data/                       empty skeleton (cache, database, exports)
 ├── install.bat / install.sh · launch.vbs · requirements.txt · pytest.ini
 ```
@@ -689,10 +826,13 @@ five log files, and `python_path.txt` (optional interpreter override for
 
 | Document | Purpose |
 | :--- | :--- |
+| [`BACKTEST_GUIDE.md`](BACKTEST_GUIDE.md) | Backtest manual: parameter meanings, data needs, common errors |
 | [`docs/development/fund_analyzer_project_overview.md`](docs/development/fund_analyzer_project_overview.md) | Project overview, plan and current status (hand-off document) |
 | [`docs/development/v24_acceptance_matrix.md`](docs/development/v24_acceptance_matrix.md) | Stage 0/A/B/C/D/E acceptance matrix with per-item evidence |
-| [`docs/development/v24_evidence/`](docs/development/v24_evidence/) | Stage E evidence files and screenshots |
-| [`docs/development/stageE_coverage.md`](docs/development/stageE_coverage.md) | Per-module coverage with missing line numbers |
+| [`docs/development/v24_evidence/`](docs/development/v24_evidence/) | Acceptance evidence for every batch: V2.4 Stage A–E (`A-*.md`…`E-*.md`, screenshots) and Stage F (`F1-1.md`…`F7.md`, `F4/`–`F7/` screenshots, exported reports) |
+| [`docs/development/backtest_auto_backfill.md`](docs/development/backtest_auto_backfill.md) | Pre-run and gap-driven backfill: rules, messages, copy-database evidence, limits |
+| [`docs/development/backtest_data_coverage_fixes.md`](docs/development/backtest_data_coverage_fixes.md) | Benchmark message, pre-run coverage check and anomaly summary fixes |
+| [`docs/development/stageE_coverage.md`](docs/development/stageE_coverage.md) | Per-module coverage with missing line numbers (Stage E, 2026-11-21) |
 | [`docs/development/stageE_bt_matrix.md`](docs/development/stageE_bt_matrix.md) | BT-01…BT-14 backtest evidence matrix |
 | [`docs/development/release_manifest_v2.4.0.md`](docs/development/release_manifest_v2.4.0.md) | Tag/commit, test environment, coverage, artefact verification |
 | [`docs/development/backlog.md`](docs/development/backlog.md) | Non-blocking notes for the next developer |
