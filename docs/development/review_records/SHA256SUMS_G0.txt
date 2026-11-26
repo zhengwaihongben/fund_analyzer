@@ -1,0 +1,5 @@
+# G0 review package (source commit 273db88)
+# archive: fund_analyzer_G0_review.zip
+# previous baseline: 5d10b92
+# verify: all tracked files present except the four export-ignored review checksums; extras CHANGES_G0.diff + README_G0.txt
+c7371827381b3f4af5015bc78c8c0487cd758b844017a1e785810b9429b9d411  fund_analyzer_G0_review.zip
