@@ -25,7 +25,9 @@ Examples::
         --benchmarks .NDX --currencies USD
 
 Exit codes: 0 when every requested ticker and currency produced at least one
-bar, 1 otherwise (the per-item outcome is printed either way).
+bar, 1 otherwise (the per-item outcome is printed either way).  Benchmarks are
+auxiliary: a benchmark that cannot be fetched is reported but does not change
+the exit code, so one vendor failure on an index cannot mask a good ticker run.
 """
 
 from __future__ import annotations
@@ -61,7 +63,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--benchmarks",
         default=",".join(DEFAULT_BENCHMARKS),
-        help="comma-separated benchmark indices to store alongside the tickers",
+        help="comma-separated benchmark indices to store alongside the tickers"
+             "（空字串可關閉；不影響 exit code）",
     )
     parser.add_argument(
         "--currencies",
@@ -134,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
                     f"{series.points[0].price_date} … {series.points[-1].price_date}"
                 )
         complete = (
-            all(ticker in prices.series for ticker in requested)
+            all(ticker in prices.series for ticker in tickers)
             and all(currency in fx.series for currency in currencies)
         )
         for benchmark in benchmarks:

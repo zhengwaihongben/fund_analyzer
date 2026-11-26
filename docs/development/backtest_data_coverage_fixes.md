@@ -152,23 +152,40 @@ production DB 前後 SHA-256 相同。
   `benchmark .NDX: market=US currency=USD`，若該幣別沒有匯率也會提示。
 * 沒有把新浪等即時報價寫進資料庫；PIT 語意仍由 `available_at` 決定。
 
-實測（暫存庫 `_ndx_scratch.db`，2025-11-26 … 2026-11-26）：
+實測（暫存庫，2023-11-27 … 2026-11-25，`--years 3`）：
 
 ```
-prices: downloads=1 inserted=251 updated=0 revisions=0
-  .NDX: 251 bars 2025-11-26 … 2026-11-25 [US/USD]
+window: 2023-11-26 … 2026-11-25
+prices: downloads=1 inserted=753 updated=0 revisions=0
+  .NDX: 753 bars 2023-11-27 … 2026-11-25 [US/USD]
+fx: downloads=1 inserted=778 updated=0 revisions=0
+  USD: 778 rates 2023-11-27 … 2026-11-25
   benchmark .NDX: market=US currency=USD
+EXIT=0
 ```
+
+另外做過 1 年 smoke（`--years 1`，251 bars，2025-11-26 … 2026-11-25），
+只證明路徑可用；要覆蓋 2024-06-15 起的回測需要上面 3 年窗口。
 
 `.NDX` 以 USD 計價，人民幣換算仍需要 USD 匯率；補齊前基準曲線在缺匯率的
 交易日會留空並記 `benchmark-missing-fx`，這是既有規則，不是新缺陷。
+
+**exit code（P2-1）**：`--benchmarks` 預設仍是 `.NDX`，但 `complete` 只要求
+`--tickers` 與 `--currencies`；指數抓不到只印警告（
+`benchmark .NDX: 沒有寫入任何價格紀錄`），不會讓一次成功的股票/FX 匯入
+回傳 1。help 也註明 `--benchmarks ""` 可關閉。
 
 ## 測試（修改 4）
 
 | 檔案 | 覆蓋 |
 | --- | --- |
-| `tests/test_ingest_market_data.py`（5） | `.NDX → ^NDX`、`NIM → US`、預設與逗號 list、`--benchmarks` 併入 `PriceRequest` |
+| `tests/test_ingest_market_data.py`（9） | `.NDX → ^NDX`、`NIM → US`、預設與逗號 list、`--benchmarks` 併入 `PriceRequest`、benchmark 失敗不影響 exit code |
 | `tests/test_backtest_benchmark.py::BenchmarkIndexTests`（2） | 以 `.NDX`/US/USD 種子資料得到完整 levels、無 `benchmark-unavailable`、進入 `equity_curve` |
+
+驗證（本批）：全量 **`Ran 1572 tests in 316.969s OK`**（Python 3.10.9）；
+`compileall` 0；`git diff --check` 0；production DB 前後 SHA-256 相同
+（`4E00F246…5BBF545`）。1561 → 1572 的 +11 就是
+`test_ingest_market_data` 9 個加 `BenchmarkIndexTests` 2 個。
 
 ## 尚未處理（後續修改項）
 

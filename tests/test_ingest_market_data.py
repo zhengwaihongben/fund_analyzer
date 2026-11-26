@@ -23,7 +23,9 @@ from unittest import mock
 from fa.data.qdii_market import candidate_symbols, normalise_currency
 from fa.data.price_pipeline import PriceUpdateOutcome
 from fa.data.fx_pipeline import FxUpdateOutcome
+from fa.models.market_data import FxSeries, PriceSeries
 from fa.utils.calendars import normalise_exchange
+from tests.fixtures.backtesting import price_point
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -102,6 +104,35 @@ class RequestTests(unittest.TestCase):
     def test_the_window_starts_from_the_requested_end(self) -> None:
         args = ingest.parse_args(["--years", "2", "--end", "2026-11-25"])
         self.assertEqual(args.end, date(2026, 11, 25))
+
+    def test_a_missing_benchmark_does_not_change_the_exit_code(self) -> None:
+        day = date(2024, 1, 2)
+        price = PriceSeries.from_points(
+            "LLY", [price_point(day, 500.0, ticker="LLY")],
+            market="US", currency="USD", source="fixture")
+        rate = FxSeries.from_bars(
+            "USD", [price_point(day, 7.1, ticker="USD", market="FX", currency="CNY")],
+            source="fixture", base_currency="CNY")
+
+        def fake_prices(request, repository):
+            return PriceUpdateOutcome(series={"LLY": price})
+
+        def fake_fx(request, repository):
+            return FxUpdateOutcome(series={"USD": rate})
+
+        buffer = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ingest.db"
+            with mock.patch.object(ingest, "update_prices", fake_prices), \
+                    mock.patch.object(ingest, "update_fx", fake_fx), \
+                    redirect_stdout(buffer):
+                code = ingest.main([
+                    "--tickers", "LLY", "--benchmarks", ".NDX",
+                    "--currencies", "USD", "--years", "1",
+                    "--end", "2024-01-02", "--database", str(path),
+                ])
+        self.assertEqual(code, 0)
+        self.assertIn("benchmark .NDX", buffer.getvalue())
 
 
 if __name__ == "__main__":
