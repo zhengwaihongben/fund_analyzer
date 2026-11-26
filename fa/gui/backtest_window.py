@@ -672,6 +672,12 @@ class BacktestWindow(tk.Toplevel):
         quality_scroll = ttk.Scrollbar(quality_frame, orient="vertical",
                                        command=self.quality_tree.yview)
         self.quality_tree.configure(yscrollcommand=quality_scroll.set)
+        # Pack the gap button first so a short window cannot hide it.
+        self.gap_button = ttk.Button(
+            quality_frame, text="補齊本次缺口",
+            command=self.start_gap_backfill)
+        self.gap_button.pack(side="bottom", anchor="w", padx=6, pady=4)
+        self.gap_button.state(["disabled"])
         self.quality_tree.pack(side="left", fill="both", expand=True)
         quality_scroll.pack(side="right", fill="y")
         self.notebook.add(quality_frame, text="資料品質")
@@ -1111,6 +1117,65 @@ class BacktestWindow(tk.Toplevel):
         self.status_var.set(
             "已補齊，請重新按執行回測" if result.ok else result.summary_text())
 
+    def start_gap_backfill(self) -> None:
+        """Backfill only the assets this finished run was short of."""
+        if self._closed or self.result is None:
+            return
+        if self.worker.is_running:
+            return
+        if self.repository_path is None:
+            self.status_var.set("未指定資料庫，無法補齊")
+            return
+        now = time.monotonic()
+        if now - self._backfill_at < 30.0:
+            self.status_var.set("補齊間隔過短，請稍後再試")
+            return
+        try:
+            plan = backfill_service.plan_backfill_for_run(self.result.run)
+        except Exception as exc:
+            self.status_var.set(f"無法判定缺口：{exc}")
+            return
+        if plan.skip_reason:
+            self.status_var.set(plan.skip_reason)
+            return
+        body = ("\n".join(plan.plan.describe())
+                + "\n\n原因：\n" + "\n".join(plan.reasons)
+                + "\n\n這會寫入 production DB；新回測會有新的 fingerprint。"
+                "\n\n仍要繼續嗎？")
+        if not messagebox.askyesno("補齊本次缺口", body):
+            self.status_var.set("已取消：未補齊資料")
+            return
+        self._backfill_at = now
+        self.gap_button.state(["disabled"])
+        self.status_var.set("補齊中…")
+        self.worker.submit(
+            _backfill_job,
+            plan.plan,
+            self.repository_path,
+            on_result=self._on_gap_backfill_result,
+            on_progress=self._on_progress,
+        )
+
+    def _on_gap_backfill_result(self, ok: bool, payload: Any) -> None:
+        if self._closed:
+            return
+        if not ok or payload is None:
+            self.gap_button.state(["!disabled"])
+            self.status_var.set(
+                f"資料補齊失敗：{payload}；請檢查資料庫狀態")
+            return
+        result = payload
+        self.last_backfill = result
+        # Market data changed on disk; the run's own quality stays untouched.
+        self.last_coverage = None
+        self._coverage_key = None
+        self.status_var.set(
+            "已補齊，請重新按執行回測" if result.ok else result.summary_text())
+        self.notebook.select(self.quality_frame)
+        self.quality_summary.insert(
+            "end", "\n" + "\n".join(backfill_lines(result)) + "\n")
+        self.gap_button.state(["!disabled"])
+
     # -- preflight ----------------------------------------------------
     def start_preflight(self) -> None:
         """Run the read-only data preflight in the shared worker.
@@ -1368,6 +1433,7 @@ class BacktestWindow(tk.Toplevel):
                      self.drawdown_tree, self.rolling_tree):
             tree.delete(*tree.get_children())
         self.quality_summary.delete("1.0", "end")
+        self.gap_button.state(["disabled"])
         self._draw_chart(([], []))
 
     def render(self, result: service.BacktestRunResult) -> None:
@@ -1417,6 +1483,7 @@ class BacktestWindow(tk.Toplevel):
         rows = quality_rows(run)
         self.quality_tree.delete(*self.quality_tree.get_children())
         self.quality_summary.delete("1.0", "end")
+        self.gap_button.state(["disabled"])
         if quality is None or not rows:
             self.quality_tree.insert(
                 "", "end", values=("（此回測沒有資料品質紀錄）",))
@@ -1441,9 +1508,36 @@ class BacktestWindow(tk.Toplevel):
                                      "skipped_missing_fx",
                                      "skipped_invalid_price")),
         ]
+        gap_line = self._gap_line(run)
+        if gap_line is not None:
+            lines.append(gap_line)
         self.quality_summary.insert("end", "\n".join(lines) + "\n")
         for row in rows:
             self.quality_tree.insert("", "end", values=tuple(row))
+
+    def _gap_line(self, run: BacktestRun) -> str | None:
+        """Enable the gap button for this run, or explain why not."""
+        try:
+            plan = backfill_service.plan_backfill_for_run(run)
+        except Exception as exc:  # a broken spec must not break the render
+            self.gap_button.state(["disabled"])
+            return f"缺口：無法判定（{exc}）"
+        if plan.skip_reason:
+            self.gap_button.state(["disabled"])
+            return f"缺口：{plan.skip_reason}"
+        self.gap_button.state(["!disabled"])
+        parts: list[str] = []
+        for ticker in plan.deficient:
+            detail = ""
+            for reason in plan.reasons:
+                prefix = f"{ticker}："
+                if reason.startswith(prefix):
+                    detail = reason[len(prefix):]
+                    break
+            parts.append(f"{ticker}（{detail}）" if detail else ticker)
+        if plan.benchmark_missing:
+            parts.append(f"{plan.plan.benchmark}（沒有基準價格資料）")
+        return "缺口：" + "；".join(parts)
 
     def _fill_performance(self, run: BacktestRun) -> None:
         """F5: summary + benchmark + exposure in one tree, drawdowns below."""

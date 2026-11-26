@@ -78,22 +78,23 @@ production DB。
 
 | 檔案 | 變更 |
 | --- | --- |
-| `fa/application/data_backfill.py` | 新增：計畫、執行、結果與摘要文字。 |
+| `fa/application/data_backfill.py` | 新增：計畫、執行、結果與摘要文字；缺口判定 `gap_tickers()`、`RunBackfillPlan`、`plan_backfill_for_run()`；`run_backfill()` 的 `repository_path` 改為必填；部分失敗文字。 |
 | `fa/application/backtesting.py` | 基準別名、幣別與正規化；`run_strategy()` 防禦性正規化。 |
 | `fa/config.py` | `BACKTEST_AUTO_BACKFILL`。 |
-| `fa/gui/backtest_window.py` | 硬性攔截、補齊按鈕與流程、覆蓋快取失效、`_backfill_job`。 |
+| `fa/gui/backtest_window.py` | 硬性攔截、補齊按鈕與流程、覆蓋快取失效、`_backfill_job`；資料品質分頁的「補齊本次缺口」與 `_gap_line()`。 |
 | `fa/gui/formatting.py` | `backfill_lines()`。 |
-| `tests/test_data_backfill.py` | 新增 14 項服務測試。 |
-| `tests/test_gui_backtest_view.py` | 新增 7 項 `BackfillGateTests`；測試 fixture 改為每個測試自己的臨時 DB。 |
+| `tests/test_data_backfill.py` | 服務測試：計畫、執行、缺口計畫、路徑守衛、部分失敗文字。 |
+| `tests/test_gui_backtest_view.py` | `BackfillGateTests`、`GapBackfillTests`；測試 fixture 改為每個測試自己的臨時 DB。 |
 | `scripts/check_backfill_live.py` | 複製 production DB 後實測補齊與回測的證據腳本。 |
 
 ## 4. 測試
 
 | 測試 | 數量 | 內容 |
 | --- | --- | --- |
-| `tests.test_data_backfill` | 14 | 計畫（equal / momentum）、別名、去重、驗證、呼叫順序、repository 關閉、部分失敗、空計畫、摘要文字。 |
+| `tests.test_data_backfill` | 23 | 計畫（equal / momentum）、別名、去重、驗證、呼叫順序、repository 關閉、部分失敗、空計畫、摘要文字、缺口計畫（TMO 71.88%、無缺口、缺基準、動能 warm-up、universe 順序、無 quality）、`repository_path` 守衛、部分失敗不誤稱「未變更」。 |
 | `BackfillGateTests` | 7 | 空 DB 攔截且不建立回測、部分標的取消、補齊成功後重查、失敗保留快取、30 秒節流、auto 模式、`^NDX → .NDX`。 |
-| 全量 | 1593 | `Ran 1593 tests in 268.633s OK`（改動前的基線）；改動後 `Ran 1593 tests in 165.316s OK`。 |
+| `GapBackfillTests` | 5 | invalid → 按鈕可用且顯示「缺口：TMO」；warning 無缺口 → 停用；確認後只提交 TMO 計畫；失敗訊息與按鈕恢復；未指定 DB 時不呼叫 service。 |
+| 全量 | 1607 | `Ran 1607 tests in 307.358s OK`。 |
 
 改動後的完整驗證：見 §6。
 
@@ -126,15 +127,69 @@ MaxDD −33.60%。`missing-fx` / `missing-price` 全數消失，是本次問題�
 
 ## 6. 驗證
 
-* 目標套件：`tests.test_data_backfill tests.test_gui_backtest_view` →
-  `Ran 68 tests in 45.524s OK`（正規化前後各跑一次）。
-* 全量：`Ran 1593 tests in 165.316s OK`。
+* 目標套件：`tests.test_data_backfill` → `Ran 23 tests in 0.017s OK`；
+  `tests.test_gui_backtest_view` → `Ran 59 tests in 49.689s OK`。
+* 全量：`Ran 1607 tests in 307.358s OK`。
 * `python -m compileall -q fa tests scripts fund_analyzer.py fund_analyzer_gui.py` → 0。
 * `git diff --check` → 0。
-* production DB SHA-256 在測試前後相同：`8A25E758E4C671453AF8A6B50B077C99F0C71ABBFB9CBD23335E9232E4100904`。
+* production DB 在測試期間沒有被寫入：`strategy_backtest_runs` 維持 20 筆
+  （最新仍是 14:49 的 `020c8450…`）。套件跑完時資料庫有 1 筆新 `estimation_runs`
+  （40 → 41，時間 22:51:27），那是使用者當時正在跑的 GUI 估算，不是測試；
+  `data/database/fund_analyzer.db` 之後的內容雜湊因此與上一批的基線不同，
+  這是預期的人工使用，不是測試副作用。
 * 複製 DB 實測：見 §5；證據腳本可重跑，會先刪除舊複製檔。
 
-## 7. 已知限制
+## 7. 回測後補齊（依 run 的 quality 找缺口）
+
+第一版只有「執行前補齊整個 spec」一顆按鈕：使用者跑完 `TMO` 缺 28% 價格的回測後，
+唯一補救是重抓整個 universe（LLY/JNJ/MRK/.NDX），既浪費頻寬又會讓 fingerprint 不必要地改變。
+第二版把「這場回測真正的缺口」變成計畫，只抓缺的那幾檔。
+
+### 判定規則
+
+`plan_backfill_for_run(run)` 讀 `run.quality.assets`，以下任一成立即列入缺口（門檻 0.95）：
+
+* `excluded_reason == "no_pit_price"`；
+* `price_coverage < 0.95`；
+* `fx_coverage is not None and fx_coverage < 0.95`；
+* `momentum_coverage is not None and momentum_coverage < 0.95`。
+
+`grade == "warning"` 但每個覆蓋都 ≥ 0.95（只有 stale 估值）時，按鈕維持停用，
+因為補齊無法把它推到 `good`。`tickers` 依 `spec.universe` 順序排列，
+`currencies` 只收這些標的與基準的幣別（排除 CNY），動能策略的 `start`
+會往前推到 `warmup_start`，最後再減 7 天邊界緩衝。
+基準只在 `benchmark-unavailable` 異常存在時才加入計畫。
+
+### 流程與訊息
+
+* 資料品質分頁底部有「補齊本次缺口」；`_fill_quality()` 顯示
+  「缺口：TMO（價格覆蓋 71.88% < 95%）」或停用的原因。
+* 確認框列出下載標的、幣別、期間與原因，並說明會寫入 production DB、
+  新回測會有新 fingerprint。
+* 成功：狀態「已補齊，請重新按執行回測」，品質摘要附加補齊結果；**不會自動重跑**，
+  也不會改寫這場回測的 quality。
+* 失敗：狀態「資料補齊失敗：…；請檢查資料庫狀態」，按鈕恢復可用。
+* 未指定 `repository_path` 時直接拒絕（「未指定資料庫，無法補齊」），
+  不會落回 production DB（P1-A）。
+
+### 限制
+
+* 資料源可能只能回到 2024-11-18（TMO 501 根）；按鈕只能重新請求，不能變出更早的歷史，
+  因此補齊後仍應看實際覆蓋率。
+* stale 估值來自各市場休市不同步，補齊不會消除它，`grade` 可能仍是 `warning`。
+* 補齊會產生 revision 與新 fingerprint；既有 run 仍可讀，但不會被新回測重用。
+* 與執行前的「補齊資料並重新檢查」共用 `_backfill_job`/`run_backfill`，差別只在計畫來源。
+
+### 測試
+
+`RunBackfillPlanTests`（7）：只規劃缺的 TMO 且 `start = spec.start - 7d`、
+warning 無缺口時給 `NO_GAP_TEXT`、缺基準時加入 `.NDX`、動能缺口從 warm-up 起算、
+universe 順序、計畫不含 runtime、沒有 quality 時不可補。
+`RepositoryGuardTests`（2）：`repository_path` 必填；部分失敗不可聲稱「未變更」。
+`GapBackfillTests`（5）：按鈕啟停、缺口文字、確認後只提交 TMO 計畫、
+失敗訊息、未指定 DB 不呼叫 service。
+
+## 8. 已知限制
 
 1. 補齊只下載價格與 FX；不含 GBp 正規化（另行處理）。
 2. 補齊會更新既有價格，產生 revision 與新的 fingerprint；舊回測紀錄仍可讀，
@@ -144,3 +199,6 @@ MaxDD −33.60%。`missing-fx` / `missing-price` 全數消失，是本次問題�
 5. `stale-valuation` 不會被補齊消除，因為它是各市場交易日不同步，不是缺資料。
 6. 自動補齊（`FA_BACKTEST_AUTO_BACKFILL`）仍會顯示 `無法回測` 對話框說明原因，
    只是不需要再按一次按鈕。
+7. 「補齊本次缺口」只依 `run.quality` 判定，品質紀錄缺失或全部覆蓋 ≥ 95% 時停用；
+   它不會修改 spec、不會移動 `start`、也不會自動重跑。
+8. 缺口補齊後，該場回測的 quality 仍是舊值；要看到新覆蓋率必須重新執行回測。

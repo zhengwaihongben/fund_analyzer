@@ -8,11 +8,13 @@ recomputes numbers fails here.
 from __future__ import annotations
 
 import gc
+import json
 import shutil
 import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import time
@@ -20,10 +22,16 @@ import tkinter as tk
 from datetime import date
 
 from fa.application import backtesting as service
+from fa.application.backtesting import spec_to_json
+from fa.application import data_backfill as backfill_service
 from fa.data.fx_pipeline import FxUpdateOutcome
 from fa.data.price_pipeline import PriceUpdateOutcome
 from fa.backtesting import run_backtest
-from fa.backtesting.models import BacktestSpecError
+from fa.backtesting.models import (
+    AssetQuality,
+    BacktestSpecError,
+    DataQualityReport,
+)
 from fa.data.database.repository import Repository
 from fa.gui import backtest_window as window_module
 from fa.gui.backtest_window import (
@@ -982,6 +990,91 @@ class BackfillGateTests(_TkCase):
         self.window.entries["benchmark"].insert(0, "^NDX")
         spec = self.window.form_values().to_spec()
         self.assertEqual(spec.benchmark, ".NDX")
+
+
+class GapBackfillTests(_TkCase):
+    """The post-run button fetches only this run's deficient assets."""
+
+    def setUp(self):
+        super().setUp()
+        self.window.universe_text.delete("1.0", "end")
+        self.window.universe_text.insert("1.0", "LLY,US,USD\nTMO,US,USD")
+
+    def _asset(self, ticker, *, priced=160, stale=0):
+        return AssetQuality(
+            ticker=ticker, market="US", currency="USD", sessions=160,
+            priced_sessions=priced, fx_sessions=160, fx_covered_sessions=160,
+            stale_valuations=stale, price_coverage=priced / 160,
+            fx_coverage=1.0)
+
+    def _quality(self, *, tmo_priced=115, grade="invalid", stale=0):
+        return DataQualityReport(
+            grade=grade, score=72.0, price_coverage=0.9, fx_coverage=1.0,
+            momentum_coverage=None,
+            assets=(self._asset("LLY"), self._asset("TMO", priced=tmo_priced,
+                                                    stale=stale)))
+
+    def _run(self, **kwargs):
+        spec = self.window.form_values().to_spec()
+        return SimpleNamespace(
+            spec_json=json.dumps(spec_to_json(spec)),
+            quality=self._quality(**kwargs), anomalies=())
+
+    def _plan(self):
+        return backfill_service.RunBackfillPlan(
+            plan=backfill_service.BackfillPlan(
+                tickers=("TMO",), benchmark=None, currencies=("USD",),
+                start=date(2025, 1, 6), end=date(2025, 2, 28)),
+            deficient=("TMO",),
+            reasons=("TMO：價格覆蓋 71.88% < 95%",),
+            benchmark_missing=False)
+
+    def test_an_invalid_run_enables_the_button_and_names_the_gap(self):
+        self.window._fill_quality(self._run())
+        self.assertNotIn("disabled", self.window.gap_button.state())
+        text = self.window.quality_summary.get("1.0", "end")
+        self.assertIn("缺口：TMO", text)
+        self.assertIn("71.88%", text)
+
+    def test_a_warning_without_gaps_keeps_the_button_disabled(self):
+        self.window._fill_quality(self._run(tmo_priced=160, grade="warning"))
+        self.assertIn("disabled", self.window.gap_button.state())
+        self.assertIn(backfill_service.NO_GAP_TEXT,
+                      self.window.quality_summary.get("1.0", "end"))
+
+    def test_confirming_submits_only_the_gap_plan(self):
+        self.window.result = SimpleNamespace(run=self._run())
+        plan = self._plan()
+        with mock.patch.object(window_module.backfill_service,
+                               "plan_backfill_for_run", return_value=plan), \
+                mock.patch.object(self.window.worker, "submit") as submitted:
+            self.window.start_gap_backfill()
+        submitted.assert_called_once()
+        args = submitted.call_args.args
+        self.assertIs(args[0], window_module._backfill_job)
+        self.assertEqual(args[1].tickers, ("TMO",))
+        self.assertEqual(args[2], self.window.repository_path)
+
+    def test_a_failure_reports_the_database_state(self):
+        self.window.gap_button.state(["disabled"])
+        self.window._on_gap_backfill_result(False, "boom")
+        self.assertEqual(self.window.status_var.get(),
+                         "資料補齊失敗：boom；請檢查資料庫狀態")
+        self.assertNotIn("disabled", self.window.gap_button.state())
+
+    def test_without_a_repository_the_service_is_never_called(self):
+        other = BacktestWindow(self.root, repository_path=None)
+        try:
+            other.result = SimpleNamespace(run=self._run())
+            with mock.patch.object(window_module.backfill_service,
+                                   "plan_backfill_for_run") as planner, \
+                    mock.patch.object(other.worker, "submit") as submitted:
+                other.start_gap_backfill()
+            self.assertFalse(planner.called)
+            self.assertFalse(submitted.called)
+            self.assertEqual(other.status_var.get(), "未指定資料庫，無法補齊")
+        finally:
+            other.close(timeout=0.5)
 
 
 if __name__ == "__main__":

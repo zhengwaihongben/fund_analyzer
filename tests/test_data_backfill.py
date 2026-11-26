@@ -2,19 +2,28 @@
 """Backfill planning and execution (no network: updaters are injected)."""
 from __future__ import annotations
 
+import json
 import unittest
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from fa.application import data_backfill as module
-from fa.application.backtesting import normalise_benchmark, benchmark_currency
+from fa.application.backtesting import (
+    benchmark_currency,
+    normalise_benchmark,
+    spec_to_json,
+)
 from fa.backtesting.models import (
+    AssetQuality,
+    DataQualityReport,
     Instrument,
     RebalanceRule,
     StrategySpec,
     Weighting,
 )
+from fa.backtesting.warmup import plan_warmup, strategy_anchor
 from fa.data.fx_pipeline import FxUpdateOutcome
 from fa.data.price_pipeline import PriceUpdateOutcome
 
@@ -173,7 +182,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.fx_calls[0].currencies, ["USD", "HKD"])
         self.assertTrue(any("network down" in message
                             for message in result.messages))
-        self.assertIn("資料補齊失敗", result.summary_text())
+        self.assertIn("資料補齊部分失敗", result.summary_text())
 
     def test_an_empty_plan_opens_nothing(self):
         plan = module.BackfillPlan(tickers=(), benchmark=None,
@@ -201,6 +210,134 @@ class RunTests(unittest.TestCase):
                                          fx_updater=self._fx)
         self.assertFalse(result.ok)
         self.assertIn("LLY：下載失敗（timeout）", result.messages)
+
+
+class RunBackfillPlanTests(unittest.TestCase):
+    """The post-run button only fetches the assets this run was short of."""
+
+    def _asset(self, ticker, *, sessions=160, priced=160, fx_covered=160,
+               momentum=None, stale=0, excluded=None):
+        fx_sessions = 160
+        return AssetQuality(
+            ticker=ticker,
+            market="US",
+            currency="USD",
+            sessions=sessions,
+            priced_sessions=priced,
+            fx_sessions=fx_sessions,
+            fx_covered_sessions=fx_covered,
+            momentum_required=momentum[0] if momentum else None,
+            momentum_visible=momentum[1] if momentum else None,
+            stale_valuations=stale,
+            excluded_reason=excluded,
+            price_coverage=priced / sessions,
+            fx_coverage=fx_covered / fx_sessions,
+            momentum_coverage=(min(1.0, momentum[1] / momentum[0])
+                               if momentum else None),
+        )
+
+    def _run(self, spec, assets, *, grade="invalid", anomalies=()):
+        quality = DataQualityReport(
+            grade=grade, score=72.0, price_coverage=1.0, fx_coverage=1.0,
+            momentum_coverage=None, assets=tuple(assets))
+        return SimpleNamespace(
+            spec_json=json.dumps(spec_to_json(spec)), quality=quality,
+            anomalies=tuple(anomalies))
+
+    def test_only_the_deficient_ticker_is_planned(self):
+        spec = equal_spec(universe=(
+            Instrument("LLY", "US", "USD"), Instrument("TMO", "US", "USD")))
+        run = self._run(spec, [self._asset("LLY"), self._asset("TMO", priced=115)],
+                        grade="invalid")
+        plan = module.plan_backfill_for_run(run)
+        self.assertEqual(plan.deficient, ("TMO",))
+        self.assertEqual(plan.plan.tickers, ("TMO",))
+        self.assertEqual(plan.plan.start, spec.start - timedelta(days=7))
+        self.assertIn("TMO：價格覆蓋 71.88% < 95%", plan.reasons)
+        self.assertIsNone(plan.skip_reason)
+
+    def test_a_warning_without_gaps_is_not_actionable(self):
+        spec = equal_spec(universe=(Instrument("LLY", "US", "USD"),))
+        run = self._run(spec, [self._asset("LLY", stale=13)], grade="warning")
+        plan = module.plan_backfill_for_run(run)
+        self.assertEqual(plan.skip_reason, module.NO_GAP_TEXT)
+        self.assertTrue(plan.plan.is_empty)
+        self.assertEqual(plan.deficient, ())
+
+    def test_a_missing_benchmark_is_added_to_the_plan(self):
+        spec = equal_spec(universe=(Instrument("LLY", "US", "USD"),),
+                          benchmark="NDX")
+        run = self._run(
+            spec, [self._asset("LLY")], grade="warning",
+            anomalies=("benchmark-unavailable: .NDX: 資料庫沒有任何價格紀錄",))
+        plan = module.plan_backfill_for_run(run)
+        self.assertTrue(plan.benchmark_missing)
+        self.assertEqual(plan.plan.benchmark, ".NDX")
+        self.assertEqual(plan.plan.tickers, ())
+        self.assertIn(".NDX：沒有基準價格資料", plan.reasons)
+        self.assertEqual(plan.plan.currencies, ("USD",))
+
+    def test_momentum_gaps_start_before_the_warmup_window(self):
+        spec = momentum_spec()
+        instrument = Instrument("LLY", "US", "USD")
+        warmup = plan_warmup(spec, instrument, anchor=strategy_anchor(spec))
+        run = self._run(spec, [self._asset("LLY", momentum=(21, 10))],
+                        grade="poor")
+        plan = module.plan_backfill_for_run(run)
+        self.assertEqual(plan.deficient, ("LLY",))
+        self.assertEqual(plan.plan.start,
+                         warmup.warmup_start - timedelta(days=7))
+        self.assertIn("LLY：動能覆蓋 47.62% < 95%", plan.reasons)
+
+    def test_deficient_tickers_keep_the_universe_order(self):
+        spec = equal_spec(universe=(
+            Instrument("LLY", "US", "USD"), Instrument("JNJ", "US", "USD"),
+            Instrument("TMO", "US", "USD")))
+        run = self._run(spec, [self._asset("TMO", priced=120),
+                               self._asset("LLY", priced=120),
+                               self._asset("JNJ")], grade="poor")
+        plan = module.plan_backfill_for_run(run)
+        self.assertEqual(plan.deficient, ("LLY", "TMO"))
+        self.assertEqual(plan.plan.currencies, ("USD",))
+
+    def test_the_plan_carries_no_runtime_and_parses_the_stored_spec(self):
+        spec = equal_spec(universe=(Instrument("LLY", "US", "USD"),))
+        run = self._run(spec, [self._asset("LLY", priced=120)])
+        plan = module.plan_backfill_for_run(run)
+        payload = json.loads(run.spec_json)
+        self.assertIn("universe", payload)
+        self.assertEqual(set(vars(plan)), {
+            "plan", "deficient", "reasons", "benchmark_missing", "skip_reason"})
+
+    def test_missing_quality_is_not_a_gap(self):
+        spec = equal_spec(universe=(Instrument("LLY", "US", "USD"),))
+        run = SimpleNamespace(spec_json=json.dumps(spec_to_json(spec)),
+                              quality=None, anomalies=())
+        plan = module.plan_backfill_for_run(run)
+        self.assertEqual(plan.skip_reason, module.NO_QUALITY_TEXT)
+        self.assertTrue(plan.plan.is_empty)
+
+
+class RepositoryGuardTests(unittest.TestCase):
+    def test_run_backfill_requires_an_explicit_path(self):
+        plan = module.BackfillPlan(tickers=("LLY",), benchmark=None,
+                                   currencies=(), start=START, end=END)
+        with self.assertRaises(ValueError):
+            module.run_backfill(plan, repository_path=None)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            module.run_backfill(plan, repository_path="   ")  # type: ignore[arg-type]
+
+    def test_a_partial_failure_does_not_claim_nothing_changed(self):
+        plan = module.BackfillPlan(tickers=("LLY",), benchmark=None,
+                                   currencies=(), start=START, end=END)
+        result = module.BackfillResult(
+            plan=plan,
+            prices=PriceUpdateOutcome(series={}, inserted=6, updated=2),
+            messages=("LLY：下載失敗（timeout）",), ok=False)
+        text = result.summary_text()
+        self.assertIn("資料補齊部分失敗", text)
+        self.assertIn("已寫入 6 筆", text)
+        self.assertNotIn("未變更既有資料", text)
 
 
 class FormattingTests(unittest.TestCase):
