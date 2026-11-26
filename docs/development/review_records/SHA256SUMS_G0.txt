@@ -1,5 +1,6 @@
-# G0 review package (source commit 273db88)
+# G0 review package (source commit 312b2ce)
 # archive: fund_analyzer_G0_review.zip
 # previous baseline: 5d10b92
-# verify: all tracked files present except the four export-ignored review checksums; extras CHANGES_G0.diff + README_G0.txt
-c7371827381b3f4af5015bc78c8c0487cd758b844017a1e785810b9429b9d411  fund_analyzer_G0_review.zip
+# archive = git archive HEAD minus the four export-ignored checksums, plus README_G0.txt, CHANGES_G0.diff, PACKAGE_README.md
+# verified: 393 tracked, 4 export-ignored (listed above), 3 companions, 0 mismatch
+8d15248b3e21c784f806d188c80ba555502f804914d5b8439b540d00a5401e77  fund_analyzer_G0_review.zip
