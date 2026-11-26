@@ -124,7 +124,7 @@ with the data that was *actually available* at the time.
 
 ### Data infrastructure
 - **Multi-market** — US / CN / HK / JP trading calendars (rule-based, with
-  hand-maintained 2025–2026 holidays), DST-aware session closes.
+  hand-maintained 2023–2026 holidays), DST-aware session closes.
 - **Multi-asset** — equity, ETF, bond ETF, cash and FX return calculators.
 - **Point-in-time prices and FX** — `available_at` publication instants,
   `availability_source`, revision ledger and `prices_as_of()` / `fx_as_of()`
@@ -334,7 +334,7 @@ excluded and reported as uncovered weight.
 
 Trade dates are resolved in **Asia/Shanghai** (before 15:00 = today, after =
 next China trading day), and target/base dates follow the China trading calendar
-(weekends and the 2025–2026 statutory holidays), never `today − 1 day`.
+(weekends and the 2023–2026 statutory holidays), never `today − 1 day`.
 
 Key output fields (`<code>_qdii_estimate.json`):
 
@@ -400,7 +400,7 @@ the archive endpoint, which is unreachable from many networks.
 falls back to the name, otherwise stays `standard`; `qdii` forces the estimate,
 `standard` disables it.
 
-**Known limits:** the holiday table covers 2025–2026 (other years warn and fall
+**Known limits:** the holiday table covers 2023–2026 (other years warn and fall
 back to weekends); adjusted close is used as the price proxy (fees are not
 modelled); bonds, cash and funds inside the portfolio count as uncovered weight;
 the disclosed filing date is an estimate; supported assets are stocks, ETFs and
@@ -515,7 +515,7 @@ definitions, acceptance evidence) is in
 ### Calendars and markets
 
 Rule-based calendars for US, CN, HK and JP markets: weekends plus a
-hand-maintained 2025–2026 holiday table, DST-aware session closes, and a
+hand-maintained 2023–2026 holiday table, DST-aware session closes, and a
 `FallbackCalendar` (weekends only) that is flagged whenever it is used. Other
 venues have no reliable holiday source in this project, so they degrade to the
 fallback rather than pretending to be exact.

@@ -5,7 +5,7 @@ were confirmed by the lead at m06904; delivery evidence for each sub-stage lives
 in §13 (2.1), §14 (2.2), §15 (2.3), §16 (2.4) and §17 (2.5).
 
 Provenance: work order m06736 ("按照這份描述開始開發 stage 2，完全採用建議");
-evidence in [V2.3.1 Stage 2 audit](../development/V2.3.1_stage2_audit.md);
+evidence in [V2.3.1 Stage 2 audit](../../development/V2.3.1_stage2_audit.md);
 schema rules in [04_database_schema](04_database_schema.md);
 time-model invariants in
 [08_v231_data_foundation](08_v231_data_foundation.md) §2.

@@ -62,7 +62,7 @@
 | G0-A02 | 文件結構 | `docs/guides/document_index.md` 存在且連結 0 破損 |
 | G0-A03 | 引用同步 | `README.md`、`BACKTEST_GUIDE.md`、打包腳本不再引用舊路徑 |
 | G0-A04 | 資料基線 | 證據含 §2 G0-3 的全部欄位，且與 `scripts/audit_data_coverage.py` 輸出一致 |
-| G0-A05 | 缺口實驗 | 價格與匯率各有 ≥ 8 個代碼/幣別的比較表，並得出缺口型態結論 |
+| G0-A05 | 缺口實驗 | 價格涵蓋資料庫全部代碼（目前 11 個）的比較表；匯率涵蓋資料庫全部幣別（目前 3 個：USD / GBP / CHF）；兩者都要得出缺口型態結論 |
 | G0-A06 | 不動程式 | `git diff` 不含 `fa/`、`tests/`、schema 變更 |
 
 ## 4. 已知限制（不阻擋 G0 通過，但必須記錄）

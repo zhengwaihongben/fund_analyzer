@@ -7,8 +7,8 @@ Scope: everything the strategy backtest and the estimation validation need in
 order to answer *"what did the system know at time T?"* — nothing about the
 backtest engine itself.
 
-Inputs to this spec: [V2.3.0 codebase audit](../development/V2.3_codebase_audit.md),
-[V2.3.0 historical data audit](../development/V2.3_historical_data_audit.md),
+Inputs to this spec: [V2.3.0 codebase audit](../../development/V2.3_codebase_audit.md),
+[V2.3.0 historical data audit](../../development/V2.3_historical_data_audit.md),
 [04_database_schema](04_database_schema.md), [03_market_calendar_and_alignment](03_market_calendar_and_alignment.md).
 
 ---

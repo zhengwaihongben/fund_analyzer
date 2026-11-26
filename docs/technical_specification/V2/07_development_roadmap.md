@@ -286,7 +286,7 @@ work) and by a live `000369` run that upgraded the working database in place.
 
 **Stage 2 — FX pipeline: Stages 2.0–2.5 done (2026-11-18).**
 Stage 2.0 delivered the audit
-([`../development/V2.3.1_stage2_audit.md`](../development/V2.3.1_stage2_audit.md))
+([`../development/V2.3.1_stage2_audit.md`](../../development/V2.3.1_stage2_audit.md))
 and the design
 ([`09_v231_stage2_fx_pipeline.md`](09_v231_stage2_fx_pipeline.md)). Measured
 facts: a Yahoo FX daily bar is stamped at `00:00 Europe/London` of its trading

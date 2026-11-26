@@ -1,8 +1,8 @@
 # Usage
 
 How to run Fund Analyzer from the GUI or the command line. Installation and the
-analysis reference live in the [README](../README.md); backtest commands are in
-the README section [Strategy backtesting](../README.md#strategy-backtesting).
+analysis reference live in the [README](../../README.md); backtest commands are in
+the README section [Strategy backtesting](../../README.md#strategy-backtesting).
 
 
 ## GUI (recommended)
