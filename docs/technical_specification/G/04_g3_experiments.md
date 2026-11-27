@@ -170,7 +170,8 @@ count_experiments_for_version
 * 失敗政策：
   * `stop_on_error`：第一個失敗後，其餘 `pending` 標為 `skipped`。
   * `continue_on_error`：繼續執行；最終狀態 `completed_with_warnings`。
-* 取消：`cancel`（`threading.Event`）在變體邊界檢查；已完成的保留，
+* 取消：`cancel_experiment()` 只接受 `ready`／`running`，其餘狀態丟
+  `ExperimentFrozen`；實驗內部的 `cancel`（`threading.Event`）在變體邊界檢查；已完成的保留，
   其餘 `cancelled`，實驗狀態 `cancelled`。
 * 結束狀態：全成功 `completed`；有失敗但政策允許 `completed_with_warnings`；
   全部失敗 `failed`；使用者取消 `cancelled`。
@@ -183,7 +184,8 @@ count_experiments_for_version
 * `metrics` 直接取自 `run.metrics.as_dict()`，不重算。
 * `quality_grade` 取自 `run.quality.grade`（沒有品質紀錄時 `None`）。
 * `anomaly_count = len(run.anomalies)`。
-* 排序：預設依 `selection_metric` 由好到壞；`max_drawdown`、
+* 排序：預設依 `selection_metric` 由好到壞；`max_drawdown` 以負值儲存，
+  因此「越接近 0 越好」等同「越大越好」，不列入 `LOWER_IS_BETTER`；只有
   `total_costs_base` 屬「越低越好」；缺值一律排在最後。
 * `descending=False` 會把已排序區塊反轉（缺值仍在最後）。
 
@@ -216,7 +218,7 @@ count_experiments_for_version
 `list_experiments`、`replace_experiment_plan`、`update_experiment_status`、
 `list_experiment_runs`、`update_experiment_run`、
 `count_experiments_for_strategy`、`count_experiments_for_version`、
-`delete_draft_experiment`。
+`delete_draft_experiment`（同時支援沒有任何組合列的 `failed` 實驗）。
 
 * `load_experiment`/`list_experiments` 會附帶 `total_variants`、
   `completed_variants`、`failed_variants` 三個子查詢欄位。

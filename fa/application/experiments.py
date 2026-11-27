@@ -40,7 +40,7 @@ from fa.data.database.repository import Repository
 DEFAULT_DATABASE = backtesting_service.DEFAULT_DATABASE
 
 EXPERIMENT_STATUSES = (
-    "draft", "preflight", "ready", "running", "completed",
+    "draft", "ready", "running", "completed",
     "completed_with_warnings", "failed", "cancelled",
 )
 VARIANT_STATUSES = (
@@ -66,7 +66,10 @@ SELECTION_METRICS = (
     "cagr", "annualised_vol", "sharpe", "sortino", "max_drawdown", "calmar",
     "turnover", "hit_rate", "exposure", "cost_drag", "total_costs_base",
 )
-LOWER_IS_BETTER = frozenset({"max_drawdown", "total_costs_base"})
+# ``max_drawdown`` is stored as a negative number (e.g. -0.236), so "closer to
+# zero is better" already means "higher is better"; only genuinely lower-is-
+# better cost metrics belong here.
+LOWER_IS_BETTER = frozenset({"total_costs_base"})
 DEFAULT_SELECTION_METRIC = "sharpe"
 MIN_MOMENTUM_WINDOW = 20
 MAX_RUNS_LIMIT = 200
@@ -671,9 +674,12 @@ def update_experiment(experiment_id: str, *, name: str | None = None,
             max_runs if max_runs is not None else row["max_runs"])
         new_policy = _normalise_policy(
             policy if policy is not None else row["policy"])
-        new_benchmark = (backtesting_service.normalise_benchmark(benchmark)
-                         if benchmark else
-                         row.get("benchmark"))
+        if benchmark is None:
+            new_benchmark = row.get("benchmark")
+        elif not benchmark.strip():
+            new_benchmark = None  # an explicit empty string clears the benchmark
+        else:
+            new_benchmark = backtesting_service.normalise_benchmark(benchmark)
         if parameter_space is not None:
             space = _normalise_space(tuple(parameter_space))
         else:
@@ -729,8 +735,11 @@ def _check_variant(variant: VariantPlan, *, benchmark: str | None,
         elif not coverage.complete:
             warnings.append(f"{prefix}：部分標的缺資料")
     if benchmark:
-        if repository.price_date_range(benchmark) is None:
-            errors.append(f"{prefix}：基準 {benchmark} 沒有價格資料")
+        first, last = repository.price_date_range(benchmark)
+        if first is None or last is None:
+            warnings.append(
+                f"{prefix}：基準 {benchmark} 沒有價格資料（回測會標記 "
+                "benchmark-unavailable）")
     if spec.weighting == Weighting.MOMENTUM:
         try:
             preflight = backtesting_service.preflight_momentum(
@@ -746,7 +755,7 @@ def _check_variant(variant: VariantPlan, *, benchmark: str | None,
             plan = plan_warmup(spec, instrument, anchor=anchor)
         except Exception:  # noqa: BLE001 - warm-up is informational here
             continue
-        if plan.coverage == CALENDAR_FALLBACK:
+        if plan.coverage.status == CALENDAR_FALLBACK:
             warnings.append(
                 f"{prefix}：{instrument.ticker} 的日曆未收錄（僅按週末判斷）")
             break
@@ -906,11 +915,20 @@ def run_experiment(experiment_id: str, *,
 
 def cancel_experiment(experiment_id: str, *,
                       repository_path: str | Path | None = None) -> Experiment:
-    """Mark pending variants cancelled and the experiment cancelled."""
+    """Mark pending variants cancelled and the experiment cancelled.
+
+    Only a ``ready`` or ``running`` experiment can be cancelled; anything else
+    (draft, completed, failed, cancelled) is refused with ``ExperimentFrozen`` so
+    a finished batch cannot be relabelled.
+    """
     with _repository(repository_path) as repository:
         row = repository.load_experiment(str(experiment_id))
         if row is None:
             raise ExperimentNotFound(f"找不到實驗: {experiment_id}")
+        status = str(row.get("status") or "")
+        if status not in ("ready", "running"):
+            raise ExperimentFrozen(
+                f"只有可執行或執行中的實驗可以取消（目前 {status}）")
         for item in repository.list_experiment_runs(str(experiment_id)):
             if item["status"] == "pending":
                 repository.update_experiment_run(
@@ -984,6 +1002,16 @@ def experiment_results(experiment_id: str, *,
                 anomaly_count=anomaly_count,
                 error=item.get("error"),
             ))
+    return _rank_results(results, metric, descending)
+
+
+def _rank_results(results: list[ExperimentResult], metric: str,
+                  descending: bool) -> list[ExperimentResult]:
+    """Rank results by ``metric``, best first; missing values always last.
+
+    ``max_drawdown`` is stored as a negative ratio, so "closer to zero" is simply
+    "larger"; only genuinely cost-like metrics are marked lower-is-better.
+    """
     higher_better = metric not in LOWER_IS_BETTER
 
     def key(result: ExperimentResult) -> tuple[int, float]:
@@ -1006,13 +1034,14 @@ def experiment_results(experiment_id: str, *,
 
 def delete_experiment(experiment_id: str, *,
                       repository_path: str | Path | None = None) -> None:
-    """Delete a draft experiment; completed or running ones are refused."""
+    """Delete a draft (or a variant-less failed) experiment; others are refused."""
     with _repository(repository_path) as repository:
         row = repository.load_experiment(str(experiment_id))
         if row is None:
             raise ExperimentNotFound(f"找不到實驗: {experiment_id}")
         if not repository.delete_draft_experiment(str(experiment_id)):
-            raise ExperimentFrozen("只有尚未預檢的 draft 實驗可以刪除")
+            raise ExperimentFrozen(
+                "只有尚未預檢的 draft 或沒有任何組合的 failed 實驗可以刪除")
 
 
 def count_experiments_for_strategy(strategy_id: str, *,

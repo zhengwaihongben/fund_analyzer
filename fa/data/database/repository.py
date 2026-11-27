@@ -2511,12 +2511,17 @@ class Repository:
         return int(row["n"] or 0)
 
     def delete_draft_experiment(self, experiment_id: str) -> bool:
-        """Delete a draft with no variants; anything else is refused."""
+        """Delete a draft or a variant-less failed experiment.
+
+        A ``failed`` experiment with no variant rows can be removed so a broken
+        definition does not accumulate; anything with variants (or any other
+        status) is refused.
+        """
         try:
             with self._conn:
                 cursor = self._conn.execute(
                     "DELETE FROM research_experiments "
-                    "WHERE experiment_id = ? AND status = 'draft' "
+                    "WHERE experiment_id = ? AND status IN ('draft', 'failed') "
                     "AND NOT EXISTS (SELECT 1 FROM research_experiment_runs r "
                     "                 WHERE r.experiment_id = "
                     "                       research_experiments.experiment_id)",

@@ -7,6 +7,7 @@ import threading
 import unittest
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from fa.application import experiments as service
@@ -33,7 +34,7 @@ class RunCase(unittest.TestCase):
         self.version_id = saved.current_version_id
 
     def create(self, *, policy="continue_on_error", start=None, end=None,
-               threshold_values=(0.0, 0.05), max_runs=10):
+               threshold_values=(0.0, 0.05), max_runs=10, benchmark=None):
         definition = service.ExperimentDefinition(
             name="drift sweep",
             objective="",
@@ -42,6 +43,7 @@ class RunCase(unittest.TestCase):
             evaluation_end=end or date(2025, 2, 28),
             parameter_space=(service.ParameterAxis(
                 service.AXIS_DRIFT_THRESHOLD, threshold_values),),
+            benchmark=benchmark,
             selection_metric="sharpe",
             max_runs=max_runs,
             policy=policy,
@@ -58,6 +60,64 @@ class RunCase(unittest.TestCase):
 
 
 class PreflightTests(RunCase):
+    def test_a_missing_benchmark_is_only_a_warning(self) -> None:
+        """P2-3: no benchmark rows must not block the experiment."""
+        real = Repository.price_date_range
+
+        def fake(repository, ticker, *, market=None):
+            if str(ticker) == ".NDX":
+                return (None, None)
+            return real(repository, ticker, market=market)
+
+        with mock.patch.object(Repository, "price_date_range", fake):
+            experiment = self.ready(benchmark=".NDX")
+        self.assertEqual(experiment.status, "ready")
+        warnings = experiment.preflight["warnings"]
+        self.assertTrue(any("基準 .NDX 沒有價格資料" in message
+                            for message in warnings), warnings)
+
+    def test_an_uncovered_calendar_produces_a_warning(self) -> None:
+        """P2-1: CalendarCoverage is an object; compare its status field."""
+        from types import SimpleNamespace
+
+        experiment = self.create()
+        plan = service.plan_experiment(experiment.experiment_id,
+                                       repository_path=self.path)
+        variant = plan.variants[0]
+        fallback = SimpleNamespace(
+            coverage=SimpleNamespace(status=service.CALENDAR_FALLBACK),
+            warmup_start=date(2024, 12, 1))
+        with mock.patch.object(service, "plan_warmup", return_value=fallback):
+            errors, warnings = service._check_variant(
+                variant, benchmark=None, repository_path=self.path,
+                repository=self.repository)
+        self.assertEqual(errors, [])
+        self.assertTrue(any("日曆未收錄" in message for message in warnings),
+                        warnings)
+
+    def test_cancelling_a_finished_experiment_is_refused(self) -> None:
+        """P2-2: only ready/running may be cancelled."""
+        experiment = self.ready()
+        service.run_experiment(experiment.experiment_id,
+                              repository_path=self.path)
+        with self.assertRaises(service.ExperimentFrozen):
+            service.cancel_experiment(experiment.experiment_id,
+                                      repository_path=self.path)
+        draft = self.create()
+        with self.assertRaises(service.ExperimentFrozen):
+            service.cancel_experiment(draft.experiment_id,
+                                      repository_path=self.path)
+
+    def test_a_variant_less_failed_experiment_can_be_deleted(self) -> None:
+        experiment = self.create()
+        self.repository.update_experiment_status(
+            experiment.experiment_id, status="failed")
+        service.delete_experiment(experiment.experiment_id,
+                                  repository_path=self.path)
+        with self.assertRaises(service.ExperimentNotFound):
+            service.get_experiment(experiment.experiment_id,
+                                   repository_path=self.path)
+
     def test_preflight_marks_ready_and_writes_pending_variants(self) -> None:
         experiment = self.ready()
         self.assertEqual(experiment.status, "ready")
@@ -183,11 +243,45 @@ class ResultTests(RunCase):
                               repository_path=self.path)
         results = service.experiment_results(
             experiment.experiment_id, repository_path=self.path,
-            sort_by="max_drawdown", descending=False)
+            sort_by="max_drawdown")
         values = [item.metrics.get("max_drawdown") for item in results]
-        # Lower is better for drawdown: the ranked block must be ascending.
+        # Drawdown is stored as a negative number: closer to zero is better, so
+        # the default (best-first) order must be descending.
         present = [value for value in values if value is not None]
-        self.assertEqual(present, sorted(present))
+        self.assertEqual(present, sorted(present, reverse=True))
+
+
+class RankingTests(RunCase):
+    """P1: the ranking direction per metric, without touching the database."""
+
+    @staticmethod
+    def _result(variant: int, **metrics: float) -> SimpleNamespace:
+        return SimpleNamespace(
+            variant_no=variant, params={}, status="completed",
+            run_id=f"r{variant}", quality_grade=None, anomaly_count=0,
+            error=None, metrics=dict(metrics))
+
+    def test_the_shallowest_drawdown_ranks_first(self) -> None:
+        rows = [self._result(1, max_drawdown=-0.30),
+                self._result(2, max_drawdown=-0.05),
+                self._result(3, max_drawdown=-0.15)]
+        ordered = service._rank_results(rows, "max_drawdown", True)
+        self.assertEqual([item.variant_no for item in ordered], [2, 3, 1])
+
+    def test_costs_stay_lower_is_better(self) -> None:
+        rows = [self._result(1, total_costs_base=900.0),
+                self._result(2, total_costs_base=100.0),
+                self._result(3, total_costs_base=500.0)]
+        ordered = service._rank_results(rows, "total_costs_base", True)
+        self.assertEqual([item.variant_no for item in ordered], [2, 3, 1])
+
+    def test_missing_values_sort_last_both_ways(self) -> None:
+        rows = [self._result(1, sharpe=None), self._result(2, sharpe=0.5),
+                self._result(3, sharpe=1.5)]
+        best = service._rank_results(rows, "sharpe", True)
+        worst = service._rank_results(rows, "sharpe", False)
+        self.assertEqual([item.variant_no for item in best], [3, 2, 1])
+        self.assertEqual([item.variant_no for item in worst], [2, 3, 1])
 
     def test_failed_variants_appear_with_their_error(self) -> None:
         experiment = self.ready(policy="stop_on_error")
