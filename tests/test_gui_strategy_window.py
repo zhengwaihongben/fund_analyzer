@@ -277,3 +277,89 @@ class SourceTests(unittest.TestCase):
         source = Path(strategy_module.__file__).read_text(encoding="utf-8")
         for forbidden in ("import sqlite3", "Repository(", "from fa.data"):
             self.assertNotIn(forbidden, source)
+
+
+class VersionWindowTests(_TkCase):
+    def _two_version_strategy(self, name="Alpha"):
+        saved = service.create_strategy(
+            _fixed_spec(), name, repository_path=self.db_path)
+        changed = _fixed_spec().__class__(**{
+            **_fixed_spec().__dict__, "drift_threshold": 0.5})
+        service.update_strategy(saved.strategy_id, changed,
+                                repository_path=self.db_path)
+        return saved.strategy_id
+
+    def test_the_list_shows_version_columns(self):
+        self.assertEqual(len(LIST_COLUMNS), 7)
+        self.assertIn("版本", LIST_COLUMNS)
+        self.assertIn("版本數", LIST_COLUMNS)
+
+    def test_version_history_lists_every_version(self):
+        strategy_id = self._two_version_strategy()
+        manager = self.manager()
+        manager.tree.selection_set(strategy_id)
+        manager._open_detail()
+        rows = manager.version_tree.get_children()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(manager.version_tree.item(rows[0], "values")[0], "v1")
+        self.assertEqual(manager.version_tree.item(rows[1], "values")[0], "v2")
+
+    def test_loading_a_version_reaches_the_form(self):
+        strategy_id = self._two_version_strategy()
+        versions = service.list_versions(strategy_id, repository_path=self.db_path)
+        window = self.window()
+        window.load_version(versions[0].version_id)
+        self.assertEqual(window.entries["drift_threshold"].get(), "0.02")
+        self.assertEqual(window._strategy_version_id, versions[0].version_id)
+
+    def test_running_a_version_loads_without_auto_running(self):
+        strategy_id = self._two_version_strategy()
+        versions = service.list_versions(strategy_id, repository_path=self.db_path)
+        window = self.window()
+        window._run_version(versions[0].version_id)
+        self.assertEqual(window._strategy_version_id, versions[0].version_id)
+        self.assertIsNone(window.result)
+
+    def test_restore_version_moves_the_pointer(self):
+        strategy_id = self._two_version_strategy()
+        versions = service.list_versions(strategy_id, repository_path=self.db_path)
+        manager = self.manager()
+        manager.tree.selection_set(strategy_id)
+        manager._open_detail()
+        manager.version_tree.selection_set(versions[0].version_id)
+        manager.restore_version_selected()
+        self.assertIn("已還原為 v3", manager.status_var.get())
+
+    def test_comparing_two_versions_opens_the_comparison_window(self):
+        strategy_id = self._two_version_strategy()
+        versions = service.list_versions(strategy_id, repository_path=self.db_path)
+        manager = self.manager()
+        manager.tree.selection_set(strategy_id)
+        manager._open_detail()
+        manager.version_tree.selection_set(
+            versions[0].version_id, versions[1].version_id)
+        manager.compare_versions_selected()
+        self.assertIsNotNone(manager._comparison_window)
+        fields = [manager._comparison_window.tree.item(row, "values")[0]
+                  for row in manager._comparison_window.tree.get_children()]
+        self.assertIn("drift_threshold", fields)
+
+    def test_delete_with_a_linked_run_is_refused(self):
+        saved = service.create_strategy(
+            _fixed_spec(), "Alpha", repository_path=self.db_path)
+        with __import__("sqlite3").connect(self.db_path) as conn:
+            conn.execute(
+                "INSERT INTO strategy_backtest_runs (run_id, spec_id, "
+                "model_version, start_date, end_date, base_currency, "
+                "universe_json, spec_json, costs_json, data_fingerprint, "
+                "look_ahead_status, created_at, strategy_version_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("run-1", "s1", "2.3.2", "2025-01-06", "2025-12-31", "CNY",
+                 "[]", "{}", "{}", "f" * 64, "unknown",
+                 "2026-01-01T00:00:00+00:00", saved.current_version_id))
+        manager = self.manager()
+        manager.tree.selection_set(saved.strategy_id)
+        manager.delete_selected()
+        self.assertIn("不能刪除", manager.status_var.get())
+        self.assertEqual(
+            len(service.list_strategies(repository_path=self.db_path)), 1)

@@ -235,6 +235,14 @@ class LegacyRunCompatibilityTests(unittest.TestCase):
             with conn:
                 conn.execute("DROP TABLE strategy_backtest_rebalances")
                 conn.execute("DROP TABLE strategy_backtest_orders")
+                # Remove the artefacts of migrations 007–009 so re-upgrading
+                # below re-creates them cleanly (no duplicate ALTER columns).
+                conn.execute("DROP TABLE IF EXISTS strategy_versions")
+                conn.execute("DROP TABLE IF EXISTS data_update_runs")
+                conn.execute("DROP TABLE IF EXISTS strategy_definitions")
+                conn.execute(
+                    "ALTER TABLE strategy_backtest_runs "
+                    "DROP COLUMN strategy_version_id")
                 conn.execute("DELETE FROM schema_version WHERE version = 5")
                 conn.execute("DELETE FROM schema_version WHERE version >= 6")
         finally:

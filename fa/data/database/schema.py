@@ -14,7 +14,7 @@ run inside the same transaction as the SQL body.
 from __future__ import annotations
 
 #: Current schema version, i.e. the highest applied migration.
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 MIGRATION_001 = """
 CREATE TABLE IF NOT EXISTS funds (
@@ -449,6 +449,41 @@ CREATE INDEX IF NOT EXISTS idx_data_update_runs_requested
     ON data_update_runs (requested_at DESC);
 """
 
+#: G2 append-only strategy versioning.  Every existing definition becomes v1
+#: (deterministic id ``v1-<strategy_id>``) and its ``current_version_id`` is set;
+#: old backtest runs keep ``strategy_version_id`` NULL.  Additive only — 001–008
+#: are untouched and nothing else is back-filled.
+MIGRATION_009 = """
+CREATE TABLE IF NOT EXISTS strategy_versions (
+    version_id   TEXT PRIMARY KEY,
+    strategy_id  TEXT NOT NULL
+                 REFERENCES strategy_definitions(strategy_id) ON DELETE CASCADE,
+    version_no   INTEGER NOT NULL CHECK (version_no >= 1),
+    spec_json    TEXT NOT NULL,
+    note         TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    UNIQUE (strategy_id, version_no)
+);
+
+CREATE INDEX IF NOT EXISTS idx_strategy_versions_strategy
+    ON strategy_versions (strategy_id, version_no DESC);
+
+ALTER TABLE strategy_definitions
+    ADD COLUMN current_version_id TEXT;
+
+ALTER TABLE strategy_backtest_runs
+    ADD COLUMN strategy_version_id TEXT;
+
+INSERT OR IGNORE INTO strategy_versions
+    (version_id, strategy_id, version_no, spec_json, note, created_at)
+SELECT 'v1-' || strategy_id, strategy_id, 1, spec_json, '', created_at
+FROM strategy_definitions;
+
+UPDATE strategy_definitions
+SET current_version_id = 'v1-' || strategy_id
+WHERE current_version_id IS NULL;
+"""
+
 #: Ordered migrations; append new versions, never edit old ones.
 MIGRATIONS: list[tuple[int, str]] = [
     (1, MIGRATION_001),
@@ -459,6 +494,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (6, MIGRATION_006),
     (7, MIGRATION_007),
     (8, MIGRATION_008),
+    (9, MIGRATION_009),
 ]
 
 #: Per-version column additions applied before the SQL body.

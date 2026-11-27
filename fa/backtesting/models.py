@@ -971,6 +971,10 @@ class BacktestRun:
     #: F3 diagnostic stored next to the run.  It is an output, never an input:
     #: it does not participate in ``data_fingerprint`` or ``run_id``.
     quality: "DataQualityReport | None" = None
+    #: G2: which ``strategy_versions.version_id`` produced this run, or ``None``
+    #: for a pre-G2 run.  Metadata only — it never enters ``data_fingerprint``
+    #: or ``run_id``, and it is not rewritten when an identical run is reused.
+    strategy_version_id: str | None = None
 
     def __post_init__(self) -> None:
         for name in ("run_id", "spec_id", "model_version", "data_fingerprint"):
@@ -1005,6 +1009,8 @@ class BacktestRun:
                 "BacktestRun.quality 必須是 DataQualityReport 或 None")
         if not self.equity_curve:
             raise BacktestSpecError("BacktestRun.equity_curve 不可為空")
+        version_id = str(self.strategy_version_id or "").strip() or None
+        object.__setattr__(self, "strategy_version_id", version_id)
         status = str(self.look_ahead_status or "").strip().lower()
         object.__setattr__(self, "look_ahead_status", status)
         if not isinstance(self.created_at, datetime) or self.created_at.tzinfo is None:

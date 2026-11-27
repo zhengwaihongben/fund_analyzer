@@ -1350,8 +1350,8 @@ class Repository:
                         (run_id, spec_id, model_version, start_date, end_date,
                          base_currency, universe_json, spec_json, costs_json,
                          data_fingerprint, look_ahead_status, created_at,
-                         anomalies_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         anomalies_json, strategy_version_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         run.run_id,
@@ -1367,6 +1367,7 @@ class Repository:
                         run.look_ahead_status,
                         iso_utc(run.created_at),
                         json.dumps(list(run.anomalies), ensure_ascii=False),
+                        getattr(run, "strategy_version_id", None),
                     ),
                 )
                 self._conn.execute(
@@ -1635,6 +1636,7 @@ class Repository:
             rebalances=rebalances,
             orders=orders,
             quality=quality,
+            strategy_version_id=row["strategy_version_id"],
         )
 
     def _load_backtest_quality(self, run_id: str) -> Any:
@@ -1736,7 +1738,7 @@ class Repository:
             rows = self._conn.execute(
                 """
                 SELECT strategy_id, name, description, spec_json,
-                       created_at, updated_at
+                       created_at, updated_at, current_version_id
                 FROM strategy_definitions
                 ORDER BY updated_at DESC, strategy_id
                 """
@@ -1751,6 +1753,7 @@ class Repository:
                 "spec_json": row["spec_json"],
                 "created_at": _as_dt(row["created_at"]),
                 "updated_at": _as_dt(row["updated_at"]),
+                "current_version_id": row["current_version_id"],
             }
             for row in rows
         ]
@@ -1761,7 +1764,7 @@ class Repository:
             row = self._conn.execute(
                 """
                 SELECT strategy_id, name, description, spec_json,
-                       created_at, updated_at
+                       created_at, updated_at, current_version_id
                 FROM strategy_definitions
                 WHERE strategy_id = ?
                 """,
@@ -1778,6 +1781,7 @@ class Repository:
             "spec_json": row["spec_json"],
             "created_at": _as_dt(row["created_at"]),
             "updated_at": _as_dt(row["updated_at"]),
+            "current_version_id": row["current_version_id"],
         }
 
     def insert_strategy(self, strategy_id: str, name: str, description: str,
@@ -1848,7 +1852,237 @@ class Repository:
             raise DatabaseError(f"刪除策略失敗: {exc}") from exc
         return cursor.rowcount > 0
 
-    # -- G1: data update log ---------------------------------------------------
+    # -- G2: append-only strategy versions ------------------------------------
+    def create_strategy_with_version(
+        self,
+        *,
+        strategy_id: str,
+        name: str,
+        description: str,
+        spec_json: str,
+        version_id: str,
+        created_at: datetime,
+        note: str = "",
+    ) -> None:
+        """Insert a definition and its v1 row in one transaction."""
+        try:
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO strategy_definitions
+                        (strategy_id, name, description, spec_json,
+                         created_at, updated_at, current_version_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(strategy_id),
+                        str(name),
+                        str(description),
+                        str(spec_json),
+                        iso_utc(_required_dt(created_at, "created_at")),
+                        iso_utc(_required_dt(created_at, "created_at")),
+                        str(version_id),
+                    ),
+                )
+                self._conn.execute(
+                    """
+                    INSERT INTO strategy_versions
+                        (version_id, strategy_id, version_no, spec_json,
+                         note, created_at)
+                    VALUES (?, ?, 1, ?, ?, ?)
+                    """,
+                    (
+                        str(version_id),
+                        str(strategy_id),
+                        str(spec_json),
+                        str(note),
+                        iso_utc(_required_dt(created_at, "created_at")),
+                    ),
+                )
+        except sqlite3.IntegrityError as exc:
+            if "UNIQUE" in str(exc):
+                raise StrategyNameTaken(str(name)) from exc
+            raise DatabaseError(f"新增策略版本失敗: {exc}") from exc
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"新增策略版本失敗: {exc}") from exc
+
+    def update_strategy_metadata(
+        self,
+        strategy_id: str,
+        *,
+        name: str,
+        description: str,
+        updated_at: datetime,
+    ) -> bool:
+        """Update only name/description/updated_at; never spec or version."""
+        try:
+            with self._conn:
+                cursor = self._conn.execute(
+                    """
+                    UPDATE strategy_definitions
+                       SET name = ?, description = ?, updated_at = ?
+                     WHERE strategy_id = ?
+                    """,
+                    (
+                        str(name),
+                        str(description),
+                        iso_utc(_required_dt(updated_at, "updated_at")),
+                        str(strategy_id),
+                    ),
+                )
+        except sqlite3.IntegrityError as exc:
+            if "UNIQUE" in str(exc):
+                raise StrategyNameTaken(str(name)) from exc
+            raise DatabaseError(f"更新策略名稱失敗: {exc}") from exc
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"更新策略名稱失敗: {exc}") from exc
+        return cursor.rowcount > 0
+
+    def append_strategy_version(
+        self,
+        *,
+        version_id: str,
+        strategy_id: str,
+        version_no: int,
+        spec_json: str,
+        note: str,
+        created_at: datetime,
+        current_updated_at: datetime,
+    ) -> None:
+        """Insert a new version and move the definition's current pointer."""
+        try:
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO strategy_versions
+                        (version_id, strategy_id, version_no, spec_json,
+                         note, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(version_id),
+                        str(strategy_id),
+                        int(version_no),
+                        str(spec_json),
+                        str(note),
+                        iso_utc(_required_dt(created_at, "created_at")),
+                    ),
+                )
+                self._conn.execute(
+                    """
+                    UPDATE strategy_definitions
+                       SET spec_json = ?, current_version_id = ?, updated_at = ?
+                     WHERE strategy_id = ?
+                    """,
+                    (
+                        str(spec_json),
+                        str(version_id),
+                        iso_utc(_required_dt(current_updated_at, "current_updated_at")),
+                        str(strategy_id),
+                    ),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise DatabaseError(f"新增策略版本失敗: {exc}") from exc
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"新增策略版本失敗: {exc}") from exc
+
+    def list_strategy_versions(self, strategy_id: str) -> list[dict]:
+        """Every version of one strategy, oldest first."""
+        try:
+            rows = self._conn.execute(
+                """
+                SELECT version_id, strategy_id, version_no, spec_json,
+                       note, created_at
+                FROM strategy_versions
+                WHERE strategy_id = ?
+                ORDER BY version_no ASC
+                """,
+                (str(strategy_id),),
+            ).fetchall()
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"讀取策略版本失敗: {exc}") from exc
+        return [
+            {
+                "version_id": row["version_id"],
+                "strategy_id": row["strategy_id"],
+                "version_no": int(row["version_no"]),
+                "spec_json": row["spec_json"],
+                "note": row["note"] or "",
+                "created_at": _as_dt(row["created_at"]),
+            }
+            for row in rows
+        ]
+
+    def load_strategy_version(self, version_id: str) -> dict | None:
+        """One version (``None`` when the id is unknown)."""
+        try:
+            row = self._conn.execute(
+                """
+                SELECT version_id, strategy_id, version_no, spec_json,
+                       note, created_at
+                FROM strategy_versions
+                WHERE version_id = ?
+                """,
+                (str(version_id),),
+            ).fetchone()
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"讀取策略版本失敗: {exc}") from exc
+        if row is None:
+            return None
+        return {
+            "version_id": row["version_id"],
+            "strategy_id": row["strategy_id"],
+            "version_no": int(row["version_no"]),
+            "spec_json": row["spec_json"],
+            "note": row["note"] or "",
+            "created_at": _as_dt(row["created_at"]),
+        }
+
+    def count_runs_for_strategy(self, strategy_id: str) -> int:
+        """Number of runs that reference any version of this strategy."""
+        try:
+            row = self._conn.execute(
+                """
+                SELECT COUNT(*) AS n
+                FROM strategy_backtest_runs r
+                JOIN strategy_versions v ON v.version_id = r.strategy_version_id
+                WHERE v.strategy_id = ?
+                """,
+                (str(strategy_id),),
+            ).fetchone()
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"統計策略回測失敗: {exc}") from exc
+        return int(row["n"] or 0)
+
+    def count_runs_for_version(self, version_id: str) -> int:
+        """Number of runs that reference one specific version."""
+        try:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM strategy_backtest_runs "
+                "WHERE strategy_version_id = ?",
+                (str(version_id),),
+            ).fetchone()
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"統計版本回測失敗: {exc}") from exc
+        return int(row["n"] or 0)
+
+    def delete_strategy_with_versions(self, strategy_id: str) -> bool:
+        """Delete versions then the definition (runs are never touched)."""
+        try:
+            with self._conn:
+                self._conn.execute(
+                    "DELETE FROM strategy_versions WHERE strategy_id = ?",
+                    (str(strategy_id),),
+                )
+                cursor = self._conn.execute(
+                    "DELETE FROM strategy_definitions WHERE strategy_id = ?",
+                    (str(strategy_id),),
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"刪除策略失敗: {exc}") from exc
+        return cursor.rowcount > 0
+
+
     def save_data_update_run(self, record: Any) -> None:
         """Append one row to ``data_update_runs``.
 

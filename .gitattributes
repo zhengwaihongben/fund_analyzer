@@ -15,3 +15,5 @@ docs/development/review_records/SHA256SUMS_F7.txt export-ignore
 docs/development/review_records/SHA256SUMS_gap_backfill.txt export-ignore
 fund_analyzer_G1_review.zip export-ignore
 docs/development/review_records/SHA256SUMS_G1.txt export-ignore
+fund_analyzer_G2_review.zip export-ignore
+docs/development/review_records/SHA256SUMS_G2.txt export-ignore

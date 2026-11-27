@@ -151,7 +151,7 @@ class Migration008OnBaselineTests(unittest.TestCase):
         _upgrade_to(self.path, 8)
         self.assertEqual(self.before_version, 7)
         self.assertEqual(_version(self.path), 8)
-        self.assertEqual(SCHEMA_VERSION, 8)
+        self.assertEqual(SCHEMA_VERSION, 9)
 
     def test_only_the_documented_table_and_columns_appear(self) -> None:
         self.assertNotIn("data_update_runs", _tables(self.path))
@@ -179,7 +179,7 @@ class Migration008OnBaselineTests(unittest.TestCase):
     def test_migration_is_registered(self) -> None:
         registered = dict(MIGRATIONS)
         self.assertIs(registered[8], MIGRATION_008)
-        self.assertEqual(max(registered), 8)
+        self.assertEqual(max(registered), 9)
 
     def test_sql_only_creates(self) -> None:
         upper = MIGRATION_008.upper()
@@ -265,12 +265,21 @@ class Migration008FreshDatabaseTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         path = Path(tmp.name) / "fresh.db"
-        conn = sqlite3.connect(str(path))
-        conn.row_factory = sqlite3.Row
+        original = list(connection_mod.MIGRATIONS)
         try:
-            initialise(conn)
+            # Migration 009 (strategy versions) has its own suite and must not
+            # change what this file asserts.
+            connection_mod.MIGRATIONS[:] = [
+                (v, sql) for v, sql in original if v <= 8
+            ]
+            conn = sqlite3.connect(str(path))
+            conn.row_factory = sqlite3.Row
+            try:
+                initialise(conn)
+            finally:
+                conn.close()
         finally:
-            conn.close()
+            connection_mod.MIGRATIONS[:] = original
         self.assertEqual(_version(path), 8)
         self.assertIn("data_update_runs", _tables(path))
         self.assertIn("idx_data_update_runs_requested", _indexes(path))

@@ -459,6 +459,7 @@ def _run_from_result(
     metrics: BacktestMetrics,
     result: EngineResult,
     quality: Any = None,
+    strategy_version_id: str | None = None,
 ) -> BacktestRun:
     canonical = canonical_spec(spec, runtime)
     return BacktestRun(
@@ -481,6 +482,7 @@ def _run_from_result(
         rebalances=result.rebalances,
         orders=result.orders,
         quality=quality,
+        strategy_version_id=strategy_version_id,
     )
 
 
@@ -517,6 +519,7 @@ def run_backtest(
     *,
     now: datetime | None = None,
     force: bool = False,
+    strategy_version_id: str | None = None,
 ) -> tuple[BacktestRun, bool]:
     """Run ``spec`` once and persist it, or return the identical stored run.
 
@@ -584,7 +587,8 @@ def run_backtest(
     run_id = base_run_id if not force else _free_run_id(repository, base_run_id)
     run = _run_from_result(spec, runtime=runtime, run_id=run_id,
                            fingerprint=fingerprint, created_at=created_at,
-                           metrics=metrics, result=result, quality=quality)
+                           metrics=metrics, result=result, quality=quality,
+                           strategy_version_id=strategy_version_id)
     repository.save_backtest_run(run)
     log.info("回測 %s 已寫入（%s 筆交易、%s 個交易日）",
              run_id, len(result.trades), len(result.equity_curve))

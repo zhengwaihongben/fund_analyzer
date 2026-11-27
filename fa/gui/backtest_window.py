@@ -321,6 +321,7 @@ def summary_rows(run: BacktestRun, *, created: bool,
         ("模型版本", run.model_version),
         ("資料指紋", f"{fingerprint[:12]}…" if fingerprint else MISSING),
         ("前視狀態", run.look_ahead_status),
+        ("策略版本", run.strategy_version_id or MISSING),
         ("異常筆數", str(len(run.anomalies))),
         ("執行狀態", "Completed"),
         ("重用狀態", "Existing Run Reused（已重用既有結果）" if not created
@@ -443,11 +444,13 @@ class RunOutcome:
 
 
 def _run_job(reporter, form_values: Mapping[str, Any],
-             repository_path: str | None) -> RunOutcome:
+             repository_path: str | None,
+             strategy_version_id: str | None = None) -> RunOutcome:
     """Worker entry point: build the spec, then run it through the service."""
     reporter.report("建立 StrategySpec 並開始回測…")
     spec = BacktestForm(**dict(form_values)).to_spec()
-    outcome = RunOutcome(result=service.run_strategy(spec, repository_path))
+    outcome = RunOutcome(result=service.run_strategy(
+        spec, repository_path, strategy_version_id=strategy_version_id))
     reporter.report("回測完成，讀取已保存結果…")
     return outcome
 
@@ -539,6 +542,8 @@ class BacktestWindow(tk.Toplevel):
         self.strategy_window = None
         self.state = IDLE_STATE
         self.result: service.BacktestRunResult | None = None
+        self._strategy_version_id: str | None = None
+        self._strategy_id: str | None = None
         self.preflight = None
         self._preflight_key: str | None = None
         self.worker = WorkerBridge(self)
@@ -1045,6 +1050,7 @@ class BacktestWindow(tk.Toplevel):
             _run_job,
             {key: getattr(form, key) for key in form.__dataclass_fields__},
             self.repository_path,
+            self._strategy_version_id,
             on_result=self._on_result,
             on_progress=self._on_progress,
         )
@@ -1338,7 +1344,9 @@ class BacktestWindow(tk.Toplevel):
         self._sync_anchor()
         self._refresh_preview()
 
-    def load_spec(self, spec: StrategySpec, *, name: str | None = None) -> None:
+    def load_spec(self, spec: StrategySpec, *, name: str | None = None,
+                  version_id: str | None = None,
+                  strategy_id: str | None = None) -> None:
         """Replace the form with a saved spec; never runs or preflights."""
         self._apply_form(BacktestForm.from_spec(spec))
         self._clear_result_panels()
@@ -1349,17 +1357,35 @@ class BacktestWindow(tk.Toplevel):
         self.last_coverage = None
         self._coverage_key = None
         self.result = None
+        self._strategy_version_id = version_id
+        self._strategy_id = strategy_id
         self.status_var.set(f"已載入策略：{name}" if name else "已載入策略")
 
     def load_strategy(self, strategy_id: str) -> bool:
-        """Load one saved definition after confirming; False when cancelled."""
+        """Load one saved definition's current version; False when cancelled."""
         saved = strategy_service.get_strategy(
             strategy_id, repository_path=self.repository_path)
         if not messagebox.askyesno(
                 "載入策略", "載入會覆蓋目前表單設定，確定？", parent=self):
             self.status_var.set("已取消：未載入策略")
             return False
-        self.load_spec(saved.spec, name=saved.name)
+        self.load_spec(saved.spec, name=saved.name,
+                       version_id=saved.current_version_id,
+                       strategy_id=saved.strategy_id)
+        self.lift()
+        return True
+
+    def load_version(self, version_id: str) -> bool:
+        """Load one historical version into the form; False when cancelled."""
+        version = strategy_service.get_version(
+            version_id, repository_path=self.repository_path)
+        if not messagebox.askyesno(
+                "載入版本", "載入會覆蓋目前表單設定，確定？", parent=self):
+            self.status_var.set("已取消：未載入版本")
+            return False
+        self.load_spec(version.spec, name=f"v{version.version_no}",
+                       version_id=version.version_id,
+                       strategy_id=version.strategy_id)
         self.lift()
         return True
 
@@ -1382,15 +1408,28 @@ class BacktestWindow(tk.Toplevel):
         description = simpledialog.askstring(
             "儲存為策略", "描述（可留空）：", initialvalue="", parent=self) or ""
         try:
-            saved = strategy_service.create_strategy(
-                spec, name, description, repository_path=self.repository_path)
+            if self._strategy_id is not None:
+                prior_version_id = self._strategy_version_id
+                saved = strategy_service.update_strategy(
+                    self._strategy_id, spec, name=name, description=description,
+                    repository_path=self.repository_path)
+                self._strategy_version_id = saved.current_version_id
+                if saved.current_version_id != prior_version_id:
+                    self.status_var.set(f"已儲存 v{saved.current_version_no}")
+                else:
+                    self.status_var.set("已更新名稱（未新增版本）")
+            else:
+                saved = strategy_service.create_strategy(
+                    spec, name, description, repository_path=self.repository_path)
+                self._strategy_id = saved.strategy_id
+                self._strategy_version_id = saved.current_version_id
+                self.status_var.set(f"已儲存策略：{saved.name}")
         except strategy_service.StrategyError as exc:
             self.status_var.set(f"儲存失敗：{exc}")
             return
         except Exception as exc:  # noqa: BLE001 - show the reason, not a traceback
             self.status_var.set(f"儲存失敗：{exc}")
             return
-        self.status_var.set(f"已儲存策略：{saved.name}")
 
     def open_strategies(self) -> None:
         """Open the strategy manager, reusing the registry when there is one."""
@@ -1419,9 +1458,20 @@ class BacktestWindow(tk.Toplevel):
         return StrategyWindow(
             parent,
             on_load=self.load_strategy,
+            on_load_version=self.load_version,
+            on_run_version=self._run_version,
             on_close=self._on_strategy_window_closed,
             repository_path=self.repository_path,
         )
+
+    def _run_version(self, version_id: str) -> None:
+        """Load a version into the form and focus the backtest window.
+
+        The spec says the button must not auto-run: it only loads the version
+        and lets the user press 執行回測.
+        """
+        self.load_version(version_id)
+        self.lift()
 
     def _on_strategy_window_closed(self) -> None:
         self.strategy_window = None

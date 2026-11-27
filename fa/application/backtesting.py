@@ -248,6 +248,7 @@ def run_strategy(
     *,
     force: bool = False,
     now: datetime | None = None,
+    strategy_version_id: str | None = None,
     repository_factory: Callable[[Path], Repository] = Repository,
     runner: Callable[..., tuple[BacktestRun, bool]] = run_backtest,
 ) -> BacktestRunResult:
@@ -266,7 +267,10 @@ def run_strategy(
         spec = replace(spec, benchmark=symbol)
     repository = repository_factory(_database_path(repository_path))
     try:
-        run, created = runner(spec, repository, now=now, force=force)
+        run, created = runner(
+            spec, repository, now=now, force=force,
+            strategy_version_id=strategy_version_id,
+        )
     finally:
         repository.close()
     return BacktestRunResult(run=run, created=bool(created), request_cost_source=source)
