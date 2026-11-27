@@ -41,27 +41,28 @@ What to look at:
   fa/data/database/repository.py      append-only log + two read-only coverage readers
   fa/gui/data_management_window.py    four tabs, worker, confirm before write
   tests/test_coverage.py              17 tests (pure)
-  tests/test_data_management.py       25 tests (service)
-  tests/test_migration_008.py         12 tests
-  tests/test_gui_data_management.py   12 tests
+  tests/test_data_management.py       28 tests (service)
+  tests/test_migration_008.py         11 tests
+  tests/test_gui_data_management.py   13 tests
   docs/technical_specification/G/02_g1_data_management.md
   docs/development/g_evidence/G1_data_management.md   acceptance table, G1-A13
 
 Verification (Python 3.10.9, Windows 10 25H2):
   tests.test_coverage                  17 tests OK
-  tests.test_data_management           25 tests OK
-  tests.test_migration_008             12 tests OK
+  tests.test_data_management           28 tests OK
+  tests.test_migration_008             11 tests OK
   tests.test_migration_004..007        51 tests OK
-  tests.test_gui_data_management       12 tests OK
+  tests.test_gui_data_management       13 tests OK
   unittest discover -s tests -t .      {suite}
   compileall                            exit 0
   git diff --check                      exit 0
   production DB SHA-256                 1558619497…45a01d5 (unchanged)
 
 Semantics worth checking in review:
-  * Coverage is read-only; price denominators use the instrument's own market
-    calendar, FX uses Mon-Fri (spec §5.2).  G1-A04's 735 is the US-session count,
-    so the measured FX gap is 766 weekdays — documented, not silently changed.
+  * Coverage and planning open the database with mode=ro; only run_update writes.
+    Price denominators use the instrument's own market calendar, FX uses Mon-Fri
+    (spec §5.2), so G1-A04 closes on 766 weekdays (735 is the US-session count).
+  * Benchmarks are normalised (NDX/^NDX -> .NDX) and recorded in benchmarks_json.
   * rows != pit_visible: rows with availability_source=unknown never count.
   * plan_update supports missing / incremental / backfill; CNY is never planned.
   * run_update refuses to run without an explicit repository_path, logs every

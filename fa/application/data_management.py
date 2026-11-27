@@ -18,13 +18,16 @@ Rules that keep the batch honest (spec §4.2):
 """
 from __future__ import annotations
 
+import sqlite3
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
+from urllib.parse import quote
 
 from fa import config
+from fa.application.backtesting import normalise_benchmark
 from fa.config import PROJECT_ROOT
 from fa.data import coverage as coverage_module
 from fa.data.coverage import (
@@ -58,6 +61,19 @@ def _require_repository_path(repository_path: Any) -> Path:
 
 def _today() -> date:
     return datetime.now(timezone.utc).date()
+
+
+def _read_only_connection(path: Path) -> sqlite3.Connection:
+    """Open ``path`` with ``mode=ro`` so coverage/planning never migrate or write."""
+    uri = f"file:{quote(path.as_posix())}?mode=ro"
+    try:
+        connection = sqlite3.connect(uri, uri=True)
+    except sqlite3.Error as exc:
+        raise ValueError(f"無法以唯讀模式開啟資料庫 {path}: {exc}") from exc
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
+
 
 
 @dataclass(frozen=True)
@@ -207,12 +223,13 @@ def coverage_report(
     wanted_tickers = {item.strip().upper() for item in (tickers or ()) if item.strip()}
     wanted_currencies = {item.strip().upper() for item in (currencies or ()) if item.strip()}
 
-    repository = Repository(path)
+    connection = _read_only_connection(path)
+    repository = Repository(conn=connection)
     try:
         price_items = repository.coverage_price_rows(start=window.start, end=window.end)
         fx_items = repository.coverage_fx_rows(start=window.start, end=window.end)
     finally:
-        repository.close()
+        connection.close()
 
     if wanted_tickers:
         price_items = [item for item in price_items if item["key"].upper() in wanted_tickers]
@@ -336,13 +353,22 @@ def plan_update(request: UpdateRequest, *, repository_path: Path | str) -> Updat
 
     tickers = [item.strip().upper() for item in request.tickers if item and item.strip()]
     currencies = [item.strip().upper() for item in request.currencies if item and item.strip()]
-    benchmarks = [item.strip() for item in request.benchmarks if item and item.strip()]
+    benchmarks = list(
+        dict.fromkeys(
+            normalise_benchmark(item.strip()) or item.strip()
+            for item in request.benchmarks
+            if item and item.strip()
+        )
+    )
+    if tuple(benchmarks) != tuple(request.benchmarks):
+        request = replace(request, benchmarks=tuple(benchmarks))
 
     segments: list[UpdateSegment] = []
     skipped: list[str] = []
     messages: list[str] = []
 
-    repository = Repository(path)
+    connection = _read_only_connection(path)
+    repository = Repository(conn=connection)
     try:
         price_targets: list[tuple[str, str]] = []
         for ticker in dict.fromkeys(tickers + benchmarks):
@@ -369,7 +395,7 @@ def plan_update(request: UpdateRequest, *, repository_path: Path | str) -> Updat
                     UpdateSegment(scope="fx", keys=(currency,), start=window_start, end=window_end)
                 )
     finally:
-        repository.close()
+        connection.close()
 
     merged = _coalesce(segments)
     if not merged:
@@ -420,8 +446,8 @@ def run_update(
     plan: UpdatePlan,
     *,
     repository_path: Path | str,
-    price_updater: Callable[..., PriceUpdateOutcome] = update_prices,
-    fx_updater: Callable[..., FxUpdateOutcome] = update_fx,
+    price_updater: Callable[..., PriceUpdateOutcome] | None = None,
+    fx_updater: Callable[..., FxUpdateOutcome] | None = None,
     now: datetime | None = None,
 ) -> UpdateResult:
     """Execute ``plan`` through the real pipelines and log the outcome."""
@@ -455,7 +481,7 @@ def run_update(
         for segment in plan.segments:
             if segment.scope == "price":
                 try:
-                    prices = price_updater(
+                    prices = (price_updater or update_prices)(
                         PriceRequest(
                             tickers=list(segment.keys),
                             start=segment.start,
@@ -474,7 +500,7 @@ def run_update(
                 )
             else:
                 try:
-                    fx = fx_updater(
+                    fx = (fx_updater or update_fx)(
                         FxRequest(
                             currencies=list(segment.keys),
                             start=segment.start,
@@ -510,7 +536,7 @@ def run_update(
         "finished_at": datetime.now(timezone.utc),
         "tickers": [key for s in plan.segments if s.scope == "price" for key in s.keys],
         "currencies": [key for s in plan.segments if s.scope == "fx" for key in s.keys],
-        "benchmarks": [],
+        "benchmarks": list(plan.request.benchmarks),
         "window_start": min(s.start for s in plan.segments),
         "window_end": max(s.end for s in plan.segments),
         "inserted": inserted,

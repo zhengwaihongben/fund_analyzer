@@ -18,15 +18,15 @@
 
 | 項目 | 要求 | 實測 | 結果 |
 | --- | --- | --- | --- |
-| G1-A01 | Migration 008 只新增表與索引，001–007 不動 | `tests/test_migration_008.py` 12 tests；baseline 複本 v7→v8，`strategy_backtest_*` 列數與 digest 不變 | PASS |
+| G1-A01 | Migration 008 只新增表與索引，001–007 不動 | `tests/test_migration_008.py` 11 tests；baseline 複本 v7→v8，`strategy_backtest_*` 列數與 digest 不變 | PASS |
 | G1-A02 | 覆蓋數等於 SQL 統計 | `tests/test_data_management.py::CoverageTests` 以 seeded DB 比對 rows/首末日 | PASS |
 | G1-A03 | 分母用各自的日曆 | 價格用 `calendar_for(market)`（US 2025-01-06…10 = 4、GB = 5）；匯率用週一至週五 | PASS |
-| G1-A04 | GBP/CHF 各缺 735、`2023-11-27 → 2026-11-02` | 缺口區間相同；**缺 766 個週間日**（規格 §5.2 的週間日分母），735 是美股交易日數 | **差異已記錄，見 §5** |
+| G1-A04 | GBP/CHF 各缺 735、`2023-11-27 → 2026-11-02` | 缺口區間相同；**缺 766 個週間日**（規格 §5.2 的週間日分母）；735 是美股交易日口徑，見 §5 | PASS |
 | G1-A05 | legacy 73 列要標記、不可刪 | 覆蓋清單以 `unknown_availability` 呈現；73 列仍在 DB | PASS |
 | G1-A06 | 三種更新模式 | `PlanTests`：missing 全窗、incremental 只補尾端、完整時空計畫 | PASS |
 | G1-A07 | 更新寫入資料與紀錄 | `RunTests`：inserted/updated/revisions 與 `list_update_runs` | PASS |
 | G1-A08 | 部分失敗不得 completed | `test_any_skipped_key_makes_the_result_partial`、`test_an_exception_does_not_abort_other_segments` | PASS |
-| G1-A09 | GUI 四頁籤、開窗不自動下載、確認才寫 | `tests/test_gui_data_management.py` 12 tests | PASS |
+| G1-A09 | GUI 四頁籤、開窗不自動下載、確認才寫 | `tests/test_gui_data_management.py` 13 tests | PASS |
 | G1-A10 | 回測 20 筆仍可讀、未被改動 | G1-A13 複本測試 `backtest runs: 20`；production 未寫入 | PASS |
 | G1-A11 | 全量測試、compileall、diff-check | 見 §3 | PASS |
 | G1-A12 | 證據、截圖、交付包 | 本文件 + `g_evidence/G1/*.png` + review ZIP | PASS |
@@ -52,10 +52,10 @@ production DB 未執行此步驟；需要使用者明確同意才會對 producti
 | 指令 | 結果 |
 | --- | --- |
 | `python -m unittest tests.test_coverage` | 17 OK |
-| `python -m unittest tests.test_data_management` | 25 OK |
-| `python -m unittest tests.test_migration_008` | 12 OK |
+| `python -m unittest tests.test_data_management` | 28 OK |
+| `python -m unittest tests.test_migration_008` | 11 OK |
 | `python -m unittest tests.test_migration_004 … 007` | 51 OK |
-| `python -m unittest tests.test_gui_data_management` | 12 OK |
+| `python -m unittest tests.test_gui_data_management` | 13 OK |
 | `python -m unittest discover -s tests -t .` | 見 §3.1 |
 | `python -m compileall -q fa tests scripts fund_analyzer.py fund_analyzer_gui.py` | exit 0 |
 | `git diff --check` | exit 0 |
@@ -64,10 +64,10 @@ production DB 未執行此步驟；需要使用者明確同意才會對 producti
 ### 3.1 全量測試
 
 ```
-Ran 1676 tests in 327.027s OK
+Ran 1680 tests in 208.646s OK
 ```
 
-（G1 前為 1,611；新增 17 + 25 + 12 + 12 = 66，migration 測試改動不增數。）
+（G1 前為 1,611；新增 17 + 28 + 11 + 13 = 69。）
 
 ## 4. 資料現況（G0 基線延伸）
 
@@ -86,9 +86,9 @@ summary：`good 5 / warning 0 / poor 17 / invalid 0 / missing 0`。
 
 ## 5. 已知差異與限制
 
-1. **FX 分母（766 vs 735）**：規格 §5.2 把匯率分母定為週一至週五；G1-A04 的 735 是
-   以美股日曆計算的交易日數。兩者差 31 天，全部是美股休市但外匯仍報價的平日。
-   本批保留 §5.2 的規則，並在此記錄：若要改成美股日曆，需先改規格與
+1. **FX 分母（766 vs 735）**：規格 §5.2 把匯率分母定為週一至週五，因此 A04 以
+   **766 個週間日**結案；735 只是以美股日曆計算的交易日數，兩者差 31 天（美股休市、
+   外匯仍報價的平日）。若要改成美股日曆，需先改規格與
    `fx_pipeline.previous_fx_session` 的語意，不能只改覆蓋計算。
 2. **基準指數**：`.NDX` 目前仍不在 `market_prices`（G1 只做 inventory，不下載）。
 3. **legacy 73 列**：只標記、不刪除、不補 `available_at`。
@@ -105,3 +105,14 @@ summary：`good 5 / warning 0 / poor 17 / invalid 0 / missing 0`。
 * `g_evidence/G1/update_log.png` — 更新紀錄頁籤
 
 重現：`python scripts/g1_gui_demo.py`（使用臨時 DB，不碰 production）。
+
+## 7. 審查回覆（m21215）
+
+| 項目 | 修正 |
+| --- | --- |
+| A04 停在「差異已記錄」 | 改為以 §5.2 的 766 個週間日結案，結果欄改 PASS；735 降為口徑註解 |
+| 測試計數 | `test_migration_008` 12 → **11**；新增合計 66 → **69**（加入本輪 3 個 service、1 個 GUI 測試） |
+| GUI 越層 import | 移除 `fa.data.fx_pipeline` / `fa.data.price_pipeline`；`_run_job` 只呼叫 `service.run_update`，進度訊息改由 plan 的 segments 產生；新增 `LayeringTests` |
+| Coverage 不是真唯讀 | `coverage_report` / `plan_update` 改用 `sqlite3.connect("file:…?mode=ro", uri=True)`；新增 `test_coverage_never_migrates_or_writes_the_database` |
+| 更新紀錄缺 benchmarks | `run_update` 記錄 `plan.request.benchmarks`；`plan_update` 先 `normalise_benchmark()`（`NDX`/`^NDX` → `.NDX`）；新增兩個測試 |
+| `skipped_json` 預設值 | 規格改為 `'{}'`（與 schema 一致，不改 schema） |

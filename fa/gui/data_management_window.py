@@ -20,8 +20,6 @@ from tkinter import messagebox, ttk
 import tkinter as tk
 
 from fa.application import data_management as service
-from fa.data.fx_pipeline import update_fx
-from fa.data.price_pipeline import update_prices
 from fa.gui.worker import WorkerBridge
 
 log = logging.getLogger(__name__)
@@ -198,21 +196,10 @@ def _history_job(reporter, repository_path, limit):
 
 def _run_job(reporter, plan, repository_path):
     reporter.report("準備")
-
-    def price_updater(request, repository, *, now=None):
-        reporter.report(f"下載價格：{'、'.join(request.tickers)}")
-        return update_prices(request, repository, now=now)
-
-    def fx_updater(request, repository, *, now=None):
-        reporter.report(f"下載匯率：{'、'.join(request.currencies)}")
-        return update_fx(request, repository, now=now)
-
-    result = service.run_update(
-        plan,
-        repository_path=repository_path,
-        price_updater=price_updater,
-        fx_updater=fx_updater,
-    )
+    for segment in plan.segments:
+        label = "價格" if segment.scope == "price" else "匯率"
+        reporter.report(f"下載{label}：{'、'.join(segment.keys)}")
+    result = service.run_update(plan, repository_path=repository_path)
     reporter.report("寫入紀錄")
     return result
 

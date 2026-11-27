@@ -112,7 +112,7 @@ CREATE TABLE IF NOT EXISTS data_update_runs (
     inserted INTEGER NOT NULL DEFAULT 0,
     updated INTEGER NOT NULL DEFAULT 0,
     revisions INTEGER NOT NULL DEFAULT 0,
-    skipped_json TEXT NOT NULL DEFAULT '[]',
+    skipped_json TEXT NOT NULL DEFAULT '{}',
     errors_json TEXT NOT NULL DEFAULT '[]',
     messages_json TEXT NOT NULL DEFAULT '[]'
 );
@@ -147,9 +147,13 @@ Repository 追加：`save_data_update_run(record)`、`list_data_update_runs(limi
    讓 `detect_gaps` 不必第二次查資料庫；所有欄位都有預設值，規格介面不變。
 3. **Repository 追加兩個唯讀查詢**（`coverage_price_rows`、`coverage_fx_rows`）：
    避免把 SQL 寫進 application 層；不動任何既有方法。
-4. **FX 分母 766 vs 驗收條件的 735**：規格 §5.2 規定匯率分母是週一至週五，
-   但 G1-A04 的 735 是**美國交易日**數。實測 GBP/CHF 從 2023-11-27 到 2026-11-02
-   缺 766 個週間日；本批保留 §5.2 的週間日規則，並在證據文件記錄兩個數字。
+4. **FX 分母 766 vs 驗收條件的 735**：§5.2 規定匯率分母是週一至週五，因此 A04 以
+   766 個週間日結案；735 是**美國交易日**口徑的說明數字。若要改成美股日曆，需先改規格與
+   `fx_pipeline.previous_fx_session` 的語意。
+5. **唯讀連線**：`coverage_report` 與 `plan_update` 以 `mode=ro` URI 開啟資料庫，
+   不執行 migration、不寫 WAL；只有 `run_update` 會開可寫連線。
+6. **基準代碼正規化**：`plan_update` 會把 `NDX`／`^NDX` 正規化為 `.NDX`，`run_update`
+   的紀錄寫入正規化後的 `benchmarks_json`。
    如需改成美股日曆，必須先改規格，不能只改程式。
 
 ---
@@ -160,8 +164,8 @@ Repository 追加：`save_data_update_run(record)`、`list_data_update_runs(limi
 | --- | --- | --- |
 | `tests/test_coverage.py` | 17 | 日曆分母、狀態門檻、缺口種類、視窗驗證 |
 | `tests/test_data_management.py` | 24 | 覆蓋報告、缺口、三種模式、紀錄、部分失敗、dry run |
-| `tests/test_migration_008.py` | 12 | 7→8、欄位、索引、idempotent、rollback、記錄讀寫 |
-| `tests/test_gui_data_management.py` | 12 | 四頁籤、無自動下載、確認後才寫、失敗訊息、關閉上限 |
+| `tests/test_migration_008.py` | 11 | 7→8、欄位、索引、idempotent、rollback、記錄讀寫 |
+| `tests/test_gui_data_management.py` | 13 | 四頁籤、無自動下載、確認後才寫、失敗訊息、關閉上限 |
 | migration 004–007 | 51 | `max(registered) == 8` 與各自版本範圍 |
 
 驗收 G1-A01…A12 對照見 `docs/development/g_evidence/G1_data_management.md`。

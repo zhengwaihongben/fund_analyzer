@@ -91,6 +91,17 @@ class CoverageTests(ServiceCase):
         self.assertEqual(total, len(report.all_rows()))
         self.assertGreaterEqual(report.summary.get("good", 0), 1)
 
+    def test_coverage_never_migrates_or_writes_the_database(self) -> None:
+        from unittest import mock
+
+        import fa.data.database.connection as connection_module
+
+        with mock.patch.object(
+            connection_module, "initialise", side_effect=AssertionError("migrated")
+        ):
+            report = service.coverage_report(repository_path=self.path, **self.fixture_window())
+        self.assertGreater(len(report.all_rows()), 0)
+
     def test_zero_rows_series_are_missing(self) -> None:
         report = service.coverage_report(repository_path=self.path, tickers=["TMO"])
         self.assertEqual(report.price, ())
@@ -221,6 +232,16 @@ class PlanTests(ServiceCase):
         plan = service.plan_update(request, repository_path=self.path)
         self.assertEqual(plan.segments[0].keys, ("UNKNOWN",))
 
+    def test_benchmark_aliases_are_normalised_in_the_plan(self) -> None:
+        plan = service.plan_update(
+            service.UpdateRequest(
+                benchmarks=["NDX", "^NDX"], start=date(2024, 1, 2), end=date(2024, 2, 2)
+            ),
+            repository_path=self.path,
+        )
+        self.assertEqual(plan.request.benchmarks, (".NDX",))
+        self.assertIn(".NDX", [key for segment in plan.segments for key in segment.keys])
+
     def test_plan_rejects_bad_paths_and_dates(self) -> None:
         with self.assertRaises(ValueError):
             service.plan_update(service.UpdateRequest(), repository_path=None)
@@ -296,6 +317,23 @@ class RunTests(ServiceCase):
         result = service.run_update(plan, repository_path=self.path, fx_updater=FakeUpdater())
         self.assertTrue(result.ok)
         self.assertIn("匯率新增", result.summary_text())
+
+    def test_the_log_records_the_requested_benchmark(self) -> None:
+        plan = service.plan_update(
+            service.UpdateRequest(
+                benchmarks=[".NDX"], start=date(2024, 1, 2), end=date(2024, 2, 2)
+            ),
+            repository_path=self.path,
+        )
+        result = service.run_update(
+            plan,
+            repository_path=self.path,
+            price_updater=FakeUpdater(),
+            fx_updater=FakeUpdater(),
+        )
+        self.assertTrue(result.ok)
+        runs = service.list_update_runs(repository_path=self.path)
+        self.assertEqual(runs[0]["benchmarks_json"], [".NDX"])
 
     def test_any_skipped_key_makes_the_result_partial(self) -> None:
         prices = FakeUpdater(skipped={"TMO": "timeout"})

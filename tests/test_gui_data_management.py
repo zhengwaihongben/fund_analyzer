@@ -147,6 +147,15 @@ class _TkCase(unittest.TestCase):
         window.end_var.set(END.isoformat())
 
 
+class LayeringTests(unittest.TestCase):
+    def test_the_window_does_not_import_the_data_layer(self) -> None:
+        from pathlib import Path
+
+        module = Path("fa/gui/data_management_window.py").read_text(encoding="utf-8")
+        self.assertNotIn("fa.data", module)
+        self.assertNotIn("update_prices", module)
+        self.assertNotIn("update_fx", module)
+
 class WindowTests(_TkCase):
     def test_four_tabs_and_initial_coverage(self) -> None:
         window = self.window()
@@ -164,8 +173,8 @@ class WindowTests(_TkCase):
         def boom(*args, **kwargs):
             raise AssertionError("開啟視窗不應下載")
 
-        with mock.patch.object(window_mod, "update_prices", boom), \
-                mock.patch.object(window_mod, "update_fx", boom):
+        with mock.patch.object(service, "update_prices", boom), \
+                mock.patch.object(service, "update_fx", boom):
             window = self.window()
             self._dates(window)
             self.assertTrue(self.pump(lambda: len(window.coverage_tree.get_children()) >= 2))
@@ -225,8 +234,8 @@ class WindowTests(_TkCase):
         self.assertTrue(self.pump(lambda: window.last_plan is not None))
         seen = self._track_status(window)
         with mock.patch.object(window_mod.messagebox, "askyesno", return_value=True), \
-                mock.patch.object(window_mod, "update_prices", return_value=_outcome(inserted=3)), \
-                mock.patch.object(window_mod, "update_fx", return_value=_outcome(inserted=0)):
+                mock.patch.object(service, "update_prices", return_value=_outcome(inserted=3)), \
+                mock.patch.object(service, "update_fx", return_value=_outcome(inserted=0)):
             window.execute_update()
             self.assertTrue(self.pump(lambda: len(window.history_tree.get_children()) == 1))
         self.assertTrue(any(line.startswith("資料補齊") for line in seen), seen)
@@ -243,8 +252,8 @@ class WindowTests(_TkCase):
         self.assertTrue(self.pump(lambda: window.last_plan is not None))
         seen = self._track_status(window)
         with mock.patch.object(window_mod.messagebox, "askyesno", return_value=True), \
-                mock.patch.object(window_mod, "update_prices", side_effect=RuntimeError("offline")), \
-                mock.patch.object(window_mod, "update_fx", return_value=_outcome()):
+                mock.patch.object(service, "update_prices", side_effect=RuntimeError("offline")), \
+                mock.patch.object(service, "update_fx", return_value=_outcome()):
             window.execute_update()
             self.assertTrue(self.pump(lambda: len(window.history_tree.get_children()) == 1))
         self.assertTrue(any("失敗" in line for line in seen), seen)
