@@ -140,6 +140,46 @@ class ExecutionTests(RunCase):
             self.assertGreater(row.observations, 0)
             self.assertIsNotNone(row.observed_mean)
             self.assertEqual(row.seed, validation_service.SIGNIFICANCE_SEED)
+            self.assertEqual(row.method, validation_service.DEFAULT_METHOD)
+
+    def test_coverage_ratio_is_measured_from_the_run(self) -> None:
+        self.ready()
+        self.run_study()
+        folds = self.folds()
+        for fold in folds:
+            ratio = fold.coverage.get("coverage_ratio")
+            self.assertIsNotNone(ratio)
+            self.assertGreater(ratio, 0.0)
+            self.assertLessEqual(ratio, 1.0)
+            self.assertIn("test_window", fold.coverage)
+        summary = validation_service.validation_summary(
+            self.study.study_id, repository_path=self.path)
+        self.assertEqual(summary.coverage_min,
+                         min(fold.coverage["coverage_ratio"]
+                             for fold in folds))
+
+    def test_a_fold_marked_failed_is_not_rerun(self) -> None:
+        self.ready()
+        first = self.folds()[0]
+        repository = Repository(self.path)
+        try:
+            repository.update_validation_fold(
+                self.study.study_id, first.fold_no, status="failed",
+                error="preflight refused this fold")
+        finally:
+            repository.close()
+        before = self.run_count()
+        done = self.run_study()
+        self.assertEqual(done.status, "completed_with_warnings")
+        folds = {fold.fold_no: fold for fold in self.folds()}
+        self.assertEqual(folds[first.fold_no].status, "failed")
+        self.assertEqual(folds[first.fold_no].error,
+                         "preflight refused this fold")
+        self.assertIsNone(folds[first.fold_no].oos_run_id)
+        self.assertEqual(validation_service.trial_results(
+            self.study.study_id, first.fold_no, repository_path=self.path), [])
+        completed = len(folds) - 1
+        self.assertEqual(self.run_count(), before + completed * 3)
 
 
 class CancellationTests(RunCase):

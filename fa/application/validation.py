@@ -77,6 +77,7 @@ MIN_TEST_SESSIONS = 10
 BOOTSTRAP_DRAWS = 10_000
 PERMUTATION_DRAWS = 10_000
 SIGNIFICANCE_SEED = 20260101
+DEFAULT_METHOD = "bootstrap+sign-flip"
 MIN_OBSERVATIONS = 30
 BH_Q = 0.05
 MAX_RUNS_LIMIT = 200
@@ -247,7 +248,7 @@ class SignificanceResult:
     ci_high: float | None
     p_value: float | None
     adjusted_p: float | None = None
-    method: str = "bootstrap+sign-flip"
+    method: str = DEFAULT_METHOD
     seed: int = SIGNIFICANCE_SEED
     trials: int = 0
     note: str = ""
@@ -645,32 +646,59 @@ def preflight_validation_study(study_id: str, *,
                 fold_errors.append(
                     f"{instrument.ticker}：暖機規劃失敗（{exc}）")
                 continue
-            if warm.required_sessions and warm.warmup_start >= plan.train_start:
-                fold_errors.append(
-                    f"{instrument.ticker}：暖機起點 {warm.warmup_start} "
-                    f"不早於訓練起點 {plan.train_start}")
+            if warm.required_sessions and (
+                    warm.warmup_start is None
+                    or warm.warmup_start >= plan.train_start):
+                if warm.warmup_start is None:
+                    fold_errors.append(
+                        f"{instrument.ticker}：暖機歷史不足，"
+                        f"無法在 {plan.train_start} 前取得 "
+                        f"{warm.required_sessions} 個交易日")
+                else:
+                    fold_errors.append(
+                        f"{instrument.ticker}：暖機起點 {warm.warmup_start} "
+                        f"不早於訓練起點 {plan.train_start}")
             fold_coverage[instrument.ticker] = {
-                "warmup_start": warm.warmup_start.isoformat(),
+                "warmup_start": (warm.warmup_start.isoformat()
+                                 if warm.warmup_start else None),
                 "required_sessions": warm.required_sessions,
             }
-        try:
-            coverage = backtesting_service.inspect_data_coverage(
-                train_spec, repository_path=_target(repository_path))
-        except Exception as exc:  # noqa: BLE001
-            coverage = None
-            warnings.append(f"fold {plan.fold_no}：資料覆蓋查詢失敗（{exc}）")
         coverage_payload = dict(fold_coverage)
-        if coverage is not None:
-            coverage_payload["tradable_start"] = (
-                coverage.tradable_start.isoformat()
-                if coverage.tradable_start else None)
-            coverage_payload["tradable_end"] = (
-                coverage.tradable_end.isoformat()
-                if coverage.tradable_end else None)
-            coverage_payload["complete"] = bool(coverage.complete)
+        for label, target_spec, window_start, window_end in (
+                ("train", train_spec, plan.train_start, plan.train_end),
+                ("test", test_spec, plan.test_start, plan.test_end)):
+            try:
+                coverage = backtesting_service.inspect_data_coverage(
+                    target_spec, repository_path=_target(repository_path))
+            except Exception as exc:  # noqa: BLE001
+                coverage = None
+                warnings.append(
+                    f"fold {plan.fold_no}：{label} 資料覆蓋查詢失敗（{exc}）")
+                continue
+            payload: dict[str, Any] = {
+                "complete": bool(coverage.complete),
+                "tradable_start": (coverage.tradable_start.isoformat()
+                                   if coverage.tradable_start else None),
+                "tradable_end": (coverage.tradable_end.isoformat()
+                                 if coverage.tradable_end else None),
+                "messages": tuple(coverage.messages),
+            }
+            coverage_payload[f"{label}_window"] = payload
             if not coverage.complete:
                 warnings.append(
-                    f"fold {plan.fold_no}：部分標的缺少價格或匯率")
+                    f"fold {plan.fold_no}：{label} 窗部分標的缺少價格或匯率")
+            elif (coverage.tradable_start is None
+                  or coverage.tradable_start > window_start):
+                payload["complete"] = False
+                warnings.append(
+                    f"fold {plan.fold_no}：{label} 窗資料起點晚於 "
+                    f"{window_start.isoformat()}")
+            if (coverage.tradable_end is None
+                    or coverage.tradable_end < window_end):
+                payload["complete"] = False
+                warnings.append(
+                    f"fold {plan.fold_no}：{label} 窗資料終點早於 "
+                    f"{window_end.isoformat()}")
         records.append({
             "fold_no": plan.fold_no,
             "train_start": plan.train_start,
@@ -685,8 +713,7 @@ def preflight_validation_study(study_id: str, *,
         errors.extend(f"fold {plan.fold_no}：{item}" for item in fold_errors)
         if progress is not None:
             progress(plan.fold_no, len(plans), plan.test_end)
-    status = "failed" if errors and all(
-        record["status"] == "failed" for record in records) else "ready"
+    status = "failed" if errors else "ready"
     with _repository(repository_path) as repository:
         if records:
             repository.replace_validation_plan(study_id, records)
@@ -742,7 +769,8 @@ def _significance(plan: FoldPlan, run: BacktestRun) -> dict[str, Any]:
         return SignificanceResult(
             fold_no=plan.fold_no, observations=0, observed_mean=None,
             observed_sharpe=None, ci_low=None, ci_high=None, p_value=None,
-            note="insufficient_sample").__dict__
+            note="insufficient_sample", method=DEFAULT_METHOD,
+            seed=SIGNIFICANCE_SEED).__dict__
     mean = sum(values) / len(values)
     std = (sum((value - mean) ** 2 for value in values)
            / (len(values) - 1)) ** 0.5 if len(values) > 1 else 0.0
@@ -754,13 +782,15 @@ def _significance(plan: FoldPlan, run: BacktestRun) -> dict[str, Any]:
             fold_no=plan.fold_no, observations=len(values),
             observed_mean=mean, observed_sharpe=sharpe, ci_low=ci_low,
             ci_high=ci_high, p_value=None,
-            note="insufficient_sample").__dict__
+            note="insufficient_sample", method=DEFAULT_METHOD,
+            seed=SIGNIFICANCE_SEED).__dict__
     p_value = _permutation_p(values, mean, draws=PERMUTATION_DRAWS,
                              seed=SIGNIFICANCE_SEED)
     return SignificanceResult(
         fold_no=plan.fold_no, observations=len(values), observed_mean=mean,
         observed_sharpe=sharpe, ci_low=ci_low, ci_high=ci_high,
-        p_value=p_value, note="").__dict__
+        p_value=p_value, note="", method=DEFAULT_METHOD,
+        seed=SIGNIFICANCE_SEED).__dict__
 
 
 def _benjamini_hochberg(payloads: list[dict[str, Any]]) -> int:
@@ -805,6 +835,10 @@ def run_validation_study(study_id: str, *,
     cancelled = False
     payloads: list[dict[str, Any]] = []
     for fold in folds:
+        if fold.status != "pending":
+            # Preflight may have marked a fold failed; never re-run it and
+            # never overwrite the recorded reason.
+            continue
         if cancel is not None and cancel.is_set():
             cancelled = True
             with _repository(repository_path) as repository:
@@ -816,7 +850,8 @@ def run_validation_study(study_id: str, *,
                         fold.test_start, fold.test_end)
         try:
             result = _run_fold(study, spec, plan, repository_path,
-                              force=force, progress=progress)
+                               force=force, progress=progress,
+                               previous_coverage=fold.coverage)
         except Exception as exc:  # noqa: BLE001 - recorded, never fatal
             failed = True
             with _repository(repository_path) as repository:
@@ -890,9 +925,18 @@ def _final_status(folds: Sequence[FoldResult], failed: bool) -> str:
     return "completed"
 
 
+def _coverage_base(previous: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Preflight coverage for a fold, without the run-time grade/ratio."""
+    if not isinstance(previous, Mapping):
+        return {}
+    return {key: value for key, value in previous.items()
+            if key not in {"grade", "coverage_ratio"}}
+
+
 def _run_fold(study: ValidationStudy, spec: StrategySpec, plan: FoldPlan,
               repository_path: str | Path | None, *, force: bool,
-              progress: Callable[..., None] | None
+              progress: Callable[..., None] | None,
+              previous_coverage: Mapping[str, Any] | None = None
               ) -> dict[str, Any]:
     train_spec, test_spec = _fold_specs(spec, plan)
     variants = experiment_service.expand_parameter_space(
@@ -952,7 +996,8 @@ def _run_fold(study: ValidationStudy, spec: StrategySpec, plan: FoldPlan,
             "oos_run_id": None,
             "is_metrics": best_run.metrics.as_dict(),
             "oos_metrics": {},
-            "coverage": {"grade": getattr(best_run.quality, "grade", None)},
+            "coverage": {**_coverage_base(previous_coverage),
+                         "grade": getattr(best_run.quality, "grade", None)},
             "significance": {
                 "fold_no": plan.fold_no, "observations": 0,
                 "note": "oos_failed",
@@ -961,7 +1006,13 @@ def _run_fold(study: ValidationStudy, spec: StrategySpec, plan: FoldPlan,
         }
     oos_run = oos.run
     result_significance = _significance(plan, oos_run)
-    coverage = {"grade": getattr(oos_run.quality, "grade", None)}
+    expected = len(strategy_grid(oos_spec))
+    observed = len(oos_run.equity_curve)
+    coverage = {
+        **_coverage_base(previous_coverage),
+        "grade": getattr(oos_run.quality, "grade", None),
+        "coverage_ratio": (observed / expected) if expected else None,
+    }
     # ``total_return`` is not part of :meth:`BacktestMetrics.as_dict`; the fold
     # payload adds it so the summary can report the positive-OOS fraction.
     oos_metrics = dict(oos_run.metrics.as_dict())
@@ -1035,10 +1086,12 @@ def validation_summary(study_id: str, *,
                       if fold.significance.get("adjusted_p") is not None
                       and fold.significance["adjusted_p"] < BH_Q)
     coverage_min = None
-    grades = [fold.coverage.get("grade") for fold in folds]
-    for grade in grades:
-        if grade is not None and grade != "invalid":
-            coverage_min = 1.0 if coverage_min is None else coverage_min
+    for fold in folds:
+        ratio = fold.coverage.get("coverage_ratio")
+        if isinstance(ratio, (int, float)):
+            value = float(ratio)
+            coverage_min = (value if coverage_min is None
+                            else min(coverage_min, value))
     warnings: list[str] = []
     if len(folds) < 2:
         warnings.append("只有 1 個 fold，無法做多重比較校正")
@@ -1080,6 +1133,8 @@ def significance_report(study_id: str, *,
             adjusted_p=payload.get("adjusted_p"),
             trials=int(payload.get("trials") or 0),
             note=str(payload.get("note") or ""),
+            method=str(payload.get("method") or DEFAULT_METHOD),
+            seed=int(payload.get("seed") or SIGNIFICANCE_SEED),
         ))
     return out
 

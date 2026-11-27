@@ -140,10 +140,15 @@ CREATE INDEX idx_validation_folds_status
   `step_sessions ≥ test_sessions`（測試窗不重疊）、`train_end < test_start`。
 - 尾端不足一個測試窗的資料忽略。
 - 每個 fold 對每個標的做 `plan_warmup(spec, instrument, anchor=train_start)`；
-  若暖機起點不早於 `train_start`（代表該標的在訓練起點前沒有足夠歷史），
-  該 fold 直接記為 `failed`，錯誤訊息寫入 `validation_folds.error`。
-- fold 的日期與覆蓋狀態寫入 `validation_folds.coverage_json`
-  （`inspect_data_coverage` 的訓練／測試窗口、`complete` 旗標）。
+  若暖機起點是 `None`（歷史不足）或不早於 `train_start`，該 fold 直接記為
+  `failed`，錯誤訊息寫入 `validation_folds.error`（不拋例外）。
+- **只要有任何 fold 在 preflight 失敗，整份研究就是 `failed`，不會是
+  `ready`**；`run_validation_study()` 只接受 `ready`，因此失敗的 fold 不會
+  被執行階段重跑或覆蓋。
+- fold 的日期與覆蓋狀態寫入 `validation_folds.coverage_json`：訓練窗與測試窗
+  各一段 `inspect_data_coverage`（`tradable_start`／`tradable_end`／
+  `complete`／`messages`），再加上每個標的的暖機起點；資料不足的窗口標為
+  `complete=false` 並產生警告。
 
 ## 6. 挑選與 OOS
 
@@ -160,6 +165,12 @@ CREATE INDEX idx_validation_folds_status
   `significance.note = "oos_failed"`。
 - 重用既有 run 允許，但 `status="reused"` 會寫進 trials，報告中不得把
   「重用」說成「新跑」。
+- 執行階段只處理 `pending` 的 fold：preflight 已判定 `failed` 的 fold
+  不會被重跑，也不會被覆蓋；其錯誤原因原樣保留。
+- 覆蓋率：`coverage_ratio = OOS 權益曲線點數 / strategy_grid(oos_spec)`
+  的交易日數（0–1），與 preflight 的 `train_window`／`test_window`
+  （`tradable_start`／`tradable_end`／`complete`／`messages`）一併寫入
+  `coverage_json`；`validation_summary().coverage_min` 取各 fold 的最小值。
 
 ## 7. 統計（v1）
 
@@ -177,6 +188,8 @@ OOS 日報酬由 `EquityPoint.total_base` 相鄰比值取得（只取測試窗�
 - fold 數 < 2 → 不做 BH，只給單一 p 值。
 - p < 0.05 不代表策略有效，報告只寫「在此樣本下平均日報酬異於 0」。
 - 所有數字寫入 `validation_folds.significance_json` 與證據文件。
+- `significance_json` 除 p 值外也持久化 `method`（`bootstrap+sign-flip`）與
+  `seed`；`significance_report()` 原樣傳回，不以 dataclass 預設值代替。
 
 ## 8. 穩健性（讀取 G3，不重跑）
 
@@ -217,9 +230,9 @@ OOS 日報酬由 `EquityPoint.total_base` 相鄰比值取得（只取測試窗�
 
 | 檔案 | 數量 | 內容 |
 | --- | --- | --- |
-| `tests/test_migration_011.py` | 11 | v10→11、欄位、索引、回滾、既有列不變 |
-| `tests/test_validation_plan.py` | 15 | 設定驗證、fold 切法、暖機拒絕、預檢凍結 |
-| `tests/test_validation_run.py` | 9 | 執行、挑選、OOS、取消、失敗、刪除保護 |
+| `tests/test_migration_011.py` | 10 | v10→11、欄位、索引、回滾、既有列不變 |
+| `tests/test_validation_plan.py` | 18 | 設定驗證、fold 切法、暖機拒絕、預檢凍結 |
+| `tests/test_validation_run.py` | 11 | 執行、挑選、OOS、取消、失敗、刪除保護 |
 | `tests/test_validation_stats.py` | 14 | bootstrap 決定性、置換 p、BH、樣本不足、靈敏度 |
 | `tests/test_gui_validation_window.py` | 12 | 清單／編輯器／預覽／預檢／執行／取消／關閉／分層 |
 | `tests/test_strategies.py`（新增 2） | 28 全檔 | 版本被 run 使用時不可刪、訊息列出各類引用 |
@@ -230,6 +243,11 @@ OOS 日報酬由 `EquityPoint.total_base` 相鄰比值取得（只取測試窗�
    `tests/test_validation_stats.py::SensitivityTests`，避免為單一類別另開檔案。
 2. 新增 `update_validation_study()`（草稿編輯）與 `ValidationStudy.selection_metric`
    屬性；前者是 GUI「儲存草稿」所需，後者避免 GUI 直接解讀 config。
+3. 修訂（2026-11-27 審查後）：暖機 `warmup_start=None` 記為 fold `failed`
+   而不是拋 `TypeError`；preflight 任一 fold 失敗即整份 `failed`；執行階段
+   跳過非 `pending` 的 fold；`coverage_min` 改由執行後量到的
+   `coverage_ratio` 取最小值（不再固定 1.0）；preflight 同時檢查訓練窗與
+   測試窗；`significance_report()` 傳回持久化的 `method`／`seed`。
 3. `oos_metrics` 比 `BacktestMetrics` 多一個 `total_return`（指標類別本身沒有
    這個欄位，總報酬由權益曲線首尾計算）。
 
@@ -240,10 +258,10 @@ OOS 日報酬由 `EquityPoint.total_base` 相鄰比值取得（只取測試窗�
 | A01 | Migration 011 只新增、可回滾、既有資料不變 | `tests/test_migration_011.py` |
 | A02 | 建草稿含 base spec 快照 | `test_validation_plan.py::CreateTests` |
 | A03 | fold 切法、無重疊、錨定與滾動 | `test_validation_plan.py::PlanTests` |
-| A04 | 暖機不借用測試窗 | `test_validation_plan.py::test_warmup_must_start_before_the_train_window` |
+| A04 | 暖機不借用測試窗 | `test_validation_plan.py::test_a_warmup_that_reaches_into_the_test_window_fails_the_fold`（以及 `test_missing_warmup_history_fails_the_fold`） |
 | A05 | 只用訓練窗挑參數 | `test_validation_run.py::test_selection_uses_training_metrics_only` |
-| A06 | OOS 只用測試窗 | `test_validation_run.py::test_oos_uses_only_the_test_window` |
-| A07 | 重用／新跑的誠實記錄 | `test_validation_run.py::test_summary_reports_trials_and_folds` |
+| A06 | OOS 只用測試窗 | `test_validation_run.py::test_the_test_window_is_the_configured_length` |
+| A07 | 重用／新跑的誠實記錄 | `test_validation_run.py::test_summary_reports_oos_statistics_and_trials` |
 | A08 | 資料覆蓋與品質進 fold | `coverage_json`／`quality.grade` |
 | A09 | 失敗／取消保留 IS 與已完成 fold | `test_validation_run.py::FailureTests`／`CancellationTests` |
 | A10 | 統計可重現、樣本不足有標記 | `test_validation_stats.py` |

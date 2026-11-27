@@ -217,6 +217,84 @@ class PreflightTests(PlanCase):
         self.assertEqual(fold.status, "failed")
         self.assertIn("不早於訓練起點", fold.error or "")
 
+    def test_missing_warmup_history_fails_the_fold(self) -> None:
+        study = self.create()
+        plan = FoldPlan(1, date(2024, 1, 1), date(2024, 12, 31),
+                        date(2025, 1, 1), date(2025, 1, 31))
+        fake = SimpleNamespace(
+            coverage=SimpleNamespace(status="covered"),
+            warmup_start=None,
+            required_sessions=21,
+        )
+        with mock.patch.object(validation_service, "_plan_folds",
+                               return_value=(plan,)), \
+                mock.patch.object(validation_service, "plan_warmup",
+                                  return_value=fake), \
+                mock.patch.object(
+                    validation_service.backtesting_service,
+                    "inspect_data_coverage") as coverage:
+            coverage.return_value = SimpleNamespace(
+                tradable_start=plan.train_start,
+                tradable_end=plan.test_end, complete=True, messages=(),
+                missing=())
+            ready = validation_service.preflight_validation_study(
+                study.study_id, repository_path=self.path)
+        self.assertEqual(ready.status, "failed")
+        fold = validation_service.fold_results(
+            study.study_id, repository_path=self.path)[0]
+        self.assertEqual(fold.status, "failed")
+        self.assertIn("暖機歷史不足", fold.error or "")
+
+    def test_one_failed_fold_fails_the_whole_study(self) -> None:
+        study = self.create()
+        first = FoldPlan(1, date(2024, 1, 1), date(2024, 6, 30),
+                         date(2024, 7, 1), date(2024, 7, 31))
+        second = FoldPlan(2, date(2024, 3, 1), date(2024, 8, 31),
+                          date(2024, 9, 1), date(2024, 9, 30))
+        good = SimpleNamespace(coverage=SimpleNamespace(status="covered"),
+                               warmup_start=date(2023, 12, 1),
+                               required_sessions=21)
+
+        def warm(spec, instrument, *, anchor=None):
+            return SimpleNamespace(
+                coverage=SimpleNamespace(status="covered"),
+                warmup_start=None if anchor == first.train_start else date(
+                    2023, 12, 1), required_sessions=21)
+
+        with mock.patch.object(validation_service, "_plan_folds",
+                               return_value=(first, second)), \
+                mock.patch.object(validation_service, "plan_warmup",
+                                  side_effect=warm), \
+                mock.patch.object(
+                    validation_service.backtesting_service,
+                    "inspect_data_coverage") as coverage:
+            coverage.return_value = SimpleNamespace(
+                tradable_start=date(2023, 1, 2),
+                tradable_end=date(2025, 1, 31), complete=True, messages=(),
+                missing=())
+            ready = validation_service.preflight_validation_study(
+                study.study_id, repository_path=self.path)
+        self.assertEqual(ready.status, "failed")
+        folds = validation_service.fold_results(
+            study.study_id, repository_path=self.path)
+        self.assertEqual(folds[0].status, "failed")
+        self.assertEqual(folds[1].status, "pending")
+        self.assertTrue(good.warmup_start)
+        with self.assertRaises(validation_service.ValidationFrozen):
+            validation_service.run_validation_study(
+                study.study_id, repository_path=self.path)
+
+    def test_preflight_records_train_and_test_window_coverage(self) -> None:
+        study = self.create()
+        validation_service.preflight_validation_study(
+            study.study_id, repository_path=self.path)
+        fold = validation_service.fold_results(
+            study.study_id, repository_path=self.path)[0]
+        self.assertIn("train_window", fold.coverage)
+        self.assertIn("test_window", fold.coverage)
+        self.assertIn("complete", fold.coverage["train_window"])
+        self.assertIn("messages", fold.coverage["test_window"])
+
 
 if __name__ == "__main__":
     unittest.main()
