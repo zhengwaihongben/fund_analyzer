@@ -185,7 +185,7 @@ def spec_fingerprint(spec: StrategySpec, runtime: RunConfig | None = None) -> st
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _grid(spec: StrategySpec) -> tuple[date, ...]:
+def strategy_grid(spec: StrategySpec) -> tuple[date, ...]:
     """Union of the venues' trading days over ``[start, end]`` (spec §5.1)."""
     calendars = {market: calendar_for(market)
                  for market in sorted({instrument.market for instrument in spec.universe})}
@@ -196,6 +196,10 @@ def _grid(spec: StrategySpec) -> tuple[date, ...]:
             days.add(cursor)
         cursor += timedelta(days=1)
     return tuple(sorted(days))
+
+
+#: Backwards-compatible alias: earlier modules imported the private name.
+_grid = strategy_grid
 
 
 def _window_points(instrument: Any, points: Any, session: date,
@@ -605,6 +609,7 @@ __all__ = [
     "decision_instant",
     "resolve_config",
     "run_backtest",
+    "strategy_grid",
     "run_id_for",
     "spec_fingerprint",
 ]

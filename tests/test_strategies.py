@@ -190,6 +190,34 @@ class DuplicateAndDeleteTests(StrategyCase):
         with self.assertRaises(service.StrategyNotFound):
             service.delete_strategy("nope", repository_path=self.db)
 
+    def test_delete_is_refused_when_a_run_uses_the_version(self) -> None:
+        saved = self.create()
+        conn = sqlite3.connect(str(self.db))
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT INTO strategy_backtest_runs (run_id, spec_id,"
+                    " model_version, start_date, end_date, universe_json,"
+                    " spec_json, costs_json, data_fingerprint, created_at,"
+                    " strategy_version_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    ("run-v1", self.spec.spec_id, "2.3.2", "2025-01-06",
+                     "2025-12-31", "[]", "{}", "null", "f" * 64,
+                     "2026-11-25T00:00:00+00:00", saved.current_version_id),
+                )
+        finally:
+            conn.close()
+        with self.assertRaises(service.StrategyInUse) as caught:
+            service.delete_strategy(saved.strategy_id, repository_path=self.db)
+        self.assertEqual(caught.exception.run_count, 1)
+
+    def test_the_in_use_message_lists_every_reference_kind(self) -> None:
+        error = service.StrategyInUse("sid", 2, 3, 4)
+        self.assertEqual(error.validation_count, 4)
+        text = str(error)
+        self.assertIn("2 筆回測", text)
+        self.assertIn("3 個實驗", text)
+        self.assertIn("4 個驗證研究", text)
+
     def test_list_is_ordered_by_updated_at(self) -> None:
         first = self.create(name="First")
         second = self.create(name="Second")

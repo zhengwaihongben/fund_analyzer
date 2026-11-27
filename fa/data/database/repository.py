@@ -2437,12 +2437,11 @@ class Repository:
                     """
                     UPDATE research_experiments
                        SET status = ?,
-                           started_at = COALESCE(?, started_at),
                            finished_at = COALESCE(?, finished_at),
                            preflight_json = COALESCE(?, preflight_json)
                      WHERE experiment_id = ?
                     """,
-                    (status, started_at, finished_at, preflight_json,
+                    (status, finished_at, preflight_json,
                      str(experiment_id)),
                 )
         except sqlite3.Error as exc:
@@ -2481,11 +2480,10 @@ class Repository:
                        SET status = ?,
                            run_id = COALESCE(?, run_id),
                            error = COALESCE(?, error),
-                           started_at = COALESCE(?, started_at),
                            finished_at = COALESCE(?, finished_at)
                      WHERE experiment_id = ? AND variant_no = ?
                     """,
-                    (status, run_id, error, started_at, finished_at,
+                    (status, run_id, error, finished_at,
                      str(experiment_id), int(variant_no)),
                 )
         except sqlite3.Error as exc:
@@ -2532,6 +2530,326 @@ class Repository:
         return cursor.rowcount > 0
 
 
+    # -- G4 validation studies ------------------------------------------------
+    def create_validation_study(self, *, study_id: str, name: str,
+                                base_strategy_id: str, base_version_id: str,
+                                base_spec_json: str, config_json: str,
+                                parameter_space_json: str, start_date: str,
+                                end_date: str, benchmark: str | None,
+                                selection_metric: str, status: str,
+                                created_at: str) -> None:
+        """Insert one walk-forward study definition (draft)."""
+        try:
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO validation_studies
+                        (study_id, name, base_strategy_id, base_version_id,
+                         base_spec_json, config_json, parameter_space_json,
+                         start_date, end_date, benchmark, selection_metric,
+                         status, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (study_id, name, base_strategy_id, base_version_id,
+                     base_spec_json, config_json, parameter_space_json,
+                     start_date, end_date, benchmark, selection_metric,
+                     status, created_at),
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"建立驗證研究失敗: {exc}") from exc
+
+    def update_validation_study_definition(self, study_id: str, *, name: str,
+                                           config_json: str,
+                                           parameter_space_json: str,
+                                           start_date: str, end_date: str,
+                                           benchmark: str | None,
+                                           selection_metric: str) -> bool:
+        """Rewrite a draft study; frozen studies are refused by the caller."""
+        try:
+            with self._conn:
+                cursor = self._conn.execute(
+                    """
+                    UPDATE validation_studies
+                       SET name = ?, config_json = ?, parameter_space_json = ?,
+                           start_date = ?, end_date = ?, benchmark = ?,
+                           selection_metric = ?
+                     WHERE study_id = ? AND status = 'draft'
+                    """,
+                    (name, config_json, parameter_space_json, start_date,
+                     end_date, benchmark, selection_metric, study_id),
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"更新驗證研究失敗: {exc}") from exc
+        return cursor.rowcount > 0
+
+    def load_validation_study(self, study_id: str) -> dict | None:
+        """One study row with fold counts, or None."""
+        row = self._conn.execute(
+            """
+            SELECT s.*,
+                   (SELECT COUNT(*) FROM validation_folds f
+                     WHERE f.study_id = s.study_id) AS total_folds,
+                   (SELECT COUNT(*) FROM validation_folds f
+                     WHERE f.study_id = s.study_id
+                       AND f.status = 'completed') AS completed_folds,
+                   (SELECT COUNT(*) FROM validation_folds f
+                     WHERE f.study_id = s.study_id
+                       AND f.status = 'failed') AS failed_folds
+              FROM validation_studies s
+             WHERE s.study_id = ?
+            """,
+            (str(study_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        return _validation_study_record(row)
+
+    def list_validation_studies(self, limit: int = 50) -> list[dict]:
+        """Newest first; ``limit`` is clamped to 1..200."""
+        count = max(1, min(int(limit), 200))
+        rows = self._conn.execute(
+            """
+            SELECT s.*,
+                   (SELECT COUNT(*) FROM validation_folds f
+                     WHERE f.study_id = s.study_id) AS total_folds,
+                   (SELECT COUNT(*) FROM validation_folds f
+                     WHERE f.study_id = s.study_id
+                       AND f.status = 'completed') AS completed_folds,
+                   (SELECT COUNT(*) FROM validation_folds f
+                     WHERE f.study_id = s.study_id
+                       AND f.status = 'failed') AS failed_folds
+              FROM validation_studies s
+             ORDER BY s.created_at DESC, s.study_id DESC
+             LIMIT ?
+            """,
+            (count,),
+        ).fetchall()
+        return [_validation_study_record(row) for row in rows]
+
+    def update_validation_study_status(
+            self, study_id: str, *, status: str,
+            started_at: str | None = None, finished_at: str | None = None,
+            summary_json: str | None = None) -> bool:
+        """Move a study through its lifecycle (summary is COALESCEd)."""
+        try:
+            with self._conn:
+                cursor = self._conn.execute(
+                    """
+                    UPDATE validation_studies
+                       SET status = ?,
+                           started_at = COALESCE(?, started_at),
+                           finished_at = COALESCE(?, finished_at),
+                           summary_json = COALESCE(?, summary_json)
+                     WHERE study_id = ?
+                    """,
+                    (status, started_at, finished_at, summary_json,
+                     str(study_id)),
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"更新驗證狀態失敗: {exc}") from exc
+        return cursor.rowcount > 0
+
+    def replace_validation_plan(self, study_id: str, folds: Any) -> None:
+        """Replace folds (and any trials) in one transaction; mark ready."""
+        try:
+            with self._conn:
+                self._conn.execute(
+                    "DELETE FROM validation_trials WHERE study_id = ?",
+                    (str(study_id),))
+                self._conn.execute(
+                    "DELETE FROM validation_folds WHERE study_id = ?",
+                    (str(study_id),))
+                self._conn.executemany(
+                    """
+                    INSERT INTO validation_folds
+                        (study_id, fold_no, train_start, train_end, test_start,
+                         test_end, status, coverage_json, error, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (str(study_id), int(item["fold_no"]),
+                         item["train_start"], item["train_end"],
+                         item["test_start"], item["test_end"],
+                         str(item.get("status") or "pending"),
+                         item.get("coverage_json") or "{}",
+                         item.get("error"),
+                         item["created_at"])
+                        for item in folds
+                    ],
+                )
+                self._conn.execute(
+                    "UPDATE validation_studies SET status = 'ready' "
+                    "WHERE study_id = ?",
+                    (str(study_id),),
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"寫入驗證折失敗: {exc}") from exc
+
+    def list_validation_folds(self, study_id: str) -> list[dict]:
+        """Fold rows in plan order."""
+        rows = self._conn.execute(
+            """
+            SELECT * FROM validation_folds
+             WHERE study_id = ? ORDER BY fold_no
+            """,
+            (str(study_id),),
+        ).fetchall()
+        return [_validation_fold_record(row) for row in rows]
+
+    def update_validation_fold(self, study_id: str, fold_no: int, *,
+                               status: str,
+                               selected_params_json: str | None = None,
+                               selected_trial_no: int | None = None,
+                               is_run_id: str | None = None,
+                               oos_run_id: str | None = None,
+                               is_metrics_json: str | None = None,
+                               oos_metrics_json: str | None = None,
+                               coverage_json: str | None = None,
+                               significance_json: str | None = None,
+                               error: str | None = None,
+                               started_at: str | None = None,
+                               finished_at: str | None = None) -> bool:
+        """Update one fold row; finished runs are never deleted."""
+        try:
+            with self._conn:
+                cursor = self._conn.execute(
+                    """
+                    UPDATE validation_folds
+                       SET status = ?,
+                           selected_params_json =
+                               COALESCE(?, selected_params_json),
+                           selected_trial_no = COALESCE(?, selected_trial_no),
+                           is_run_id = COALESCE(?, is_run_id),
+                           oos_run_id = COALESCE(?, oos_run_id),
+                           is_metrics_json = COALESCE(?, is_metrics_json),
+                           oos_metrics_json = COALESCE(?, oos_metrics_json),
+                           coverage_json = COALESCE(?, coverage_json),
+                           significance_json =
+                               COALESCE(?, significance_json),
+                           error = COALESCE(?, error),
+                           finished_at = COALESCE(?, finished_at)
+                     WHERE study_id = ? AND fold_no = ?
+                    """,
+                    (status, selected_params_json, selected_trial_no,
+                     is_run_id, oos_run_id, is_metrics_json, oos_metrics_json,
+                     coverage_json, significance_json, error,
+                     finished_at, str(study_id), int(fold_no)),
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"更新驗證折狀態失敗: {exc}") from exc
+        return cursor.rowcount > 0
+
+    def replace_validation_trials(self, study_id: str, fold_no: int,
+                                  trials: Any) -> None:
+        """Replace one fold's trial rows (used before each fold runs)."""
+        try:
+            with self._conn:
+                self._conn.execute(
+                    "DELETE FROM validation_trials "
+                    "WHERE study_id = ? AND fold_no = ?",
+                    (str(study_id), int(fold_no)))
+                self._conn.executemany(
+                    """
+                    INSERT INTO validation_trials
+                        (study_id, fold_no, trial_no, params_json, spec_json,
+                         status, run_id, metrics_json, error, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (str(study_id), int(fold_no), int(item["trial_no"]),
+                         item["params_json"], item["spec_json"],
+                         str(item.get("status") or "pending"),
+                         item.get("run_id"), item.get("metrics_json") or "{}",
+                         item.get("error"), item["created_at"])
+                        for item in trials
+                    ],
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"寫入驗證組合失敗: {exc}") from exc
+
+    def update_validation_trial(self, study_id: str, fold_no: int,
+                                trial_no: int, *, status: str,
+                                run_id: str | None = None,
+                                metrics_json: str | None = None,
+                                error: str | None = None,
+                                finished_at: str | None = None) -> bool:
+        """Update one trial row (status, run id, metrics)."""
+        try:
+            with self._conn:
+                cursor = self._conn.execute(
+                    """
+                    UPDATE validation_trials
+                       SET status = ?,
+                           run_id = COALESCE(?, run_id),
+                           metrics_json = COALESCE(?, metrics_json),
+                           error = COALESCE(?, error),
+                           finished_at = COALESCE(?, finished_at)
+                     WHERE study_id = ? AND fold_no = ? AND trial_no = ?
+                    """,
+                    (status, run_id, metrics_json, error, finished_at,
+                     str(study_id), int(fold_no), int(trial_no)),
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"更新驗證組合狀態失敗: {exc}") from exc
+        return cursor.rowcount > 0
+
+    def list_validation_trials(self, study_id: str,
+                               fold_no: int | None = None) -> list[dict]:
+        """Trial rows in (fold, trial) order, optionally for one fold."""
+        if fold_no is None:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM validation_trials
+                 WHERE study_id = ? ORDER BY fold_no, trial_no
+                """,
+                (str(study_id),),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM validation_trials
+                 WHERE study_id = ? AND fold_no = ?
+                 ORDER BY trial_no
+                """,
+                (str(study_id), int(fold_no)),
+            ).fetchall()
+        return [_validation_trial_record(row) for row in rows]
+
+    def count_studies_for_strategy(self, strategy_id: str) -> int:
+        """Validation studies whose base strategy is this definition."""
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM validation_studies "
+            "WHERE base_strategy_id = ?",
+            (str(strategy_id),),
+        ).fetchone()
+        return int(row["n"] or 0)
+
+    def count_studies_for_version(self, version_id: str) -> int:
+        """Validation studies whose base version is this version."""
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM validation_studies "
+            "WHERE base_version_id = ?",
+            (str(version_id),),
+        ).fetchone()
+        return int(row["n"] or 0)
+
+    def delete_validation_study(self, study_id: str) -> bool:
+        """Delete a draft or fold-less failed study; never deletes runs."""
+        try:
+            with self._conn:
+                cursor = self._conn.execute(
+                    "DELETE FROM validation_studies "
+                    "WHERE study_id = ? AND status IN ('draft', 'failed') "
+                    "AND NOT EXISTS (SELECT 1 FROM validation_folds f "
+                    "                WHERE f.study_id = "
+                    "                      validation_studies.study_id)",
+                    (str(study_id),),
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"刪除驗證研究失敗: {exc}") from exc
+        return cursor.rowcount > 0
+
+
 def _experiment_record(row: Any) -> dict[str, Any]:
     """Normalise one ``research_experiments`` row (dates, counts)."""
     record = dict(row)
@@ -2540,4 +2858,35 @@ def _experiment_record(row: Any) -> dict[str, Any]:
     record["finished_at"] = _as_dt(record["finished_at"])
     record["evaluation_start"] = _as_date(record["evaluation_start"])
     record["evaluation_end"] = _as_date(record["evaluation_end"])
+    return record
+
+
+def _validation_study_record(row: Any) -> dict[str, Any]:
+    """Normalise one ``validation_studies`` row."""
+    record = dict(row)
+    record["created_at"] = _as_dt(record["created_at"])
+    record["started_at"] = _as_dt(record["started_at"])
+    record["finished_at"] = _as_dt(record["finished_at"])
+    record["start_date"] = _as_date(record["start_date"])
+    record["end_date"] = _as_date(record["end_date"])
+    return record
+
+
+def _validation_fold_record(row: Any) -> dict[str, Any]:
+    """Normalise one ``validation_folds`` row."""
+    record = dict(row)
+    record["train_start"] = _as_date(record["train_start"])
+    record["train_end"] = _as_date(record["train_end"])
+    record["test_start"] = _as_date(record["test_start"])
+    record["test_end"] = _as_date(record["test_end"])
+    record["created_at"] = _as_dt(record["created_at"])
+    record["finished_at"] = _as_dt(record["finished_at"])
+    return record
+
+
+def _validation_trial_record(row: Any) -> dict[str, Any]:
+    """Normalise one ``validation_trials`` row."""
+    record = dict(row)
+    record["created_at"] = _as_dt(record["created_at"])
+    record["finished_at"] = _as_dt(record["finished_at"])
     return record

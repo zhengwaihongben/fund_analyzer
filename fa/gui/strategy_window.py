@@ -186,6 +186,7 @@ class StrategyWindow(tk.Toplevel):
     def __init__(self, master, *, on_load: Callable[[str], None] | None = None,
                  on_load_version: Callable[[str], None] | None = None,
                  on_run_version: Callable[[str], None] | None = None,
+                 on_validate_version: Callable[[str], None] | None = None,
                  on_close: Callable[[], None] | None = None,
                  repository_path=None,
                  service_module=service) -> None:
@@ -196,6 +197,7 @@ class StrategyWindow(tk.Toplevel):
         self.on_load = on_load
         self.on_load_version = on_load_version
         self.on_run_version = on_run_version
+        self.on_validate_version = on_validate_version
         self.on_close = on_close
         self.repository_path = repository_path
         self.service = service_module
@@ -215,7 +217,8 @@ class StrategyWindow(tk.Toplevel):
                 ("載入此版本", self.load_version_selected),
                 ("還原此版本", self.restore_version_selected),
                 ("比較兩個版本", self.compare_versions_selected),
-                ("執行此版本", self.run_version_selected)):
+                ("執行此版本", self.run_version_selected),
+                ("建立驗證…", self.validate_version_selected)):
             ttk.Button(version_actions, text=label, command=command).pack(
                 side="left", padx=4)
         self.status_var = tk.StringVar(value="")
@@ -429,6 +432,19 @@ class StrategyWindow(tk.Toplevel):
         self.tree.selection_set(saved.strategy_id)
         self._open_detail()
         self.status_var.set(f"已還原為 v{saved.current_version_no}")
+
+    def validate_version_selected(self) -> None:
+        selection = self._selected_version_ids()
+        if len(selection) != 1:
+            self.status_var.set("請選擇一個版本")
+            return
+        if self.on_validate_version is None:
+            self.status_var.set("此視窗無法建立驗證")
+            return
+        try:
+            self.on_validate_version(selection[0])
+        except Exception as exc:  # noqa: BLE001
+            self.status_var.set(f"建立驗證失敗：{exc}")
 
     def run_version_selected(self) -> None:
         selection = self._selected_version_ids()

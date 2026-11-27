@@ -550,6 +550,7 @@ class BacktestWindow(tk.Toplevel):
         self.registry = registry
         self.strategy_window = None
         self.experiment_window = None
+        self.validation_window = None
         self.state = IDLE_STATE
         self.result: service.BacktestRunResult | None = None
         self._strategy_version_id: str | None = None
@@ -615,6 +616,9 @@ class BacktestWindow(tk.Toplevel):
         self.experiment_button = ttk.Button(
             actions, text="建立實驗…", command=self.open_experiments)
         self.experiment_button.pack(side="left", padx=4, pady=4)
+        self.validation_button = ttk.Button(
+            actions, text="建立驗證…", command=self.open_validations)
+        self.validation_button.pack(side="left", padx=4, pady=4)
         self.status_var = tk.StringVar(value="Idle")
         ttk.Label(actions, textvariable=self.status_var).pack(side="left", padx=10)
 
@@ -1517,6 +1521,31 @@ class BacktestWindow(tk.Toplevel):
     def _on_experiment_closed(self) -> None:
         self.experiment_window = None
 
+    def open_validations(self, version_id: str | None = None) -> None:
+        """Open the walk-forward validation window for a strategy version."""
+        target = version_id or self._strategy_version_id
+        if not target:
+            self.status_var.set("請先儲存為策略版本（或載入版本）再建立驗證")
+            return
+        if self.validation_window is not None:
+            try:
+                if self.validation_window.winfo_exists():
+                    self.validation_window.lift()
+                    return
+            except tk.TclError:  # pragma: no cover - destroyed
+                pass
+        from fa.gui.validation_window import ValidationWindow
+
+        self.validation_window = ValidationWindow(
+            self,
+            repository_path=self.repository_path,
+            base_version_id=target,
+            on_close=self._on_validation_closed,
+        )
+
+    def _on_validation_closed(self) -> None:
+        self.validation_window = None
+
     def _make_strategy_window(self, parent):
         from fa.gui.strategy_window import StrategyWindow
 
@@ -1525,6 +1554,7 @@ class BacktestWindow(tk.Toplevel):
             on_load=self.load_strategy,
             on_load_version=self.load_version,
             on_run_version=self._run_version,
+            on_validate_version=self.open_validations,
             on_close=self._on_strategy_window_closed,
             repository_path=self.repository_path,
         )

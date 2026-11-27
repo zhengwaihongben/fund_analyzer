@@ -11,8 +11,8 @@
 | G0 | 文件凍結與基線（本目錄 `01_g0_baseline.md`） | 已建立 |
 | G1 | 資料管理（覆蓋率清冊、缺口偵測、補齊 SOP）（本目錄 `02_g1_data_management.md`） | 實作完成（待審查） |
 | G2 | 策略版本與執行環境快照（本目錄 `03_g2_versioning.md`） | 已接受（2026-11-27） |
-| G3 | 研究與實驗框架（參數掃描；本目錄 `04_g3_experiments.md`） | 實作完成（待審查） |
-| G4 | 策略驗證（資料完整性、統計顯著性、穩健性） | 未開始 |
+| G3 | 研究與實驗框架（參數掃描；本目錄 `04_g3_experiments.md`） | 已接受（2026-11-27） |
+| G4 | 策略驗證（資料完整性、統計顯著性、穩健性；本目錄 `05_g4_validation.md`） | 實作完成（待審查） |
 | G5 | 效能視覺化 | 未開始 |
 
 **推進規則**（計畫 §2.3、§13）：
@@ -31,8 +31,8 @@
 | [01_g0_baseline.md](01_g0_baseline.md) | G0：環境、測試與資料基線，以及缺口偵測實驗 |
 | [02_g1_data_management.md](02_g1_data_management.md) | G1：覆蓋率清冊、缺口偵測、補齊 SOP、更新紀錄 |
 | [03_g2_versioning.md](03_g2_versioning.md) | G2：策略版本與執行環境快照 |
-| [04_g3_experiments.md](04_g3_experiments.md) | G3：參數掃描實驗框架（本批） |
-| `05_g4_validation.md` | G4（待撰寫）：資料完整性、顯著性、穩健性 |
+| [04_g3_experiments.md](04_g3_experiments.md) | G3：參數掃描實驗框架 |
+| [05_g4_validation.md](05_g4_validation.md) | G4：walk-forward、顯著性、穩健性（本批） |
 | `06_g5_visualization.md` | G5（待撰寫）：效能視覺化 |
 
 批次證據：`docs/development/g_evidence/G*_*.md`。

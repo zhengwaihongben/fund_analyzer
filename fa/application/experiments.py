@@ -102,6 +102,7 @@ __all__ = [
     "count_experiments_for_version",
     "create_experiment",
     "delete_experiment",
+    "expand_parameter_space",
     "experiment_results",
     "get_experiment",
     "list_experiment_runs",
@@ -593,6 +594,43 @@ def _build_plan(row: Mapping[str, Any],
 
 
 # -- creation / editing -------------------------------------------------------
+def expand_parameter_space(base_spec: StrategySpec,
+                           space: Sequence[ParameterAxis], *,
+                           start: date, end: date,
+                           benchmark: str | None = None
+                           ) -> tuple[VariantPlan, ...]:
+    """Expand ``space`` over ``base_spec`` for one evaluation window (pure).
+
+    G4's walk-forward needs the same expansion as G3 but per training window, so
+    the product/dedupe logic is reused rather than duplicated.  Unike a stored
+    experiment there is no ``max_runs`` here: the caller owns the size limit.
+    """
+    if not isinstance(base_spec, StrategySpec):
+        raise ExperimentError("base_spec 必須是 StrategySpec")
+    axes = _normalise_space(space)
+    context = {"evaluation_start": start, "evaluation_end": end,
+               "benchmark": benchmark}
+    variants: list[VariantPlan] = []
+    seen: set[str] = set()
+    for combination in itertools.product(*(axis.values for axis in axes)):
+        params = {axis.name: value for axis, value in zip(axes, combination)}
+        spec = _rebase(base_spec, context, params)
+        payload = backtesting_service.spec_to_json(spec)
+        key = _canonical(payload)
+        if key in seen:
+            continue
+        seen.add(key)
+        variants.append(VariantPlan(
+            variant_no=len(variants) + 1,
+            params={name: _jsonable(value) for name, value in params.items()},
+            spec=spec,
+            spec_json=_canonical(payload),
+        ))
+    if not variants:
+        raise ExperimentError("參數空間展開後沒有任何組合")
+    return tuple(variants)
+
+
 def create_experiment(definition: ExperimentDefinition, *,
                       repository_path: str | Path | None = None) -> Experiment:
     """Validate and store a draft experiment (no variants yet)."""

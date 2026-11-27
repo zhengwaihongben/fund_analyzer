@@ -1,0 +1,562 @@
+# -*- coding: utf-8 -*-
+"""策略驗證視窗：walk-forward 研究的建立、預檢、執行與結果檢視。
+
+The window only talks to :mod:`fa.application.validation` (and the read-only
+sensitivity helper); it never opens a database handle itself.
+"""
+from __future__ import annotations
+
+import threading
+import tkinter as tk
+from datetime import date
+from tkinter import messagebox, ttk
+from typing import Any, Callable, Iterable, Mapping
+
+from fa.application import validation as service
+from fa.gui.experiment_window import axes_text, parse_axes
+from fa.gui.formatting import MISSING, number, pct
+from fa.gui.worker import WorkerBridge
+
+LIST_COLUMNS = ("名稱", "狀態", "Fold", "完成", "失敗", "建立時間")
+LIST_WIDTHS = (180, 110, 60, 60, 60, 140)
+FOLD_COLUMNS = ("Fold", "訓練", "測試", "狀態", "選定參數", "IS", "OOS",
+                "OOS−IS", "品質", "異常")
+FOLD_WIDTHS = (50, 190, 190, 70, 160, 80, 80, 80, 70, 60)
+SIG_COLUMNS = ("Fold", "樣本", "日報酬均值", "p", "BH p", "備註")
+SIG_WIDTHS = (50, 60, 110, 80, 80, 160)
+SENS_COLUMNS = ("實驗", "指標", "變體", "最小", "最大", "標準差",
+                "上四分位", "鄰近一致", "警告")
+SENS_WIDTHS = (150, 80, 60, 70, 70, 70, 80, 80, 220)
+PREVIEW_COLUMNS = ("Fold", "訓練起", "訓練迄", "測試起", "測試迄")
+
+STATUS_TEXT = {
+    "draft": "草稿",
+    "ready": "可執行",
+    "running": "執行中",
+    "completed": "完成",
+    "completed_with_warnings": "完成（有警告）",
+    "failed": "失敗",
+    "cancelled": "已取消",
+    "pending": "待執行",
+    "completed_partial": "部分完成",
+}
+DEFAULT_AXES = "drift_threshold: 0.0, 0.05"
+
+
+def _status(value: Any) -> str:
+    text = str(value or "")
+    return STATUS_TEXT.get(text, text or MISSING)
+
+
+def _stamp(value: Any) -> str:
+    if value is None:
+        return MISSING
+    try:
+        return value.strftime("%Y-%m-%d %H:%M")
+    except AttributeError:
+        return str(value)
+
+
+def _day(value: Any) -> str:
+    if value is None:
+        return MISSING
+    try:
+        return value.isoformat()
+    except AttributeError:
+        return str(value)
+
+
+def _number(value: Any, digits: int = 3) -> str:
+    if value is None:
+        return MISSING
+    try:
+        return f"{float(value):.{digits}f}"
+    except (TypeError, ValueError):
+        return MISSING
+
+
+def _percent(value: Any) -> str:
+    return pct(value, signed=True)
+
+
+def _params(params: Mapping[str, Any] | None) -> str:
+    if not params:
+        return MISSING
+    return ", ".join(f"{key}={value}" for key, value in sorted(params.items()))
+
+
+def list_rows(studies: Iterable[Any]) -> list[tuple[str, ...]]:
+    rows = []
+    for study in studies:
+        rows.append((
+            study.name, _status(study.status), str(study.total_folds),
+            str(study.completed_folds), str(study.failed_folds),
+            _stamp(study.created_at),
+        ))
+    return rows
+
+
+def preview_rows(plans: Iterable[Any]) -> list[tuple[str, ...]]:
+    return [(str(plan.fold_no), _day(plan.train_start), _day(plan.train_end),
+             _day(plan.test_start), _day(plan.test_end)) for plan in plans]
+
+
+def fold_rows(folds: Iterable[Any]) -> list[tuple[str, ...]]:
+    rows = []
+    for fold in folds:
+        is_metric = fold.is_metrics.get("sharpe") if fold.is_metrics else None
+        oos_metric = fold.oos_metrics.get("sharpe") if fold.oos_metrics else None
+        gap = None
+        if is_metric is not None and oos_metric is not None:
+            gap = oos_metric - is_metric
+        rows.append((
+            str(fold.fold_no),
+            f"{_day(fold.train_start)} → {_day(fold.train_end)}",
+            f"{_day(fold.test_start)} → {_day(fold.test_end)}",
+            _status(fold.status), _params(fold.selected_params),
+            _number(is_metric), _number(oos_metric), _number(gap),
+            str(fold.coverage.get("grade") or MISSING), MISSING,
+        ))
+    return rows
+
+
+def significance_rows(rows: Iterable[Any]) -> list[tuple[str, ...]]:
+    out = []
+    for row in rows:
+        out.append((
+            str(row.fold_no), str(row.observations), _number(row.observed_mean, 5),
+            _number(row.p_value, 4), _number(row.adjusted_p, 4),
+            row.note or MISSING,
+        ))
+    return out
+
+
+def sensitivity_rows(report: Any | None) -> list[tuple[str, ...]]:
+    if report is None:
+        return []
+    warnings = "；".join(report.warnings) if report.warnings else MISSING
+    return [(
+        report.experiment_id[:12] + "…", report.metric, str(report.variants),
+        _number(report.metric_min), _number(report.metric_max),
+        _number(report.metric_std), _percent(report.top_quartile_fraction),
+        _percent(report.neighbour_consistency), warnings,
+    )]
+
+
+def summary_lines(summary: Any) -> list[str]:
+    if summary is None:
+        return ["尚未執行"]
+    return [
+        f"Fold 數：{summary.folds}（完成 {summary.completed}，失敗 {summary.failed}）",
+        f"OOS 指標均值：{_number(summary.oos_metric_mean)}",
+        f"OOS 指標中位數：{_number(summary.oos_metric_median)}",
+        f"IS − OOS 均值差：{_number(summary.is_oos_gap_mean)}",
+        f"正報酬 OOS 比例：{_percent(summary.positive_oos_fraction)}",
+        f"顯著 fold：{summary.significant_folds}／{summary.folds}",
+        f"訓練變體總數：{summary.trials}",
+        f"最低資料覆蓋：{_percent(summary.coverage_min)}",
+        "警告：" + ("；".join(summary.warnings) if summary.warnings
+                   else "無"),
+    ]
+
+
+def _preflight_work(reporter: Any, study_id: str, repository_path: Any) -> Any:
+    reporter.report("預檢中…")
+    return service.preflight_validation_study(
+        study_id, repository_path=repository_path,
+        progress=lambda *args: reporter.report(f"預檢 fold {args[0]}…"))
+
+
+def _run_work(reporter: Any, study_id: str, repository_path: Any,
+              cancel: threading.Event) -> Any:
+    reporter.report("執行中…")
+    return service.run_validation_study(
+        study_id, repository_path=repository_path, cancel=cancel,
+        progress=lambda *args: reporter.report(f"處理 fold {args[0]}…"))
+
+
+class ValidationWindow(tk.Toplevel):
+    def __init__(self, parent: tk.Misc, *,
+                 repository_path: Any = None,
+                 base_version_id: str | None = None,
+                 on_close: Callable[[], None] | None = None,
+                 service_module: Any = service) -> None:
+        super().__init__(parent)
+        self.title("策略驗證 — Fund Analyzer")
+        self.geometry("1180x760")
+        self.service = service_module
+        self.repository_path = repository_path
+        self.base_version_id = base_version_id
+        self.on_close = on_close
+        self._closed = False
+        self._pending = False
+        self._cancel = threading.Event()
+        self._studies: list[Any] = []
+        self._selected: Any = None
+        self._folds: list[Any] = []
+        self.status_var = tk.StringVar(value="待命")
+        self.worker = WorkerBridge(self)
+        self._build()
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.refresh()
+
+    # -- layout ---------------------------------------------------------
+    def _build(self) -> None:
+        outer = ttk.Frame(self, padding=6)
+        outer.pack(fill="both", expand=True)
+        left = ttk.Frame(outer)
+        left.pack(side="left", fill="both", expand=True)
+        right = ttk.Frame(outer, width=420)
+        right.pack(side="left", fill="y", padx=(8, 0))
+        right.pack_propagate(False)
+
+        self.tree = ttk.Treeview(left, columns=LIST_COLUMNS, show="headings",
+                                 height=12, selectmode="browse")
+        for column, width in zip(LIST_COLUMNS, LIST_WIDTHS):
+            self.tree.heading(column, text=column)
+            self.tree.column(column, width=width, anchor="w")
+        self.tree.pack(fill="both", expand=True)
+        self.tree.bind("<<TreeviewSelect>>", lambda _event: self._on_select())
+
+        self.notebook = ttk.Notebook(left)
+        self.notebook.pack(fill="both", expand=True, pady=(6, 0))
+        self.fold_tree = self._tree_tab(self.notebook, "Fold 結果",
+                                        FOLD_COLUMNS, FOLD_WIDTHS)
+        self.summary_text = self._text_tab(self.notebook, "摘要", height=10)
+        self.sig_tree = self._tree_tab(self.notebook, "顯著性", SIG_COLUMNS,
+                                       SIG_WIDTHS)
+        self.sens_tree = self._tree_tab(self.notebook, "靈敏度", SENS_COLUMNS,
+                                        SENS_WIDTHS)
+
+        box = ttk.LabelFrame(right, text="驗證設定", padding=6)
+        box.pack(fill="x")
+        self.name_var = tk.StringVar()
+        self.start_var = tk.StringVar(value=date.today().isoformat())
+        self.end_var = tk.StringVar(value=date.today().isoformat())
+        self.benchmark_var = tk.StringVar()
+        self.metric_var = tk.StringVar(value="sharpe")
+        self.train_var = tk.StringVar(value="126")
+        self.test_var = tk.StringVar(value="21")
+        self.step_var = tk.StringVar(value="")
+        self.anchored_var = tk.BooleanVar(value=False)
+        entries = (("名稱", self.name_var), ("開始", self.start_var),
+                   ("結束", self.end_var), ("基準", self.benchmark_var),
+                   ("訓練交易日", self.train_var), ("測試交易日", self.test_var),
+                   ("步進（空白＝測試長度）", self.step_var))
+        for row, (label, var) in enumerate(entries):
+            ttk.Label(box, text=label).grid(row=row, column=0, sticky="w")
+            ttk.Entry(box, textvariable=var, width=24).grid(
+                row=row, column=1, sticky="we", pady=1)
+        ttk.Label(box, text="評估指標").grid(row=0, column=2, sticky="w")
+        ttk.Combobox(box, textvariable=self.metric_var, width=14,
+                     state="readonly",
+                     values=list(self.service.experiment_service.SELECTION_METRICS)
+                     ).grid(row=0, column=3, sticky="we")
+        ttk.Checkbutton(box, text="錨定訓練起點", variable=self.anchored_var
+                        ).grid(row=1, column=2, columnspan=2, sticky="w")
+        ttk.Label(box, text="參數軸（每行 軸名: 值1, 值2；target_weights 用 ;）"
+                  ).grid(row=7, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        self.axes_text = tk.Text(box, height=4, width=44)
+        self.axes_text.insert("1.0", DEFAULT_AXES)
+        self.axes_text.grid(row=8, column=0, columnspan=4, sticky="we")
+
+        buttons = ttk.Frame(right)
+        buttons.pack(fill="x", pady=6)
+        ttk.Button(buttons, text="新增草稿", command=self.create_draft
+                   ).pack(side="left")
+        ttk.Button(buttons, text="儲存草稿", command=self.save_draft
+                   ).pack(side="left", padx=4)
+        ttk.Button(buttons, text="預覽 folds", command=self.preview
+                   ).pack(side="left")
+        ttk.Button(buttons, text="預檢", command=self.preflight
+                   ).pack(side="left", padx=4)
+        ttk.Button(buttons, text="執行", command=self.run).pack(side="left")
+        ttk.Button(buttons, text="取消執行", command=self.cancel_run
+                   ).pack(side="left", padx=4)
+
+        self.detail_text = tk.Text(right, height=8)
+        self.detail_text.pack(fill="x")
+        self.sens_button = ttk.Button(right, text="靈敏度：使用選取的實驗",
+                                      command=self.load_sensitivity)
+        self.sens_button.pack(fill="x", pady=(4, 0))
+
+        bottom = ttk.Frame(self, padding=(6, 0, 6, 6))
+        bottom.pack(fill="x")
+        ttk.Label(bottom, textvariable=self.status_var).pack(side="left")
+        ttk.Button(bottom, text="關閉", command=self.close).pack(side="right")
+
+    def _tree_tab(self, notebook: ttk.Notebook, title: str,
+                  columns: tuple[str, ...], widths: tuple[int, ...]
+                  ) -> ttk.Treeview:
+        frame = ttk.Frame(notebook)
+        notebook.add(frame, text=title)
+        tree = ttk.Treeview(frame, columns=columns, show="headings")
+        for column, width in zip(columns, widths):
+            tree.heading(column, text=column)
+            tree.column(column, width=width, anchor="w")
+        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scrollbar.set)
+        tree.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        return tree
+
+    def _text_tab(self, notebook: ttk.Notebook, title: str,
+                  *, height: int = 8) -> tk.Text:
+        frame = ttk.Frame(notebook)
+        notebook.add(frame, text=title)
+        text = tk.Text(frame, height=height, wrap="none")
+        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
+        text.configure(yscrollcommand=scrollbar.set)
+        text.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        return text
+
+    # -- workers --------------------------------------------------------
+    def _busy(self) -> bool:
+        return self._pending or self.worker.is_running
+
+    def _submit(self, work: Callable[..., Any], args: tuple[Any, ...],
+                on_result: Callable[[bool, Any], None],
+                busy_text: str = "工作中…") -> None:
+        if self._busy():
+            self.status_var.set("目前有工作進行中，請稍候")
+            return
+        self._pending = True
+        self.status_var.set(busy_text)
+
+        def done(ok: bool, payload: Any) -> None:
+            self._pending = False
+            on_result(ok, payload)
+
+        self.worker.submit(work, *args, on_result=done)
+
+    # -- data -----------------------------------------------------------
+    def refresh(self, study_id: str | None = None) -> None:
+        try:
+            studies = self.service.list_validation_studies(
+                repository_path=self.repository_path)
+        except Exception as exc:  # noqa: BLE001 - shown in the status line
+            self.status_var.set(f"讀取失敗：{exc}")
+            return
+        self._studies = list(studies)
+        self._fill(self.tree, list_rows(self._studies))
+        if study_id:
+            for index, study in enumerate(self._studies):
+                if study.study_id == study_id:
+                    item = self.tree.get_children()[index]
+                    self.tree.selection_set(item)
+                    self._selected = study
+                    self._load_detail(study)
+                    break
+        else:
+            self.status_var.set(f"{len(self._studies)} 個驗證研究")
+
+    @staticmethod
+    def _fill(tree: ttk.Treeview, rows: Iterable[Iterable[Any]]) -> None:
+        tree.delete(*tree.get_children())
+        for row in rows:
+            tree.insert("", "end", values=tuple(row))
+
+    def _on_select(self) -> None:
+        selection = self.tree.selection()
+        if not selection:
+            self._selected = None
+            return
+        index = self.tree.index(selection[0])
+        if index >= len(self._studies):
+            return
+        self._selected = self._studies[index]
+        self._load_detail(self._selected)
+
+    def _load_detail(self, study: Any) -> None:
+        self.name_var.set(study.name)
+        self.start_var.set(_day(study.start))
+        self.end_var.set(_day(study.end))
+        self.benchmark_var.set(study.benchmark or "")
+        self.metric_var.set(study.selection_metric)
+        self.anchored_var.set(bool(study.config.anchored))
+        self.test_var.set(str(study.config.test_sessions))
+        self.step_var.set(str(study.config.step_sessions))
+        self.axes_text.delete("1.0", "end")
+        self.axes_text.insert("1.0", axes_text(study.parameter_space))
+        self.detail_text.delete("1.0", "end")
+        self.detail_text.insert("1.0", "\n".join([
+            f"研究：{study.name}",
+            f"狀態：{_status(study.status)}",
+            f"基準版本：{study.base_version_id}",
+            f"Fold：{study.total_folds}（完成 {study.completed_folds}，"
+            f"失敗 {study.failed_folds}）",
+        ]))
+        self._load_results(study.study_id)
+
+    def _load_results(self, study_id: str) -> None:
+        try:
+            self._folds = list(self.service.fold_results(
+                study_id, repository_path=self.repository_path))
+            summary = self.service.validation_summary(
+                study_id, repository_path=self.repository_path)
+            significance = self.service.significance_report(
+                study_id, repository_path=self.repository_path)
+        except Exception as exc:  # noqa: BLE001
+            self.status_var.set(f"讀取結果失敗：{exc}")
+            return
+        self._fill(self.fold_tree, fold_rows(self._folds))
+        self._fill(self.sig_tree, significance_rows(significance))
+        self.summary_text.delete("1.0", "end")
+        self.summary_text.insert("1.0", "\n".join(summary_lines(summary)))
+
+    # -- editor ---------------------------------------------------------
+    def _config(self) -> Any:
+        step = self.step_var.get().strip()
+        return self.service.WalkForwardConfig(
+            train_sessions=int(self.train_var.get() or 0),
+            test_sessions=int(self.test_var.get() or 0),
+            step_sessions=int(step) if step else None,
+            anchored=bool(self.anchored_var.get()),
+            selection_metric=self.metric_var.get().strip(),
+        )
+
+    def _definition(self) -> dict[str, Any]:
+        version = self.base_version_id or (
+            self._selected.base_version_id if self._selected else None)
+        if not version:
+            raise self.service.ValidationError(
+                "沒有可用的基準版本，請先在策略視窗儲存或載入版本")
+        return {
+            "name": self.name_var.get().strip() or "策略驗證",
+            "base_version_id": version,
+            "start": date.fromisoformat(self.start_var.get().strip()),
+            "end": date.fromisoformat(self.end_var.get().strip()),
+            "benchmark": self.benchmark_var.get().strip() or None,
+            "parameter_space": parse_axes(self.axes_text.get("1.0", "end")),
+            "config": self._config(),
+        }
+
+    def create_draft(self) -> None:
+        try:
+            study = self.service.create_validation_study(
+                self._definition(), repository_path=self.repository_path)
+        except Exception as exc:  # noqa: BLE001
+            self.status_var.set(f"建立失敗：{exc}")
+            return
+        self.refresh(study.study_id)
+        self.status_var.set(f"已建立草稿：{study.name}")
+
+    def save_draft(self) -> None:
+        if self._selected is None:
+            self.status_var.set("請先選取一個研究")
+            return
+        step = self.step_var.get().strip()
+        try:
+            study = self.service.update_validation_study(
+                self._selected.study_id,
+                name=self.name_var.get().strip(),
+                parameter_space=parse_axes(self.axes_text.get("1.0", "end")),
+                evaluation_start=date.fromisoformat(self.start_var.get().strip()),
+                evaluation_end=date.fromisoformat(self.end_var.get().strip()),
+                benchmark=self.benchmark_var.get().strip() or None,
+                selection_metric=self.metric_var.get().strip(),
+                train_sessions=int(self.train_var.get() or 0),
+                test_sessions=int(self.test_var.get() or 0),
+                step_sessions=int(step) if step else None,
+                anchored=bool(self.anchored_var.get()),
+                repository_path=self.repository_path)
+        except Exception as exc:  # noqa: BLE001
+            self.status_var.set(f"儲存失敗：{exc}")
+            return
+        self.status_var.set("草稿已更新")
+        self._selected = study
+        self.refresh()
+
+    def preview(self) -> None:
+        if self._selected is None:
+            self.status_var.set("請先選取一個研究")
+            return
+        try:
+            plans = self.service.plan_validation_study(
+                self._selected.study_id, repository_path=self.repository_path)
+        except Exception as exc:  # noqa: BLE001
+            self.status_var.set(f"預覽失敗：{exc}")
+            return
+        self._fill(self.fold_tree, preview_rows(plans))
+        self.status_var.set(f"共 {len(plans)} 個 fold（尚未寫入資料庫）")
+
+    def preflight(self) -> None:
+        if self._selected is None:
+            self.status_var.set("請先選取一個研究")
+            return
+        study_id = self._selected.study_id
+
+        def done(ok: bool, payload: Any) -> None:
+            if not ok:
+                self.status_var.set(f"預檢失敗：{payload}")
+                return
+            self.status_var.set("預檢完成")
+            self._load_results(study_id)
+            self.refresh(study_id)
+
+        self._submit(_preflight_work, (study_id, self.repository_path), done,
+                     "預檢中…")
+
+    def run(self) -> None:
+        if self._selected is None or getattr(self._selected, "status", "") != "ready":
+            self.status_var.set("只有可執行（ready）的研究可以執行")
+            return
+        if not messagebox.askyesno(
+                "執行驗證", "將在每個 fold 執行訓練組合並以最佳參數跑 OOS。\n"
+                            "這會建立新的回測紀錄，確定？"):
+            self.status_var.set("已取消")
+            return
+        study_id = self._selected.study_id
+        self._cancel = threading.Event()
+
+        def done(ok: bool, payload: Any) -> None:
+            if not ok:
+                self.status_var.set(f"驗證失敗：{payload}")
+                return
+            self.status_var.set("驗證結束")
+            self._load_results(study_id)
+            self.refresh(study_id)
+
+        self._submit(_run_work, (study_id, self.repository_path, self._cancel),
+                     done, "執行中…")
+
+    def cancel_run(self) -> None:
+        self._cancel.set()
+        self.status_var.set("已請求取消")
+
+    def load_sensitivity(self) -> None:
+        if self._selected is None:
+            self.status_var.set("請先選取一個研究")
+            return
+        try:
+            experiment_id = self.service.experiment_service.list_experiments(
+                repository_path=self.repository_path, limit=1)[0].experiment_id
+        except Exception:  # noqa: BLE001 - reported below
+            self.status_var.set("沒有可用的實驗，請先建立 G3 實驗")
+            return
+        try:
+            report = self.service.sensitivity_report(
+                experiment_id, repository_path=self.repository_path)
+        except Exception as exc:  # noqa: BLE001
+            self.status_var.set(f"靈敏度失敗：{exc}")
+            return
+        self._fill(self.sens_tree, sensitivity_rows(report))
+        self.notebook.select(3)
+        self.status_var.set("靈敏度已載入")
+
+    # -- lifecycle ------------------------------------------------------
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._cancel.set()
+        try:
+            self.worker.close()
+        finally:
+            if self.on_close is not None:
+                try:
+                    self.on_close()
+                except Exception:  # noqa: BLE001 - closing must not raise
+                    pass
+            self.destroy()

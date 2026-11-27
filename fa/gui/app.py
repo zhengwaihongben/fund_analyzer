@@ -574,6 +574,8 @@ class FundAnalyzerGUI:
                    command=self.open_history_window).pack(anchor="w", pady=(12, 0))
         ttk.Button(card, text="開啟資料管理視窗",
                    command=self.open_data_management_window).pack(anchor="w", pady=(6, 0))
+        ttk.Button(card, text="開啟策略驗證",
+                   command=self.open_validation_window).pack(anchor="w", pady=(6, 0))
 
     # ---- QDII 估算頁籤 -------------------------------------------------
     def _build_backtest_tab(self, parent: ttk.Frame):
@@ -746,6 +748,29 @@ class FundAnalyzerGUI:
     def open_data_management_window(self):
         self.windows.register("data_management", self._make_data_management_window)
         self.windows.open("data_management")
+
+    def _make_validation_window(self, parent, **kwargs):
+        from fa.gui.validation_window import ValidationWindow
+
+        window = ValidationWindow(
+            parent,
+            repository_path=(kwargs.get("repository_path")
+                             or backtesting_service.DEFAULT_DATABASE),
+            on_close=self._on_validation_closed,
+        )
+        self._validation_window = window
+        return window
+
+    def _on_validation_closed(self):
+        self._validation_window = None
+        try:
+            self.windows.remove("validation")
+        except Exception:
+            pass
+
+    def open_validation_window(self):
+        self.windows.register("validation", self._make_validation_window)
+        self.windows.open("validation")
 
     def _make_post_market_window(self, parent, *, fund_code, output_dir):
         from fa.gui.post_market import PostMarketWindow

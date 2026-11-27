@@ -14,7 +14,7 @@ run inside the same transaction as the SQL body.
 from __future__ import annotations
 
 #: Current schema version, i.e. the highest applied migration.
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 MIGRATION_001 = """
 CREATE TABLE IF NOT EXISTS funds (
@@ -532,6 +532,74 @@ CREATE INDEX IF NOT EXISTS idx_experiment_runs_status
     ON research_experiment_runs (experiment_id, status);
 """
 
+#: G4 walk-forward validation.  A study snapshots the base version, plan years
+#: and the walk-forward config; folds hold the selected trial plus the IS/OOS
+#: run ids, and trials hold every training-window variant.  Runs stay in
+#: ``strategy_backtest_runs`` (and may be reused), so no FK and no backfill.
+MIGRATION_011 = """
+CREATE TABLE IF NOT EXISTS validation_studies (
+    study_id            TEXT PRIMARY KEY,
+    name                TEXT NOT NULL,
+    base_strategy_id    TEXT NOT NULL,
+    base_version_id     TEXT NOT NULL,
+    base_spec_json      TEXT NOT NULL,
+    config_json         TEXT NOT NULL,
+    parameter_space_json TEXT NOT NULL,
+    start_date          TEXT NOT NULL,
+    end_date            TEXT NOT NULL,
+    benchmark           TEXT,
+    selection_metric    TEXT NOT NULL,
+    status              TEXT NOT NULL,
+    created_at          TEXT NOT NULL,
+    started_at          TEXT,
+    finished_at         TEXT,
+    summary_json        TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS validation_folds (
+    study_id            TEXT NOT NULL,
+    fold_no             INTEGER NOT NULL,
+    train_start         TEXT NOT NULL,
+    train_end           TEXT NOT NULL,
+    test_start          TEXT NOT NULL,
+    test_end            TEXT NOT NULL,
+    status              TEXT NOT NULL,
+    selected_params_json TEXT,
+    selected_trial_no   INTEGER,
+    is_run_id           TEXT,
+    oos_run_id          TEXT,
+    is_metrics_json     TEXT NOT NULL DEFAULT '{}',
+    oos_metrics_json    TEXT NOT NULL DEFAULT '{}',
+    coverage_json       TEXT NOT NULL DEFAULT '{}',
+    significance_json   TEXT NOT NULL DEFAULT '{}',
+    error               TEXT,
+    created_at          TEXT NOT NULL,
+    finished_at         TEXT,
+    PRIMARY KEY (study_id, fold_no)
+);
+
+CREATE TABLE IF NOT EXISTS validation_trials (
+    study_id            TEXT NOT NULL,
+    fold_no             INTEGER NOT NULL,
+    trial_no            INTEGER NOT NULL,
+    params_json         TEXT NOT NULL,
+    spec_json           TEXT NOT NULL,
+    status              TEXT NOT NULL,
+    run_id              TEXT,
+    metrics_json        TEXT NOT NULL DEFAULT '{}',
+    error               TEXT,
+    created_at          TEXT NOT NULL,
+    finished_at         TEXT,
+    PRIMARY KEY (study_id, fold_no, trial_no)
+);
+
+CREATE INDEX IF NOT EXISTS idx_validation_studies_created
+    ON validation_studies (created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_validation_folds_status
+    ON validation_folds (study_id, status);
+"""
+
 #: Ordered migrations; append new versions, never edit old ones.
 MIGRATIONS: list[tuple[int, str]] = [
     (1, MIGRATION_001),
@@ -544,6 +612,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (8, MIGRATION_008),
     (9, MIGRATION_009),
     (10, MIGRATION_010),
+    (11, MIGRATION_011),
 ]
 
 #: Per-version column additions applied before the SQL body.

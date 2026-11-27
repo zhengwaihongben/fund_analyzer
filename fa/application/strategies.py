@@ -73,15 +73,20 @@ class StrategyInUse(StrategyError):
     """A strategy has saved runs and cannot be deleted."""
 
     def __init__(self, strategy_id: str, run_count: int,
-                 experiment_count: int = 0) -> None:
+                 experiment_count: int = 0,
+                 validation_count: int = 0) -> None:
         self.strategy_id = strategy_id
         self.run_count = int(run_count)
         self.experiment_count = int(experiment_count)
+        self.validation_count = int(validation_count)
+        parts = []
+        if self.run_count:
+            parts.append(f"{self.run_count} 筆回測")
         if self.experiment_count:
-            reason = (f"{self.run_count} 筆回測、"
-                      f"{self.experiment_count} 個實驗")
-        else:
-            reason = f"{self.run_count} 筆回測"
+            parts.append(f"{self.experiment_count} 個實驗")
+        if self.validation_count:
+            parts.append(f"{self.validation_count} 個驗證研究")
+        reason = "、".join(parts) or "0 筆回測"
         super().__init__(f"策略 {strategy_id} 有 {reason}，不能刪除")
 
 
@@ -518,8 +523,10 @@ def delete_strategy(strategy_id: str, *,
     with _repository(repository_path) as repository:
         run_count = repository.count_runs_for_strategy(key)
         experiment_count = repository.count_experiments_for_strategy(key)
-        if run_count > 0 or experiment_count > 0:
-            raise StrategyInUse(key, run_count, experiment_count)
+        validation_count = repository.count_studies_for_strategy(key)
+        if run_count > 0 or experiment_count > 0 or validation_count > 0:
+            raise StrategyInUse(key, run_count, experiment_count,
+                                validation_count)
         if not repository.delete_strategy_with_versions(key):
             raise StrategyNotFound(f"找不到策略: {key}")
 

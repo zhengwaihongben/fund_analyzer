@@ -160,7 +160,7 @@ class Migration010OnBaselineTests(unittest.TestCase):
         _upgrade_to(self.path, 10)
         self.assertEqual(self.before_version, 9)
         self.assertEqual(_version(self.path), 10)
-        self.assertEqual(SCHEMA_VERSION, 10)
+        self.assertEqual(SCHEMA_VERSION, 11)
 
     def test_the_two_tables_and_their_columns_appear(self) -> None:
         _upgrade_to(self.path, 10)
@@ -235,7 +235,7 @@ class Migration010OnBaselineTests(unittest.TestCase):
     def test_migration_is_registered(self) -> None:
         registered = dict(MIGRATIONS)
         self.assertIs(registered[10], MIGRATION_010)
-        self.assertEqual(max(registered), 10)
+        self.assertEqual(max(registered), 11)
 
 
 class Migration010FaultInjectionTests(unittest.TestCase):
@@ -275,7 +275,14 @@ class Migration010FreshDatabaseTests(unittest.TestCase):
         conn = sqlite3.connect(str(path))
         conn.row_factory = sqlite3.Row
         try:
-            initialise(conn)
+            original = connection_mod.MIGRATIONS
+            connection_mod.MIGRATIONS = [
+                (v, sql) for v, sql in original if v <= 10
+            ]
+            try:
+                initialise(conn)
+            finally:
+                connection_mod.MIGRATIONS = original
         finally:
             conn.close()
         self.assertEqual(_version(path), 10)
