@@ -72,11 +72,17 @@ class StrategyNotFound(LookupError):
 class StrategyInUse(StrategyError):
     """A strategy has saved runs and cannot be deleted."""
 
-    def __init__(self, strategy_id: str, run_count: int) -> None:
+    def __init__(self, strategy_id: str, run_count: int,
+                 experiment_count: int = 0) -> None:
         self.strategy_id = strategy_id
         self.run_count = int(run_count)
-        super().__init__(
-            f"策略 {strategy_id} 有 {self.run_count} 筆回測，不能刪除")
+        self.experiment_count = int(experiment_count)
+        if self.experiment_count:
+            reason = (f"{self.run_count} 筆回測、"
+                      f"{self.experiment_count} 個實驗")
+        else:
+            reason = f"{self.run_count} 筆回測"
+        super().__init__(f"策略 {strategy_id} 有 {reason}，不能刪除")
 
 
 @dataclass(frozen=True)
@@ -511,8 +517,9 @@ def delete_strategy(strategy_id: str, *,
     key = str(strategy_id or "").strip()
     with _repository(repository_path) as repository:
         run_count = repository.count_runs_for_strategy(key)
-        if run_count > 0:
-            raise StrategyInUse(key, run_count)
+        experiment_count = repository.count_experiments_for_strategy(key)
+        if run_count > 0 or experiment_count > 0:
+            raise StrategyInUse(key, run_count, experiment_count)
         if not repository.delete_strategy_with_versions(key):
             raise StrategyNotFound(f"找不到策略: {key}")
 

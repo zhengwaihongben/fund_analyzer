@@ -14,7 +14,7 @@ run inside the same transaction as the SQL body.
 from __future__ import annotations
 
 #: Current schema version, i.e. the highest applied migration.
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 MIGRATION_001 = """
 CREATE TABLE IF NOT EXISTS funds (
@@ -484,6 +484,54 @@ SET current_version_id = 'v1-' || strategy_id
 WHERE current_version_id IS NULL;
 """
 
+#: G3 research experiments.  An experiment is one frozen definition plus one
+#: row per variant; runs stay in ``strategy_backtest_runs`` and are linked (and
+#: may be reused across experiments), so no run column and no backfill.  The
+#: base strategy version is referenced by id only — its content is snapshotted
+#: into ``base_spec_json`` so later version edits cannot change an experiment.
+MIGRATION_010 = """
+CREATE TABLE IF NOT EXISTS research_experiments (
+    experiment_id        TEXT PRIMARY KEY,
+    name                 TEXT NOT NULL,
+    objective            TEXT NOT NULL DEFAULT '',
+    base_strategy_id     TEXT NOT NULL,
+    base_version_id      TEXT NOT NULL,
+    base_spec_json       TEXT NOT NULL,
+    parameter_space_json TEXT NOT NULL,
+    evaluation_start     TEXT NOT NULL,
+    evaluation_end       TEXT NOT NULL,
+    benchmark            TEXT,
+    selection_metric     TEXT NOT NULL,
+    max_runs             INTEGER NOT NULL,
+    policy               TEXT NOT NULL,
+    status               TEXT NOT NULL,
+    created_at           TEXT NOT NULL,
+    started_at           TEXT,
+    finished_at          TEXT,
+    preflight_json       TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS research_experiment_runs (
+    experiment_id TEXT NOT NULL,
+    variant_no    INTEGER NOT NULL,
+    params_json   TEXT NOT NULL,
+    spec_json     TEXT NOT NULL,
+    status        TEXT NOT NULL,
+    run_id        TEXT,
+    error         TEXT,
+    created_at    TEXT NOT NULL,
+    started_at    TEXT,
+    finished_at   TEXT,
+    PRIMARY KEY (experiment_id, variant_no)
+);
+
+CREATE INDEX IF NOT EXISTS idx_experiments_created
+    ON research_experiments (created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_experiment_runs_status
+    ON research_experiment_runs (experiment_id, status);
+"""
+
 #: Ordered migrations; append new versions, never edit old ones.
 MIGRATIONS: list[tuple[int, str]] = [
     (1, MIGRATION_001),
@@ -495,6 +543,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (7, MIGRATION_007),
     (8, MIGRATION_008),
     (9, MIGRATION_009),
+    (10, MIGRATION_010),
 ]
 
 #: Per-version column additions applied before the SQL body.

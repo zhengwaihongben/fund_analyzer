@@ -2292,3 +2292,247 @@ class Repository:
             bucket["duplicate_rows"] = len(bucket["dates"]) - unique
             result.append(bucket)
         return result
+
+    # -- G3: research experiments -------------------------------------
+    def create_experiment(self, *, experiment_id: str, name: str,
+                          objective: str, base_strategy_id: str,
+                          base_version_id: str, base_spec_json: str,
+                          parameter_space_json: str, evaluation_start: str,
+                          evaluation_end: str, benchmark: str | None,
+                          selection_metric: str, max_runs: int, policy: str,
+                          status: str, created_at: str) -> None:
+        """Insert one experiment definition (draft)."""
+        try:
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO research_experiments
+                        (experiment_id, name, objective, base_strategy_id,
+                         base_version_id, base_spec_json, parameter_space_json,
+                         evaluation_start, evaluation_end, benchmark,
+                         selection_metric, max_runs, policy, status, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (experiment_id, name, objective, base_strategy_id,
+                     base_version_id, base_spec_json, parameter_space_json,
+                     evaluation_start, evaluation_end, benchmark,
+                     selection_metric, int(max_runs), policy, status,
+                     created_at),
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"建立實驗失敗: {exc}") from exc
+
+    def update_experiment_definition(self, experiment_id: str, *, name: str,
+                                     objective: str,
+                                     parameter_space_json: str,
+                                     evaluation_start: str,
+                                     evaluation_end: str,
+                                     benchmark: str | None,
+                                     selection_metric: str, max_runs: int,
+                                     policy: str) -> bool:
+        """Rewrite a draft definition; the caller has already checked status."""
+        try:
+            with self._conn:
+                cursor = self._conn.execute(
+                    """
+                    UPDATE research_experiments
+                       SET name = ?, objective = ?, parameter_space_json = ?,
+                           evaluation_start = ?, evaluation_end = ?,
+                           benchmark = ?, selection_metric = ?, max_runs = ?,
+                           policy = ?
+                     WHERE experiment_id = ? AND status = 'draft'
+                    """,
+                    (name, objective, parameter_space_json, evaluation_start,
+                     evaluation_end, benchmark, selection_metric,
+                     int(max_runs), policy, experiment_id),
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"更新實驗失敗: {exc}") from exc
+        return cursor.rowcount > 0
+
+    def load_experiment(self, experiment_id: str) -> dict | None:
+        """One experiment row as a dict (counts filled in), or None."""
+        row = self._conn.execute(
+            """
+            SELECT e.*,
+                   (SELECT COUNT(*) FROM research_experiment_runs r
+                     WHERE r.experiment_id = e.experiment_id) AS total_variants,
+                   (SELECT COUNT(*) FROM research_experiment_runs r
+                     WHERE r.experiment_id = e.experiment_id
+                       AND r.status IN ('completed', 'reused')) AS completed_variants,
+                   (SELECT COUNT(*) FROM research_experiment_runs r
+                     WHERE r.experiment_id = e.experiment_id
+                       AND r.status = 'failed') AS failed_variants
+              FROM research_experiments e
+             WHERE e.experiment_id = ?
+            """,
+            (str(experiment_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        return _experiment_record(row)
+
+    def list_experiments(self, limit: int = 50) -> list[dict]:
+        """Newest first; ``limit`` is clamped to 1..200."""
+        count = max(1, min(int(limit), 200))
+        rows = self._conn.execute(
+            """
+            SELECT e.*,
+                   (SELECT COUNT(*) FROM research_experiment_runs r
+                     WHERE r.experiment_id = e.experiment_id) AS total_variants,
+                   (SELECT COUNT(*) FROM research_experiment_runs r
+                     WHERE r.experiment_id = e.experiment_id
+                       AND r.status IN ('completed', 'reused')) AS completed_variants,
+                   (SELECT COUNT(*) FROM research_experiment_runs r
+                     WHERE r.experiment_id = e.experiment_id
+                       AND r.status = 'failed') AS failed_variants
+              FROM research_experiments e
+             ORDER BY e.created_at DESC, e.experiment_id DESC
+             LIMIT ?
+            """,
+            (count,),
+        ).fetchall()
+        return [_experiment_record(row) for row in rows]
+
+    def replace_experiment_plan(self, experiment_id: str,
+                                variants: Any) -> None:
+        """Replace all variant rows in one transaction and mark the experiment ready."""
+        try:
+            with self._conn:
+                self._conn.execute(
+                    "DELETE FROM research_experiment_runs WHERE experiment_id = ?",
+                    (str(experiment_id),),
+                )
+                self._conn.executemany(
+                    """
+                    INSERT INTO research_experiment_runs
+                        (experiment_id, variant_no, params_json, spec_json,
+                         status, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (str(experiment_id), int(item["variant_no"]),
+                         item["params_json"], item["spec_json"],
+                         str(item.get("status") or "pending"),
+                         item["created_at"])
+                        for item in variants
+                    ],
+                )
+                self._conn.execute(
+                    "UPDATE research_experiments SET status = 'ready' "
+                    "WHERE experiment_id = ?",
+                    (str(experiment_id),),
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"寫入實驗組合失敗: {exc}") from exc
+
+    def update_experiment_status(self, experiment_id: str, *, status: str,
+                                 started_at: str | None = None,
+                                 finished_at: str | None = None,
+                                 preflight_json: str | None = None) -> bool:
+        """Move an experiment through its lifecycle."""
+        try:
+            with self._conn:
+                cursor = self._conn.execute(
+                    """
+                    UPDATE research_experiments
+                       SET status = ?,
+                           started_at = COALESCE(?, started_at),
+                           finished_at = COALESCE(?, finished_at),
+                           preflight_json = COALESCE(?, preflight_json)
+                     WHERE experiment_id = ?
+                    """,
+                    (status, started_at, finished_at, preflight_json,
+                     str(experiment_id)),
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"更新實驗狀態失敗: {exc}") from exc
+        return cursor.rowcount > 0
+
+    def list_experiment_runs(self, experiment_id: str) -> list[dict]:
+        """Variant rows in plan order."""
+        rows = self._conn.execute(
+            """
+            SELECT * FROM research_experiment_runs
+             WHERE experiment_id = ? ORDER BY variant_no
+            """,
+            (str(experiment_id),),
+        ).fetchall()
+        result: list[dict] = []
+        for row in rows:
+            record = dict(row)
+            record["created_at"] = _as_dt(record["created_at"])
+            record["started_at"] = _as_dt(record["started_at"])
+            record["finished_at"] = _as_dt(record["finished_at"])
+            result.append(record)
+        return result
+
+    def update_experiment_run(self, experiment_id: str, variant_no: int, *,
+                              status: str, run_id: str | None = None,
+                              error: str | None = None,
+                              started_at: str | None = None,
+                              finished_at: str | None = None) -> bool:
+        """Update one variant row; finished runs are never deleted."""
+        try:
+            with self._conn:
+                cursor = self._conn.execute(
+                    """
+                    UPDATE research_experiment_runs
+                       SET status = ?,
+                           run_id = COALESCE(?, run_id),
+                           error = COALESCE(?, error),
+                           started_at = COALESCE(?, started_at),
+                           finished_at = COALESCE(?, finished_at)
+                     WHERE experiment_id = ? AND variant_no = ?
+                    """,
+                    (status, run_id, error, started_at, finished_at,
+                     str(experiment_id), int(variant_no)),
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"更新實驗組合狀態失敗: {exc}") from exc
+        return cursor.rowcount > 0
+
+    def count_experiments_for_strategy(self, strategy_id: str) -> int:
+        """Experiments whose base strategy is this definition."""
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM research_experiments "
+            "WHERE base_strategy_id = ?",
+            (str(strategy_id),),
+        ).fetchone()
+        return int(row["n"] or 0)
+
+    def count_experiments_for_version(self, version_id: str) -> int:
+        """Experiments whose base version is this version."""
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM research_experiments "
+            "WHERE base_version_id = ?",
+            (str(version_id),),
+        ).fetchone()
+        return int(row["n"] or 0)
+
+    def delete_draft_experiment(self, experiment_id: str) -> bool:
+        """Delete a draft with no variants; anything else is refused."""
+        try:
+            with self._conn:
+                cursor = self._conn.execute(
+                    "DELETE FROM research_experiments "
+                    "WHERE experiment_id = ? AND status = 'draft' "
+                    "AND NOT EXISTS (SELECT 1 FROM research_experiment_runs r "
+                    "                 WHERE r.experiment_id = "
+                    "                       research_experiments.experiment_id)",
+                    (str(experiment_id),),
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"刪除實驗失敗: {exc}") from exc
+        return cursor.rowcount > 0
+
+
+def _experiment_record(row: Any) -> dict[str, Any]:
+    """Normalise one ``research_experiments`` row (dates, counts)."""
+    record = dict(row)
+    record["created_at"] = _as_dt(record["created_at"])
+    record["started_at"] = _as_dt(record["started_at"])
+    record["finished_at"] = _as_dt(record["finished_at"])
+    record["evaluation_start"] = _as_date(record["evaluation_start"])
+    record["evaluation_end"] = _as_date(record["evaluation_end"])
+    return record

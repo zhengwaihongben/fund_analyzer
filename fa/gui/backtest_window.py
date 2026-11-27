@@ -549,6 +549,7 @@ class BacktestWindow(tk.Toplevel):
         self.on_close = on_close
         self.registry = registry
         self.strategy_window = None
+        self.experiment_window = None
         self.state = IDLE_STATE
         self.result: service.BacktestRunResult | None = None
         self._strategy_version_id: str | None = None
@@ -611,6 +612,9 @@ class BacktestWindow(tk.Toplevel):
         self.strategies_button = ttk.Button(
             actions, text="策略管理…", command=self.open_strategies)
         self.strategies_button.pack(side="left", padx=4, pady=4)
+        self.experiment_button = ttk.Button(
+            actions, text="建立實驗…", command=self.open_experiments)
+        self.experiment_button.pack(side="left", padx=4, pady=4)
         self.status_var = tk.StringVar(value="Idle")
         ttk.Label(actions, textvariable=self.status_var).pack(side="left", padx=10)
 
@@ -1488,6 +1492,30 @@ class BacktestWindow(tk.Toplevel):
             except tk.TclError:  # pragma: no cover - destroyed
                 pass
         self.strategy_window = self._make_strategy_window(self)
+
+    def open_experiments(self) -> None:
+        """Open the research-experiment window for the loaded strategy version."""
+        if not self._strategy_version_id:
+            self.status_var.set("請先儲存為策略版本（或載入版本）再建立實驗")
+            return
+        if self.experiment_window is not None:
+            try:
+                if self.experiment_window.winfo_exists():
+                    self.experiment_window.lift()
+                    return
+            except tk.TclError:  # pragma: no cover - destroyed
+                pass
+        from fa.gui.experiment_window import ExperimentWindow
+
+        self.experiment_window = ExperimentWindow(
+            self,
+            repository_path=self.repository_path,
+            base_version_id=self._strategy_version_id,
+            on_close=self._on_experiment_closed,
+        )
+
+    def _on_experiment_closed(self) -> None:
+        self.experiment_window = None
 
     def _make_strategy_window(self, parent):
         from fa.gui.strategy_window import StrategyWindow
