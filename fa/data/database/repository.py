@@ -1847,3 +1847,214 @@ class Repository:
         except sqlite3.Error as exc:
             raise DatabaseError(f"刪除策略失敗: {exc}") from exc
         return cursor.rowcount > 0
+
+    # -- G1: data update log ---------------------------------------------------
+    def save_data_update_run(self, record: Any) -> None:
+        """Append one row to ``data_update_runs``.
+
+        ``record`` is a mapping with the columns of Migration 008; JSON fields
+        accept Python objects and are serialised canonically, timestamps accept
+        aware datetimes.  The service layer decides what each failure looks
+        like — this method never interprets the outcome.
+        """
+        get = record.get if hasattr(record, "get") else None
+        if get is None:
+            raise DatabaseError(f"save_data_update_run 需要 mapping: {record!r}")
+
+        def text(name: str, default: str = "") -> str:
+            value = get(name, default)
+            return str(value) if value is not None else default
+
+        def count(name: str) -> int:
+            value = get(name, 0)
+            try:
+                return max(0, int(value))
+            except (TypeError, ValueError) as exc:
+                raise DatabaseError(f"data_update_runs.{name} 必須是整數: {value!r}") from exc
+
+        def payload(name: str, default: Any) -> str:
+            value = get(name, default)
+            if value is None:
+                value = default
+            return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+        update_id = text("update_id").strip()
+        if not update_id:
+            raise DatabaseError("data_update_runs.update_id 不可為空")
+        kind = text("kind", "mixed").strip().lower()
+        mode = text("mode", "missing").strip().lower()
+        status = text("status", "failed").strip().lower()
+        if kind not in ("price", "fx", "mixed", "inventory"):
+            raise DatabaseError(f"data_update_runs.kind 未知: {kind!r}")
+        if mode not in ("missing", "incremental", "backfill"):
+            raise DatabaseError(f"data_update_runs.mode 未知: {mode!r}")
+        if status not in ("completed", "partial", "failed", "dry_run"):
+            raise DatabaseError(f"data_update_runs.status 未知: {status!r}")
+        requested_at = iso_utc(_required_dt(get("requested_at"), "requested_at"))
+        finished_raw = get("finished_at")
+        finished_at = (
+            None if finished_raw in (None, "")
+            else iso_utc(_required_dt(finished_raw, "finished_at"))
+        )
+        window_start = get("window_start")
+        window_end = get("window_end")
+        try:
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO data_update_runs (
+                        update_id, kind, mode, status, requested_at, finished_at,
+                        tickers_json, currencies_json, benchmarks_json,
+                        window_start, window_end,
+                        inserted, updated, revisions,
+                        skipped_json, errors_json, messages_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        update_id,
+                        kind,
+                        mode,
+                        status,
+                        requested_at,
+                        finished_at,
+                        payload("tickers", []),
+                        payload("currencies", []),
+                        payload("benchmarks", []),
+                        window_start.isoformat() if hasattr(window_start, "isoformat") else window_start,
+                        window_end.isoformat() if hasattr(window_end, "isoformat") else window_end,
+                        count("inserted"),
+                        count("updated"),
+                        count("revisions"),
+                        payload("skipped", {}),
+                        payload("errors", []),
+                        payload("messages", []),
+                    ),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise DatabaseError(f"新增資料更新紀錄失敗（update_id 重複？）: {exc}") from exc
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"新增資料更新紀錄失敗: {exc}") from exc
+
+    def list_data_update_runs(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        """Most recent update records, newest first (``limit`` clamped 1..200)."""
+        bounded = max(1, min(200, int(limit)))
+        rows = self._conn.execute(
+            "SELECT * FROM data_update_runs "
+            "ORDER BY requested_at DESC, update_id DESC LIMIT ?",
+            (bounded,),
+        ).fetchall()
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            record = dict(row)
+            for key, default in (
+                ("tickers_json", []),
+                ("currencies_json", []),
+                ("benchmarks_json", []),
+                ("skipped_json", {}),
+                ("errors_json", []),
+                ("messages_json", []),
+            ):
+                record[key] = json.loads(record.get(key) or json.dumps(default))
+            record["requested_at"] = _as_dt(record.get("requested_at"))
+            record["finished_at"] = _as_dt(record.get("finished_at"))
+            result.append(record)
+        return result
+
+    def count_data_update_runs(self) -> int:
+        row = self._conn.execute("SELECT COUNT(*) AS n FROM data_update_runs").fetchone()
+        return int(row["n"]) if row is not None else 0
+
+    # -- G1: read-only coverage inputs ----------------------------------------
+    def coverage_price_rows(
+        self, *, start: date | None = None, end: date | None = None
+    ) -> list[dict[str, Any]]:
+        """Grouped price rows for the coverage report (read-only).
+
+        Returns one dict per ``(ticker, market, currency)`` with the stored
+        dates, the point-in-time visible subset, the count of rows without a
+        usable ``available_at`` and the number of duplicate dates.  No PIT
+        filtering happens here: coverage needs the *stored* shape as well.
+        """
+        sql = (
+            "SELECT ticker, market, currency, price_date, available_at, availability_source "
+            "FROM market_prices WHERE 1 = 1")
+        params: list[str] = []
+        if start is not None:
+            sql += " AND price_date >= ?"
+            params.append(start.isoformat())
+        if end is not None:
+            sql += " AND price_date <= ?"
+            params.append(end.isoformat())
+        sql += " ORDER BY ticker, market, price_date"
+        groups: dict[tuple[str, str, str], dict[str, Any]] = {}
+        for row in self._conn.execute(sql, tuple(params)):
+            ticker = str(row["ticker"] or "")
+            market = str(row["market"] or "")
+            currency = str(row["currency"] or "")
+            bucket = groups.setdefault(
+                (ticker, market, currency),
+                {"key": ticker, "market": market, "currency": currency,
+                 "dates": [], "pit_dates": [], "unknown_rows": 0,
+                 "last_available_at": None},
+            )
+            day = _as_date(row["price_date"])
+            if day is None:
+                continue
+            bucket["dates"].append(day)
+            available = _as_dt(row["available_at"])
+            source = str(row["availability_source"] or "unknown").strip().lower()
+            if available is not None and source in PIT_AVAILABILITY_SOURCES:
+                bucket["pit_dates"].append(day)
+                if bucket["last_available_at"] is None or available > bucket["last_available_at"]:
+                    bucket["last_available_at"] = available
+            else:
+                bucket["unknown_rows"] += 1
+        result: list[dict[str, Any]] = []
+        for bucket in groups.values():
+            unique = len(set(bucket["dates"]))
+            bucket["duplicate_rows"] = len(bucket["dates"]) - unique
+            result.append(bucket)
+        return result
+
+    def coverage_fx_rows(
+        self, *, start: date | None = None, end: date | None = None
+    ) -> list[dict[str, Any]]:
+        """Grouped FX rows for the coverage report (read-only)."""
+        sql = (
+            "SELECT currency, rate_date, available_at, availability_source "
+            "FROM fx_rates WHERE 1 = 1")
+        params: list[str] = []
+        if start is not None:
+            sql += " AND rate_date >= ?"
+            params.append(start.isoformat())
+        if end is not None:
+            sql += " AND rate_date <= ?"
+            params.append(end.isoformat())
+        sql += " ORDER BY currency, rate_date"
+        groups: dict[str, dict[str, Any]] = {}
+        for row in self._conn.execute(sql, tuple(params)):
+            currency = str(row["currency"] or "")
+            bucket = groups.setdefault(
+                currency,
+                {"key": currency, "market": "", "currency": currency,
+                 "dates": [], "pit_dates": [], "unknown_rows": 0,
+                 "last_available_at": None},
+            )
+            day = _as_date(row["rate_date"])
+            if day is None:
+                continue
+            bucket["dates"].append(day)
+            available = _as_dt(row["available_at"])
+            source = str(row["availability_source"] or "unknown").strip().lower()
+            if available is not None and source in PIT_AVAILABILITY_SOURCES:
+                bucket["pit_dates"].append(day)
+                if bucket["last_available_at"] is None or available > bucket["last_available_at"]:
+                    bucket["last_available_at"] = available
+            else:
+                bucket["unknown_rows"] += 1
+        result: list[dict[str, Any]] = []
+        for bucket in groups.values():
+            unique = len(set(bucket["dates"]))
+            bucket["duplicate_rows"] = len(bucket["dates"]) - unique
+            result.append(bucket)
+        return result

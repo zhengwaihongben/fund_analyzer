@@ -14,7 +14,7 @@ run inside the same transaction as the SQL body.
 from __future__ import annotations
 
 #: Current schema version, i.e. the highest applied migration.
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 MIGRATION_001 = """
 CREATE TABLE IF NOT EXISTS funds (
@@ -420,6 +420,35 @@ CREATE INDEX IF NOT EXISTS idx_strategy_definitions_updated
     ON strategy_definitions (updated_at DESC);
 """
 
+#: G1 data-management audit log.  One row per update attempt (including
+#: ``dry_run`` and ``failed``): the coverage batch must be able to explain what
+#: was downloaded, when, and which series were skipped.  Additive only — no
+#: existing table or column changes, and nothing is back-filled.
+MIGRATION_008 = """
+CREATE TABLE IF NOT EXISTS data_update_runs (
+    update_id        TEXT PRIMARY KEY,
+    kind             TEXT NOT NULL,
+    mode             TEXT NOT NULL,
+    status           TEXT NOT NULL,
+    requested_at     TEXT NOT NULL,
+    finished_at      TEXT,
+    tickers_json     TEXT NOT NULL DEFAULT '[]',
+    currencies_json  TEXT NOT NULL DEFAULT '[]',
+    benchmarks_json  TEXT NOT NULL DEFAULT '[]',
+    window_start     TEXT,
+    window_end       TEXT,
+    inserted         INTEGER NOT NULL DEFAULT 0,
+    updated          INTEGER NOT NULL DEFAULT 0,
+    revisions        INTEGER NOT NULL DEFAULT 0,
+    skipped_json     TEXT NOT NULL DEFAULT '{}',
+    errors_json      TEXT NOT NULL DEFAULT '[]',
+    messages_json    TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE INDEX IF NOT EXISTS idx_data_update_runs_requested
+    ON data_update_runs (requested_at DESC);
+"""
+
 #: Ordered migrations; append new versions, never edit old ones.
 MIGRATIONS: list[tuple[int, str]] = [
     (1, MIGRATION_001),
@@ -429,6 +458,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (5, MIGRATION_005),
     (6, MIGRATION_006),
     (7, MIGRATION_007),
+    (8, MIGRATION_008),
 ]
 
 #: Per-version column additions applied before the SQL body.

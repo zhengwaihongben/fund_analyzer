@@ -572,6 +572,8 @@ class FundAnalyzerGUI:
         ).pack(anchor="w")
         ttk.Button(card, text="開啟歷史視窗",
                    command=self.open_history_window).pack(anchor="w", pady=(12, 0))
+        ttk.Button(card, text="開啟資料管理視窗",
+                   command=self.open_data_management_window).pack(anchor="w", pady=(6, 0))
 
     # ---- QDII 估算頁籤 -------------------------------------------------
     def _build_backtest_tab(self, parent: ttk.Frame):
@@ -722,6 +724,28 @@ class FundAnalyzerGUI:
             self.windows.remove("history")
         except Exception:
             pass
+
+    def _make_data_management_window(self, parent, **kwargs):
+        from fa.gui.data_management_window import DataManagementWindow
+
+        window = DataManagementWindow(
+            parent,
+            repository_path=kwargs.get("repository_path") or backtesting_service.DEFAULT_DATABASE,
+            on_close=self._on_data_management_closed,
+        )
+        self._data_management_window = window
+        return window
+
+    def _on_data_management_closed(self):
+        self._data_management_window = None
+        try:
+            self.windows.remove("data_management")
+        except Exception:
+            pass
+
+    def open_data_management_window(self):
+        self.windows.register("data_management", self._make_data_management_window)
+        self.windows.open("data_management")
 
     def _make_post_market_window(self, parent, *, fund_code, output_dir):
         from fa.gui.post_market import PostMarketWindow

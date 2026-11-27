@@ -266,7 +266,7 @@ class Migration004StatementTests(unittest.TestCase):
     def test_migration_is_registered(self) -> None:
         registered = dict(MIGRATIONS)
         self.assertEqual(registered.get(4), MIGRATION_004)
-        self.assertEqual(max(registered), 7)
+        self.assertEqual(max(registered), 8)
 
     def test_migration_only_adds(self) -> None:
         lowered = MIGRATION_004.lower()

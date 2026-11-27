@@ -120,6 +120,18 @@ BACKTEST_AUTO_BACKFILL = os.environ.get(
     "FA_BACKTEST_AUTO_BACKFILL", "0").strip().lower() in ("1", "true", "yes", "on")
 
 
+# --- G1 資料管理 --------------------------------------------------------------
+# 覆蓋率預設回看年數（G1 覆蓋表與缺口清單的 window）。
+DATA_COVERAGE_WINDOW_YEARS = int(os.environ.get("FA_DATA_COVERAGE_WINDOW_YEARS", "3"))
+# 最後一筆資料落後幾個交易日就算 stale。
+DATA_FRESHNESS_DAYS = int(os.environ.get("FA_DATA_FRESHNESS_DAYS", "3"))
+# 更新紀錄頁籤預設顯示筆數（repository 會夾在 1..200）。
+DATA_UPDATE_LOG_LIMIT = int(os.environ.get("FA_DATA_UPDATE_LOG_LIMIT", "50"))
+# G1 不實作自動更新；此開關只保留設定位，預設永遠關閉。
+DATA_AUTO_UPDATE = os.environ.get(
+    "FA_DATA_AUTO_UPDATE", "0").strip().lower() in ("1", "true", "yes", "on")
+
+
 def merge_config(cfg: dict | None = None) -> dict:
     """Return ``DEFAULT_CONFIG`` overlaid with every key present in ``cfg``.
 
