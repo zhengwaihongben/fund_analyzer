@@ -15,8 +15,10 @@ from tkinter import messagebox, ttk
 from typing import Any, Callable
 
 from fa.application import experiments as service
+from fa.gui import research_canvas as drawing
 from fa.gui.formatting import quality_grade_text
 from fa.gui.worker import WorkerBridge
+from fa.reporting import research_charts as charts
 
 LIST_COLUMNS = ("名稱", "狀態", "組合", "完成", "失敗", "建立時間")
 LIST_WIDTHS = (240, 110, 70, 70, 70, 140)
@@ -199,6 +201,7 @@ class ExperimentWindow(tk.Toplevel):
         self._cancel = threading.Event()
         self._experiments: list[service.Experiment] = []
         self._selected: service.Experiment | None = None
+        self._results: list[Any] = []
         self._closed = False
         self._build()
         self.protocol("WM_DELETE_WINDOW", self.close)
@@ -276,9 +279,21 @@ class ExperimentWindow(tk.Toplevel):
         self.delete_button = ttk.Button(buttons, text="刪除草稿", command=self.delete_draft)
         self.delete_button.pack(side="left")
 
-        self.detail_text = tk.Text(right, height=6, wrap="word")
-        self.detail_text.pack(fill="x", pady=4)
-        self.results_tree = self._tree(right, RESULT_COLUMNS, RESULT_WIDTHS, height=10)
+        self.tabs = ttk.Notebook(right)
+        self.tabs.pack(fill="both", expand=True, pady=(4, 0))
+        results_tab = ttk.Frame(self.tabs)
+        self.tabs.add(results_tab, text="結果")
+        self.detail_text = tk.Text(results_tab, height=4, wrap="word")
+        self.detail_text.pack(fill="x", pady=(0, 2))
+        self.results_tree = self._tree(results_tab, RESULT_COLUMNS, RESULT_WIDTHS, height=8)
+
+        visual_tab = ttk.Frame(self.tabs)
+        self.tabs.add(visual_tab, text="視覺化")
+        self._build_visualisation(visual_tab)
+
+        sensitivity_tab = ttk.Frame(self.tabs)
+        self.tabs.add(sensitivity_tab, text="敏感度")
+        self._build_sensitivity(sensitivity_tab)
 
         bottom = ttk.Frame(self, padding=6)
         bottom.pack(side="bottom", fill="x")
@@ -400,6 +415,11 @@ class ExperimentWindow(tk.Toplevel):
             return
         for row in result_rows(results):
             self.results_tree.insert("", "end", values=row)
+        self._results = list(results)
+        try:
+            self.draw_visualisation()
+        except Exception as exc:  # noqa: BLE001 - a chart must never break the window
+            self.visual_note.set(f"繪製失敗：{exc}")
 
     def create_draft(self) -> None:
         try:
@@ -535,6 +555,137 @@ class ExperimentWindow(tk.Toplevel):
         self.list_tree.selection_set(experiment.experiment_id)
         self._on_select()
         self._say(f"實驗結束：{_status(experiment.status)}")
+
+    # -- G5 visualisation ----------------------------------------------
+    def _axes(self) -> list[str]:
+        if self._selected is None:
+            return []
+        return [axis.name for axis in self._selected.parameter_space]
+
+    def _build_visualisation(self, parent: tk.Misc) -> None:
+        bar = ttk.Frame(parent)
+        bar.pack(fill="x", pady=2)
+        ttk.Label(bar, text="指標").pack(side="left")
+        self.chart_metric_var = tk.StringVar(value="sharpe")
+        ttk.Combobox(bar, textvariable=self.chart_metric_var, state="readonly",
+                     width=12,
+                     values=list(charts.CHART_METRICS)).pack(side="left", padx=4)
+        ttk.Label(bar, text="參數軸").pack(side="left")
+        self.chart_axis_var = tk.StringVar(value="")
+        self.chart_axis_box = ttk.Combobox(bar, textvariable=self.chart_axis_var,
+                                          state="readonly", width=20)
+        self.chart_axis_box.pack(side="left", padx=4)
+        ttk.Button(bar, text="繪製", command=self.draw_visualisation).pack(side="left")
+        ttk.Button(bar, text="匯出研究報告",
+                   command=self.export_report).pack(side="right")
+        self.visual_canvas = tk.Canvas(parent, width=drawing.WIDTH,
+                                       height=drawing.HEIGHT, background="#ffffff",
+                                       highlightthickness=0)
+        self.visual_canvas.pack(fill="both", expand=True, padx=2, pady=2)
+        self.visual_note = tk.StringVar(value="選一個實驗後按「繪製」。")
+        ttk.Label(parent, textvariable=self.visual_note,
+                  anchor="w").pack(fill="x")
+
+    def _build_sensitivity(self, parent: tk.Misc) -> None:
+        bar = ttk.Frame(parent)
+        bar.pack(fill="x", pady=2)
+        ttk.Label(bar, text="指標").pack(side="left")
+        self.sens_metric_var = tk.StringVar(value="sharpe")
+        ttk.Combobox(bar, textvariable=self.sens_metric_var, state="readonly",
+                     width=12,
+                     values=list(charts.CHART_METRICS)).pack(side="left", padx=4)
+        ttk.Label(bar, text="X 軸").pack(side="left")
+        self.sens_x_var = tk.StringVar(value="")
+        self.sens_x_box = ttk.Combobox(bar, textvariable=self.sens_x_var,
+                                       state="readonly", width=16)
+        self.sens_x_box.pack(side="left", padx=4)
+        ttk.Label(bar, text="Y 軸").pack(side="left")
+        self.sens_y_var = tk.StringVar(value="")
+        self.sens_y_box = ttk.Combobox(bar, textvariable=self.sens_y_var,
+                                       state="readonly", width=16)
+        self.sens_y_box.pack(side="left", padx=4)
+        ttk.Button(bar, text="繪製", command=self.draw_sensitivity).pack(side="left")
+        self.sens_canvas = tk.Canvas(parent, width=drawing.WIDTH,
+                                     height=drawing.HEIGHT // 2, background="#ffffff",
+                                     highlightthickness=0)
+        self.sens_canvas.pack(fill="both", expand=True, padx=2, pady=(2, 0))
+        self.heat_canvas = tk.Canvas(parent, width=drawing.WIDTH,
+                                     height=drawing.HEIGHT, background="#ffffff",
+                                     highlightthickness=0)
+        self.heat_canvas.pack(fill="both", expand=True, padx=2, pady=(2, 0))
+        self.sens_note = tk.StringVar(value="")
+        ttk.Label(parent, textvariable=self.sens_note,
+                  anchor="w").pack(fill="x")
+
+    def draw_visualisation(self) -> None:
+        if not self._results:
+            self.visual_note.set("目前沒有可繪製的結果。")
+            drawing.draw_scatter(self.visual_canvas, charts.experiment_scatter(
+                (), axis="", metric="sharpe"))
+            return
+        axes = self._axes() or list(charts.AXIS_LABELS)
+        self.chart_axis_box.configure(values=axes)
+        axis = self.chart_axis_var.get() or axes[0]
+        self.chart_axis_var.set(axis)
+        series = charts.experiment_scatter(
+            self._results, axis=axis, metric=self.chart_metric_var.get())
+        items = drawing.draw_scatter(self.visual_canvas, series)
+        label = charts.METRIC_LABELS.get(series.metric, series.metric)
+        self.visual_note.set(
+            f"{series.axis} × {label}：{items} 個變體；失敗 {series.failed_count}／"
+            f"缺值 {series.missing_count}（失敗與缺值不會被隱藏）")
+
+    def draw_sensitivity(self) -> None:
+        if not self._results:
+            self.sens_note.set("目前沒有可繪製的結果。")
+            drawing.draw_scatter(self.sens_canvas, charts.experiment_scatter(
+                (), axis="", metric="sharpe"))
+            self.heat_canvas.delete("all")
+            return
+        axes = self._axes()
+        self.sens_x_box.configure(values=axes or ["—"])
+        self.sens_y_box.configure(values=axes or ["—"])
+        if len(axes) < 2:
+            self.sens_x_var.set(axes[0] if axes else "—")
+            self.sens_y_var.set(axes[0] if axes else "—")
+            drawing.draw_scatter(self.sens_canvas, charts.experiment_scatter(
+                self._results, axis=self.sens_x_var.get(),
+                metric=self.sens_metric_var.get()))
+            self.heat_canvas.delete("all")
+            self.sens_note.set("需要兩個參數軸才能畫熱圖；目前只有單軸。")
+            return
+        x_axis = self.sens_x_var.get() if self.sens_x_var.get() in axes else axes[0]
+        y_axis = self.sens_y_var.get() if self.sens_y_var.get() in axes else axes[1]
+        if x_axis == y_axis:
+            y_axis = next(name for name in axes if name != x_axis)
+        self.sens_x_var.set(x_axis)
+        self.sens_y_var.set(y_axis)
+        metric = self.sens_metric_var.get()
+        scatter = charts.experiment_scatter(self._results, axis=x_axis, metric=metric)
+        drawing.draw_scatter(self.sens_canvas, scatter)
+        try:
+            grid = charts.experiment_heatmap(self._results, x_axis=x_axis,
+                                             y_axis=y_axis, metric=metric)
+        except ValueError as exc:
+            drawing.draw_heatmap(self.heat_canvas, charts.experiment_heatmap(
+                (), x_axis="x", y_axis="y", metric=metric))
+            self.sens_note.set(str(exc))
+            return
+        drawing.draw_heatmap(self.heat_canvas, grid)
+        self.sens_note.set(f"{y_axis} × {x_axis}：{len(grid.cells)} 格；灰色格 = 無資料／失敗")
+
+    def export_report(self) -> None:
+        if self._selected is None:
+            self._say("請先選擇一個實驗")
+            return
+        try:
+            from fa.application import research_reports
+            path = research_reports.export_experiment_report(
+                self._selected.experiment_id, repository_path=self.repository_path)
+        except Exception as exc:  # noqa: BLE001 - status line only
+            self._say(f"匯出失敗：{exc}")
+            return
+        self._say(f"已匯出研究報告：{path}")
 
     # -- lifetime -------------------------------------------------------
     def close(self, timeout: float = 2.0) -> None:

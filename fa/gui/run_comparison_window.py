@@ -14,6 +14,8 @@ from typing import Any, Callable
 
 from fa.application import reporting as reporting_service
 from fa.gui import formatting
+from fa.gui import research_canvas as drawing
+from fa.reporting import research_charts as charts
 
 METRIC_COLUMNS = (("指標", "指標", 140), ("left", "左", 120),
                   ("right", "右", 120), ("difference", "差異（右 − 左）", 140))
@@ -21,6 +23,21 @@ EQUITY_COLUMNS = (("session", "交易日", 110), ("left", "左（基準 100）",
                   ("right", "右（基準 100）", 130), ("difference", "差異", 110))
 QUALITY_COLUMNS = (("item", "項目", 140), ("left", "左", 160),
                    ("right", "右", 160))
+RISK_COLUMNS = (("item", "項目", 180), ("left", "左", 150),
+                ("right", "右", 150), ("difference", "差異（右 − 左）", 160))
+RISK_KEYS = ("max_drawdown", "volatility", "sharpe", "sortino", "turnover",
+             "cost_drag", "total_costs_base", "exposure")
+
+
+def _risk_text(value: Any, kind: str) -> str:
+    number = charts._finite(value)  # noqa: SLF001 - same-package formatting
+    if number is None:
+        return charts.MISSING_TEXT
+    if kind == "pct":
+        return f"{number * 100:+.2f}%"
+    if kind == "money":
+        return f"{number:,.2f}"
+    return f"{number:.4f}".rstrip("0").rstrip(".")
 
 
 def _fill_tree(tree: ttk.Treeview, rows: list[list[str]]) -> None:
@@ -35,12 +52,15 @@ class RunComparisonWindow(tk.Toplevel):
     def __init__(self, master: tk.Misc, comparison: Any, *,
                  on_close: Callable[[], None] | None = None,
                  service_module: Any = reporting_service,
-                 target_dir: str | None = None) -> None:
+                 target_dir: str | None = None,
+                 repository_path: Any = None) -> None:
         super().__init__(master)
         self.comparison = comparison
         self._on_close = on_close
         self.service = service_module
         self.target_dir = target_dir
+        self.repository_path = repository_path
+        self._runs: tuple[Any, Any] | None = None
         self._closed = False
         identity = comparison.identity
         self.title(f"回測比較 — {identity.left_run_id} vs {identity.right_run_id}")
@@ -74,6 +94,42 @@ class RunComparisonWindow(tk.Toplevel):
         quality = ttk.Frame(notebook)
         self.quality_tree = self._tree(quality, QUALITY_COLUMNS, height=12)
         notebook.add(quality, text="品質")
+
+        curves = ttk.Frame(notebook)
+        controls = ttk.Frame(curves)
+        controls.pack(fill="x", pady=2)
+        ttk.Label(controls, text="滾動窗口").pack(side="left")
+        self.window_var = tk.StringVar(value="20")
+        ttk.Combobox(controls, textvariable=self.window_var, state="readonly",
+                     width=6, values=("20", "60")).pack(side="left", padx=4)
+        ttk.Label(controls, text="指標").pack(side="left")
+        self.rolling_var = tk.StringVar(value="total_return")
+        ttk.Combobox(controls, textvariable=self.rolling_var, state="readonly",
+                     width=14,
+                     values=("total_return", "volatility", "sharpe", "max_drawdown")
+                     ).pack(side="left", padx=4)
+        ttk.Button(controls, text="重繪",
+                   command=self.draw_curves).pack(side="left")
+        self.equity_canvas = tk.Canvas(curves, width=900, height=210,
+                                       background="#ffffff", highlightthickness=0)
+        self.equity_canvas.pack(fill="both", expand=True, padx=2, pady=(2, 0))
+        self.drawdown_canvas = tk.Canvas(curves, width=900, height=160,
+                                         background="#ffffff", highlightthickness=0)
+        self.drawdown_canvas.pack(fill="both", expand=True, padx=2, pady=(2, 0))
+        self.rolling_canvas = tk.Canvas(curves, width=900, height=160,
+                                        background="#ffffff", highlightthickness=0)
+        self.rolling_canvas.pack(fill="both", expand=True, padx=2, pady=(2, 2))
+        self.curves_note = tk.StringVar(value="")
+        ttk.Label(curves, textvariable=self.curves_note,
+                  anchor="w").pack(fill="x")
+        notebook.add(curves, text="曲線比較")
+
+        risk = ttk.Frame(notebook)
+        self.risk_tree = self._tree(risk, RISK_COLUMNS, height=14)
+        ttk.Label(risk, text="數值只在已保存的 metrics／summary 中讀取，未重新計算。",
+                  anchor="w").pack(side="bottom", fill="x")
+        notebook.add(risk, text="風險成本")
+        self.notebook = notebook
 
         bar = ttk.Frame(self)
         bar.pack(fill="x", padx=8, pady=6)
@@ -134,6 +190,69 @@ class RunComparisonWindow(tk.Toplevel):
             (f"，表格省略前 {omitted} 列" if omitted else ""))
         _fill_tree(self.quality_tree,
                    formatting.comparison_quality_rows(self.comparison))
+        _fill_tree(self.risk_tree, self._risk_rows())
+        self.draw_curves()
+
+    # -- G5 comparison curves --------------------------------------------
+    def _risk_rows(self) -> list[list[str]]:
+        items = {item.key: item for item in self.comparison.metrics}
+        rows = []
+        for key in RISK_KEYS:
+            item = items.get(key)
+            if item is None:
+                rows.append([key, formatting.MISSING, formatting.MISSING,
+                             formatting.MISSING])
+                continue
+            rows.append([item.label,
+                         _risk_text(item.left, item.kind),
+                         _risk_text(item.right, item.kind),
+                         _risk_text(item.difference, item.kind)])
+        return rows
+
+    def _ensure_runs(self) -> tuple[Any, Any]:
+        if self._runs is not None:
+            return self._runs
+        identity = self.comparison.identity
+        from fa.application import backtesting as backtesting_service
+        try:
+            left = backtesting_service.load_run(
+                identity.left_run_id, self.repository_path)
+            right = backtesting_service.load_run(
+                identity.right_run_id, self.repository_path)
+        except Exception as exc:  # noqa: BLE001 - status line only
+            self.curves_note.set(f"無法載入完整權益資料：{exc}")
+            return (None, None)
+        self._runs = (left, right)
+        return self._runs
+
+    def draw_curves(self) -> None:
+        left_run, right_run = self._ensure_runs()
+        if left_run is None or right_run is None:
+            for canvas in (self.equity_canvas, self.drawdown_canvas,
+                           self.rolling_canvas):
+                canvas.delete("all")
+            return
+        try:
+            equity, drawdown = charts.comparison_curves(left_run, right_run)
+            window = int(self.window_var.get() or 20)
+            metric = self.rolling_var.get() or "total_return"
+            rolling_left = charts.rolling_curve(left_run, window=window,
+                                                metric=metric)
+            rolling_right = charts.rolling_curve(right_run, window=window,
+                                                 metric=metric)
+        except ValueError as exc:
+            for canvas in (self.equity_canvas, self.drawdown_canvas,
+                           self.rolling_canvas):
+                canvas.delete("all")
+            self.curves_note.set(str(exc))
+            return
+        drawing.draw_curves(self.equity_canvas, equity)
+        drawing.draw_curves(self.drawdown_canvas, drawdown)
+        drawing.draw_curves(self.rolling_canvas, rolling_left,
+                            second=rolling_right)
+        notes = [f"共同交易日 {len(equity.sessions)} 個；權益以第一個共同日 = 100 正規化"]
+        notes.extend(self.comparison.warnings)
+        self.curves_note.set("；".join(notes))
 
     # -- actions -----------------------------------------------------------
     def export(self) -> None:

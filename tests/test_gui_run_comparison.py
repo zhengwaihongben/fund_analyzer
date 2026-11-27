@@ -85,7 +85,8 @@ class ContentTests(_ComparisonCase):
         window = self._window()
         notebook = window.summary_text.master.master
         names = [notebook.tab(tab, "text") for tab in notebook.tabs()]
-        self.assertEqual(names, ["摘要", "指標", "權益", "品質"])
+        self.assertEqual(names[:4], ["摘要", "指標", "權益", "品質"])
+        self.assertEqual(names[4:], ["曲線比較", "風險成本"])
         self.assertEqual(window.status_var.get(), "唯讀比較，未寫入任何資料表")
 
 

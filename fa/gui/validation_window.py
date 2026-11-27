@@ -12,10 +12,13 @@ from datetime import date
 from tkinter import messagebox, ttk
 from typing import Any, Callable, Iterable, Mapping
 
+from fa.application import experiments as experiment_service
 from fa.application import validation as service
+from fa.gui import research_canvas as drawing
 from fa.gui.experiment_window import axes_text, parse_axes
 from fa.gui.formatting import MISSING, number, pct
 from fa.gui.worker import WorkerBridge
+from fa.reporting import research_charts as charts
 
 LIST_COLUMNS = ("名稱", "狀態", "Fold", "完成", "失敗", "建立時間")
 LIST_WIDTHS = (180, 110, 60, 60, 60, 140)
@@ -228,6 +231,33 @@ class ValidationWindow(tk.Toplevel):
         self.sens_tree = self._tree_tab(self.notebook, "靈敏度", SENS_COLUMNS,
                                         SENS_WIDTHS)
 
+        walk = ttk.Frame(self.notebook)
+        self.notebook.add(walk, text="Walk-Forward")
+        toolbar = ttk.Frame(walk)
+        toolbar.pack(fill="x", pady=2)
+        ttk.Label(toolbar, text="指標").pack(side="left")
+        self.walk_metric_var = tk.StringVar(value="sharpe")
+        ttk.Combobox(toolbar, textvariable=self.walk_metric_var, state="readonly",
+                     width=12,
+                     values=list(experiment_service.SELECTION_METRICS)
+                     ).pack(side="left", padx=4)
+        ttk.Button(toolbar, text="重繪",
+                   command=self.draw_walk_forward).pack(side="left")
+        ttk.Button(toolbar, text="匯出研究報告",
+                   command=self.export_report).pack(side="right")
+        self.timeline_canvas = tk.Canvas(walk, width=640, height=150,
+                                         background="#ffffff", highlightthickness=0)
+        self.timeline_canvas.pack(fill="both", expand=True, padx=2, pady=(2, 0))
+        self.is_oos_canvas = tk.Canvas(walk, width=640, height=220,
+                                       background="#ffffff", highlightthickness=0)
+        self.is_oos_canvas.pack(fill="both", expand=True, padx=2, pady=(2, 0))
+        self.walk_note = tk.StringVar(value="")
+        ttk.Label(walk, textvariable=self.walk_note,
+                  anchor="w").pack(fill="x")
+        self.walk_text = tk.Text(walk, height=6, wrap="word")
+        self.walk_text.pack(fill="x", padx=2, pady=(0, 2))
+        self.walk_text.configure(state="disabled")
+
         box = ttk.LabelFrame(right, text="驗證設定", padding=6)
         box.pack(fill="x")
         self.name_var = tk.StringVar()
@@ -404,6 +434,75 @@ class ValidationWindow(tk.Toplevel):
         self._fill(self.sig_tree, significance_rows(significance))
         self.summary_text.delete("1.0", "end")
         self.summary_text.insert("1.0", "\n".join(summary_lines(summary)))
+        try:
+            self.draw_walk_forward()
+        except Exception as exc:  # noqa: BLE001 - a chart must not break the window
+            self.walk_note.set(f"繪製失敗：{exc}")
+
+    # -- G5 walk-forward dashboard --------------------------------------
+    def draw_walk_forward(self) -> None:
+        metric = self.walk_metric_var.get() or "sharpe"
+        folds = list(self._folds)
+        timeline = charts.fold_timeline(folds) if folds else None
+        values = charts.fold_is_oos(folds, metric=metric) if folds else None
+        if not folds:
+            self.walk_note.set("尚未執行驗證，沒有 fold 可顯示。")
+            self.timeline_canvas.delete("all")
+            self.is_oos_canvas.delete("all")
+            self._set_walk_text(["沒有 fold 資料。"])
+            return
+        drawing.draw_timeline(self.timeline_canvas, timeline)
+        drawing.draw_is_oos(self.is_oos_canvas, values)
+        label = charts.METRIC_LABELS.get(metric, metric)
+        failed = sum(1 for fold in folds if fold.status == "failed")
+        self.walk_note.set(
+            f"{len(folds)} 個 fold（失敗 {failed}）；深藍=測試窗、淺藍=訓練窗；"
+            f"IS／OOS 皆為 {label}")
+        self._set_walk_text(self._stability_lines(folds, metric))
+
+    def _stability_lines(self, folds: list[Any], metric: str) -> list[str]:
+        lines = []
+        flips = 0
+        previous: float | None = None
+        for fold in folds:
+            is_value = (fold.is_metrics or {}).get(metric)
+            oos_value = (fold.oos_metrics or {}).get(metric)
+            quality = (fold.coverage or {}).get("grade") or MISSING
+            ratio = (fold.coverage or {}).get("coverage_ratio")
+            text = (f"Fold {fold.fold_no}：IS {number(is_value)}／OOS {number(oos_value)}"
+                    f"；品質 {quality}；session 覆蓋 {pct(ratio, digits=1)}")
+            if is_value is not None and oos_value is not None:
+                gap = float(is_value) - float(oos_value)
+                text += f"；IS−OOS {number(gap)}"
+                if previous is not None and (gap >= 0) != (previous >= 0):
+                    flips += 1
+                previous = gap
+            if fold.status == "failed":
+                text += f"；狀態 failed：{fold.error or ''}"
+            lines.append(text)
+        if len(lines) >= 2:
+            lines.append(f"OOS 符號翻轉次數（以 IS−OOS 計）：{flips}")
+        lines.append("以上只做描述統計，未新增顯著性檢定。")
+        return lines
+
+    def _set_walk_text(self, lines: list[str]) -> None:
+        self.walk_text.configure(state="normal")
+        self.walk_text.delete("1.0", "end")
+        self.walk_text.insert("1.0", "\n".join(lines))
+        self.walk_text.configure(state="disabled")
+
+    def export_report(self) -> None:
+        if self._selected is None:
+            self.status_var.set("請先選擇一個驗證研究")
+            return
+        try:
+            from fa.application import research_reports
+            path = research_reports.export_validation_report(
+                self._selected.study_id, repository_path=self.repository_path)
+        except Exception as exc:  # noqa: BLE001 - status line only
+            self.status_var.set(f"匯出失敗：{exc}")
+            return
+        self.status_var.set(f"已匯出研究報告：{path}")
 
     # -- editor ---------------------------------------------------------
     def _config(self) -> Any:
