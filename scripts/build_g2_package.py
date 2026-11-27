@@ -53,6 +53,7 @@ What to look at:
   tests/test_strategy_versions.py    16 tests
   tests/test_strategy_runs.py        7 tests
   tests/test_gui_strategy_window.py  24 tests (F6 + G2)
+  tests/test_gui_backtest_view.py    +3 VersionLinkTests (edit clears the link)
   docs/technical_specification/G/03_g2_versioning.md
   docs/development/g_evidence/G2_versions.md   acceptance table G2-A01..A14
 
@@ -77,6 +78,8 @@ Semantics worth checking in review:
   * Old runs keep NULL strategy_version_id; no backfill of run rows.
   * Deleting a strategy whose versions are referenced by runs raises
     StrategyInUse (no cascade).
+  * Editing the form after loading a version clears the version link, so a run
+    is never stamped with a version whose spec it did not use.
   * runtime_snapshot reads only spec_json.runtime (five keys); no new column.
   * The ZIP carries two attachments beyond the archive (CHANGES_G2.diff,
     README_G2.txt); every other file is byte-identical to git archive.

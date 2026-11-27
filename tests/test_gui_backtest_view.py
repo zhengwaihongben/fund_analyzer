@@ -83,7 +83,11 @@ class SummaryTests(_RunCase):
     def test_reused_run_says_so(self):
         rows = dict(summary_rows(self.run, created=False,
                                  request_cost_source=service.COST_SOURCE_DEFAULT))
-        self.assertIn("Existing Run Reused", rows["重用狀態"])
+        self.assertIn("重用既有 run", rows["重用狀態"])
+        self.assertIn("版本", rows["重用狀態"])
+        created = dict(summary_rows(self.run, created=True,
+                                    request_cost_source=service.COST_SOURCE_DEFAULT))
+        self.assertIn("Created", created["重用狀態"])
 
     def test_c11_anomalies_keep_their_order_and_have_an_empty_state(self):
         if self.run.anomalies:
@@ -1093,6 +1097,43 @@ class GapBackfillTests(_TkCase):
         self.assertFalse(self.window.worker.submit.called)
         self.assertEqual(self.window.status_var.get(),
                          "背景工作進行中，請稍候再執行回測")
+
+
+class VersionLinkTests(_TkCase):
+    """G2: a run must be stamped with the version whose spec it actually used."""
+
+    def _load_v1(self):
+        spec = self.window.form_values().to_spec()
+        self.window.load_spec(
+            spec, name="fixture", version_id="v1-s1", strategy_id="s1")
+        return spec
+
+    def _captured_version_id(self):
+        with mock.patch.object(self.window.worker, "submit") as submit:
+            self.window.submit()
+        self.assertTrue(submit.called, "submit() did not reach the worker")
+        return submit.call_args[0][3]
+
+    def test_loading_a_version_links_the_next_run(self):
+        self._load_v1()
+        self.assertEqual(self.window._strategy_version_id, "v1-s1")
+        self.assertEqual(self._captured_version_id(), "v1-s1")
+
+    def test_editing_after_loading_a_version_clears_the_link(self):
+        self._load_v1()
+        entry = self.window.entries["initial_capital"]
+        entry.delete(0, "end")
+        entry.insert(0, "5000")
+        self.window._on_field_edit()
+        self.assertIsNone(self.window._strategy_version_id)
+        self.assertIn("不會連結到版本", self.window.status_var.get())
+        self.assertIsNone(self._captured_version_id())
+
+    def test_changing_a_mode_trace_also_clears_the_link(self):
+        self._load_v1()
+        self.window.vars["weighting"].set("fixed")
+        self.assertIsNone(self.window._strategy_version_id)
+        self.assertIn("不會連結到版本", self.window.status_var.get())
 
 
 if __name__ == "__main__":

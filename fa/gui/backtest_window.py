@@ -324,10 +324,19 @@ def summary_rows(run: BacktestRun, *, created: bool,
         ("策略版本", run.strategy_version_id or MISSING),
         ("異常筆數", str(len(run.anomalies))),
         ("執行狀態", "Completed"),
-        ("重用狀態", "Existing Run Reused（已重用既有結果）" if not created
-         else "Created（本次新建）"),
+        ("重用狀態",
+         f"重用既有 run（版本 {_version_label(run.strategy_version_id)}）"
+         if not created else "Created（本次新建）"),
     ]
     return rows
+
+
+def _version_label(value: str | None) -> str:
+    """Short, readable label for a strategy version id."""
+    text = str(value or "").strip()
+    if not text:
+        return MISSING
+    return text if len(text) <= 12 else f"{text[:8]}…"
 
 
 def _initial_capital(run: BacktestRun) -> float | None:
@@ -544,6 +553,7 @@ class BacktestWindow(tk.Toplevel):
         self.result: service.BacktestRunResult | None = None
         self._strategy_version_id: str | None = None
         self._strategy_id: str | None = None
+        self._suppress_edit = False
         self.preflight = None
         self._preflight_key: str | None = None
         self.worker = WorkerBridge(self)
@@ -709,14 +719,34 @@ class BacktestWindow(tk.Toplevel):
         self.vars["rebalance_frequency"].trace_add(
             "write", lambda *_: self._on_frequency_reset())
         for entry in self.entries.values():
-            entry.bind("<KeyRelease>", lambda *_: self._schedule_preview())
-        self.universe_text.bind("<KeyRelease>", lambda *_: self._schedule_preview())
+            entry.bind("<KeyRelease>", lambda *_: self._on_field_edit())
+        self.universe_text.bind("<KeyRelease>", lambda *_: self._on_field_edit())
         self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
         self._on_mode_change()
 
     # -- F4: live previews --------------------------------------------
+    def _mark_form_edited(self) -> None:
+        """Any edit breaks the link to the loaded strategy version.
+
+        A run stores the spec it actually used; stamping it with a version the
+        form no longer matches would record the wrong provenance.  The user can
+        re-link by saving the form as a new version.
+        """
+        if self._suppress_edit:
+            return
+        if self._strategy_version_id is not None:
+            self._strategy_version_id = None
+            self.status_var.set(
+                "表單已修改：執行時不會連結到版本；請先儲存為新版本再執行")
+
+    def _on_field_edit(self) -> None:
+        """A text field changed: drop the version link, then preview."""
+        self._mark_form_edited()
+        self._schedule_preview()
+
     def _on_mode_change(self) -> None:
         """Weighting / cost mode / frequency changed: retarget the form state."""
+        self._mark_form_edited()
         self._sync_field_state()
         self._schedule_preview()
 
@@ -813,6 +843,7 @@ class BacktestWindow(tk.Toplevel):
 
     def _on_frequency_reset(self) -> None:
         """Changing frequency always resets the anchor to that frequency's default."""
+        self._mark_form_edited()
         frequency = self.vars["rebalance_frequency"].get()
         entry = self.entries["rebalance_anchor"]
         default = ANCHOR_DEFAULTS.get(frequency, "")
@@ -1348,7 +1379,13 @@ class BacktestWindow(tk.Toplevel):
                   version_id: str | None = None,
                   strategy_id: str | None = None) -> None:
         """Replace the form with a saved spec; never runs or preflights."""
-        self._apply_form(BacktestForm.from_spec(spec))
+        # Loading is not an edit: suppress the dirty marking, then link the
+        # version only after the widgets are in place.
+        self._suppress_edit = True
+        try:
+            self._apply_form(BacktestForm.from_spec(spec))
+        finally:
+            self._suppress_edit = False
         self._clear_result_panels()
         self._fill_text(self.preflight_text, [("狀態", "尚未預檢")])
         self._fill_text(self.check_text, [])

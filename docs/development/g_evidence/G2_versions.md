@@ -54,20 +54,45 @@
 | G2-A06 | 還原 | PASS（新增 vN+1，current 指向新版）|
 | G2-A07 | 複製 | PASS（v1 = current spec，不帶歷史）|
 | G2-A08 | 刪除 | PASS（有 run → `StrategyInUse`；無 run → 全刪）|
-| G2-A09 | run 連結 | PASS |
+| G2-A09 | run 連結 | PASS（GUI 亦在表單修改時清除版本連結，見 §6.1）|
 | G2-A10 | 重用 | PASS（連結不變、`created=False`）|
 | G2-A11 | runtime snapshot | PASS（五鍵齊全、`runtime_snapshot()` 一致）|
 | G2-A12 | 身分不變 | PASS（帶/不帶版本 `run_id`、`data_fingerprint` 相同；EQUAL/FIXED 回歸綠）|
 | G2-A13 | GUI | PASS（版本歷史、載入/還原/比較/執行、刪除被拒）|
-| G2-A14 | 交付 | 見 §7 |
+| G2-A14 | 交付 | PASS（ZIP 見 §6.1）|
 
-- 全量：`Ran 1721 tests in 316.343s OK`。
+- 全量：`Ran 1724 tests in 226.158s OK`。
 - `compileall` 0、`git diff --check` 0。
-- 生產資料庫哈希不變：`A50A9E6F…`（本批測試全部走臨時庫）。
+- 生產資料庫哈希不變：`1558619497…45a01d5`（本批測試全部走臨時庫）。
+
+## 6.1 交付與版本連結修正
+
+審查（m21787）指出 GUI 在使用者修改表單後仍會把 run 標成先前載入的版本，補正如下：
+
+- `fa/gui/backtest_window.py` 新增 `_suppress_edit` 與 `_mark_form_edited()`；
+  每個 `self.entries` 與 `universe_text` 的 `<KeyRelease>` 走 `_on_field_edit()`，
+  weighting / cost mode / frequency 的 trace 也呼叫 `_mark_form_edited()`，
+  一旦表單被改動即清空 `_strategy_version_id`，狀態列顯示
+  「表單已修改：執行時不會連結到版本；請先儲存為新版本再執行」。
+- `load_spec()` 以 `_suppress_edit = True` 包住 `_apply_form()`，載入完成後才寫入版本連結，
+  因此載入本身不會把自己清掉。
+- 摘要的「重用狀態」現在顯示「重用既有 run（版本 …）」，不再暗示目前表單的版本。
+- `strategy_window.py`：選取版本即顯示該版本的 spec/備註/回測數（`_on_version_select`）；
+  刪除前先查 `run_count`，有回測直接顯示「此策略有 N 筆回測，不能刪除」，不再先彈確認。
+- 新測試：`VersionLinkTests`（3）——載入 v1 未改動 → 執行參數為 `v1-s1`；改
+  `initial_capital` → 連結清空且參數為 `None`；改 weighting trace → 連結同樣清空。
+
+交付物（2026-11-27 修訂包）：
+
+- 本包由來源提交的 `git archive` 加上 `CHANGES_G2.diff`、`README_G2.txt` 兩個附件組成；
+  來源提交與 ZIP 的 entries／bytes／SHA-256 記錄於
+  `docs/development/review_records/SHA256SUMS_G2.txt` 及交付訊息（ZIP 無法內含自身摘要）。
+- 與 `git archive` 逐檔比對：missing 0、mismatch 0、extra 僅上述兩個附件。
 
 ## 7. Known limits
 
-- 重用既有 run 時摘要顯示該 run 原來的版本 id（無法在純摘要列解出 `{name} v{n}`，需另查定義）。
+- 重用既有 run 時摘要顯示「重用既有 run（版本 …）」，版本標籤來自該 run 的
+  `strategy_version_id`（截短顯示；`{name} v{n}` 需另查定義）。
 - 版本 id：backfill 用決定性 `v1-<strategy_id>`，新版本用 uuid4；兩者格式不同但皆不驗證格式。
 - `runtime_snapshot` 只讀不寫；`spec_json.runtime` 是唯一真相來源。
 - 刪除由 application 檢查（run 無 FK），SQLite foreign_keys 設定差異不影響行為。

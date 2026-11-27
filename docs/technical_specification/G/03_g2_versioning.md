@@ -202,7 +202,14 @@ def delete_strategy_with_versions(self, strategy_id) -> bool
 - `load_version(version_id)` 載入該版本 spec，設定版本 id；`load_strategy(strategy_id)` 載入 current version。
 - `save_as_strategy()`：新策略 → `create_strategy`；已載入 → `update_strategy`，新增版本顯示「已儲存 vN」，只改名稱顯示「已更新名稱（未新增版本）」。
 - `_run_job` 呼叫 `run_strategy(..., strategy_version_id=self._strategy_version_id)`。
-- 摘要頁加一列「策略版本」。
+- 摘要頁加一列「策略版本」；重用時「重用狀態」顯示「重用既有 run（版本 …）」。
+- **版本連結的 dirty 規則**：任一可編輯欄位（`self.entries`、`universe_text`、weighting／
+  frequency／cost mode 的 trace）變更時呼叫 `_mark_form_edited()`，立即清空
+  `_strategy_version_id` 並提示「表單已修改：執行時不會連結到版本；請先儲存為新版本再執行」。
+  `load_spec()` 以 `_suppress_edit` 包住表單寫入，載入完成後才設定版本 id。
+  理由：run 會把 `spec_json` 記成當下表單；若仍標上舊版本，出處就是錯的。
+- `StrategyWindow`：選取版本即在詳情顯示該版本 spec／備註／回測數；刪除前先查
+  `run_count`，有回測直接拒絕，不彈確認。
 
 ## 8. 測試與驗收
 

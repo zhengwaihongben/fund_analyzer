@@ -334,7 +334,36 @@ class StrategyWindow(tk.Toplevel):
         self.version_tree.delete(*self.version_tree.get_children())
 
     def _on_version_select(self, _event=None) -> None:
-        pass
+        """Show the selected version's settings instead of the saved strategy."""
+        selection = self._selected_version_ids()
+        if not selection:
+            if self._detail is not None:
+                self._show_detail_text(detail_lines(self._detail))
+            return
+        version = next(
+            (item for item in self._versions if item.version_id == selection[0]),
+            None)
+        if version is None:
+            return
+        spec = version.spec
+        costs = ("預設（FA_BACKTEST_*）" if spec.costs is COST_MODEL_DEFAULT
+                 else "自訂")
+        rows = [
+            ("版本", f"v{version.version_no}"),
+            ("版本 ID", version.version_id),
+            ("建立時間", _stamp(version.created_at)),
+            ("備註", version.note or "—"),
+            ("回測數", str(self._run_counts.get(version.version_id, 0))),
+            ("策略 ID", spec.spec_id),
+            ("權重方式", spec.weighting),
+            ("期間", f"{_date(spec.start)} → {_date(spec.end)}"),
+            ("初始資金（CNY）", f"{spec.initial_capital:,.2f}"),
+            ("再平衡", f"{spec.rebalance.frequency}"
+                     f"（錨點 {spec.rebalance.anchor}）"),
+            ("成本", costs),
+            ("標的數", str(len(spec.universe))),
+        ]
+        self._show_detail_text(rows)
 
     def _show_detail_text(self, rows: Sequence[tuple[str, str]]) -> None:
         self.detail_text.delete("1.0", "end")
@@ -460,6 +489,13 @@ class StrategyWindow(tk.Toplevel):
             self.status_var.set("請選擇一份策略")
             return
         name = self.tree.set(selection[0], "名稱") if self.tree.exists(selection[0]) else selection[0]
+        run_count = next(
+            (item.run_count for item in self._summaries
+             if item.strategy_id == selection[0]), 0)
+        if run_count > 0:
+            # No point asking for a confirmation that cannot succeed.
+            self.status_var.set(f"此策略有 {run_count} 筆回測，不能刪除")
+            return
         confirmed = messagebox.askyesno(
             "刪除策略",
             f"確定刪除策略「{name}」？\n\n"
