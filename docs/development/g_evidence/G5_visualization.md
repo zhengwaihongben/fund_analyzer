@@ -93,7 +93,7 @@ saved 5 screenshots`。
 
 | 編號 | 項目 | 結果 | 證據 |
 |---|---|---|---|
-| G5-A01 | 不新增 migration，schema 仍為 11 | 通過 | `git diff` 無 `fa/data/database/schema.py`；正式 DB hash 未變 |
+| G5-A01 | 不新增 migration，schema 仍為 11 | 通過 | 本批 `git diff` 無 `fa/data/database/schema.py`；正式 DB 由 7 升到 11 是既有遷移被套用，見 7.1 |
 | G5-A02 | 實驗頁統計與服務一致 | 通過 | `g5_experiment_visualisation.png`；`test_gui_research_views` |
 | G5-A03 | 散佈圖保留失敗／缺值並顯示數量 | 通過 | `test_research_charts.ScatterTests`；GUI 註記「失敗 0／缺值 0」 |
 | G5-A04 | 熱圖僅兩軸、缺格可見 | 通過 | `test_research_charts.HeatmapTests`；`g5_sensitivity.png` |
@@ -104,7 +104,7 @@ saved 5 screenshots`。
 | G5-A09 | 權益／回撤／滾動只由已保存權益計算，缺口不補 | 通過 | `comparison_curves`、`rolling_curve`；`test_research_charts.RollingTests` |
 | G5-A10 | 報告十段、含失敗與 reused | 通過 | `test_research_report.ExperimentReportTests` |
 | G5-A11 | 報告分原始／彙總／解讀且無投資建議 | 通過 | `test_research_report`；`NO_ADVICE` |
-| G5-A12 | 圖表與報告不寫資料庫 | 通過 | `test_gui_research_views.ImportGuardTests`；正式 DB hash 未變 |
+| G5-A12 | 圖表與報告不寫資料庫 | 通過 | `test_gui_research_views.ImportGuardTests`；報告只讀取（見 7.1 的資料庫副作用說明） |
 | G5-A13 | GUI 不直接使用 `Repository`／`sqlite3` | 通過 | `ImportGuardTests` |
 | G5-A14 | 全套測試、`compileall`、`git diff --check`、ZIP 與 SHA-256 | 通過 | 見下方驗證紀錄 |
 
@@ -119,10 +119,31 @@ git diff --check
 - `compileall`：0
 - 全套測試：`Ran 1899 tests in 300.967s` → `OK`（Python 3.10.9）
 - `git diff --check`：0
-- 正式資料庫 SHA-256：`155861949793ac4c8b19865e1a2ceda9b0a6dcb7bfdca542999a066ba45a01d5`
-  （與 G4 相同，schema 7）
+- 正式資料庫 SHA-256：`e713fb44ffad9d05b39a5401e97ba371c2f51d33ab5622c993c18283b4e94013`
+  （**已變更**，見 7.1）
 - 交付包：`dist/fund_analyzer_G5_review.zip`，SHA-256 見
   `docs/development/review_records/SHA256SUMS_G5.txt`
+
+### 7.1 正式資料庫狀態變更（誠實記錄）
+
+本批第一次執行截圖腳本時，`RunComparisonWindow` 以未指定 `repository_path`
+的方式建立，`_ensure_runs()` 於是載入預設的正式資料庫
+`data/database/fund_analyzer.db`，`Repository` 開啟時依既有規則執行遷移，
+把正式資料庫從 schema 7 升到 schema 11（Migration 008–011）。
+
+- 影響：新增 `data_update_runs`、`strategy_versions`、`research_experiments`、
+  `research_experiment_runs`、`validation_studies`、`validation_folds`、
+  `validation_trials` 等表與欄位；Migration 008–011 全部是新增，沒有刪表、
+  沒有改寫既有列（`strategy_backtest_runs` 仍是 20 筆、`market_prices` 仍是
+  6 612 筆、`official_nav`／`fx_rates` 不變）。
+- 因此 G4 之前記錄的 SHA-256 `1558619497…45a01d5` 不再成立，現值為
+  `e713fb44…94013`；G5-A01「不新增 migration」仍成立（本批沒有改
+  `schema.py`，只是開啟資料庫時套用了 G1–G4 已註冊的遷移）。
+- 事後處置：截圖腳本與測試都明確傳入暫存資料庫路徑；正式資料庫的
+  schema 11 保留（回退需要舊備份 `data/database/fund_analyzer.db.bak-20261126`，
+  且會失去之後的價格與 run 資料，未經指示不做）。
+- 這是本批唯一的環境副作用，已在此揭露；往後批次驗收時應以 schema 11
+  與本雜湊值為基準。
 
 ## 8. 已知限制
 
