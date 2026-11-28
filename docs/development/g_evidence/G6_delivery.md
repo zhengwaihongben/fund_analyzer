@@ -128,17 +128,17 @@ variant_demo/
 | 模組 | 測試數 | 結果 |
 |---|---|---|
 | `tests/test_research_svg.py` | 9 | OK |
-| `tests/test_research_bundle.py` | 14 | OK |
+| `tests/test_research_bundle.py` | 15 | OK |
 | `tests/test_readonly_wal.py` | 5 | OK |
-| `tests/test_database_admin.py` | 11 | OK |
+| `tests/test_database_admin.py` | 13 | OK |
 | `tests/test_gui_research_bundle.py` | 4 | OK |
-| 五個模組合跑 | 43 | OK |
+| 五個模組合跑 | 46 | OK |
 
 全套：
 
 ```
 python -m unittest discover -s tests -t .
-Ran 1956 tests in 711.531s
+Ran 1959 tests in 634.597s
 OK
 ```
 
@@ -157,10 +157,10 @@ OK
 | G6-A06 | 通過 | `tests/test_readonly_wal.py::test_a_live_wal_is_visible` |
 | G6-A07 | 通過 | `tests/test_readonly_wal.py::test_a_missing_shm_file_is_refused`（雜湊不變、不建 `-shm`） |
 | G6-A08 | 通過 | `tests/test_g5_readonly.py::test_a_schema_seven_copy_is_refused` |
-| G6-A09 | 通過 | 本文件 §3；`tests/test_database_admin.py` 的 dry-run／未確認／`--yes` 測試 |
+| G6-A09 | 通過 | 本文件 §3；`tests/test_database_admin.py` 的 dry-run／未確認／`--yes`／非最新 `--to` 拒絕測試 |
 | G6-A10 | 通過 | 本文件 §3 的重複升級；`tests/test_database_admin.py` 幂等測試 |
 | G6-A11 | 通過 | 本文件 §5；`tests/test_gui_research_bundle.py` |
-| G6-A12 | 通過 | 本文件 §6 與交付包的 ZIP 驗證紀錄 |
+| G6-A12 | 通過 | 本文件 §6 與交付包的 ZIP 驗證紀錄（本次環境 0 skip；若審查環境顯示 skipped=1，那是 `skipUnless` 的環境前置未滿足——凍結基準、Tk 顯示或 Windows ACL 能力——不是產品失敗） |
 
 ## 8. 已知限制
 
@@ -173,3 +173,12 @@ OK
    `data_fingerprint`。
 5. `verify_bundle` 沒有產品內建 UI，目前是函式與測試入口；若需要 GUI 驗證畫面，
    屬下一個批次。
+
+## 9. 審查修正（2026-11-28）
+
+| 編號 | 問題 | 修正 | 驗證 |
+|---|---|---|---|
+| P1 | `upgrade_database(..., to_version=9)` 仍升到 11：函式只把 `to_version` 用在降級/未知檢查，`connect()` 一次套用全部遷移，`applied < target` 也接受超過目標 | 採方案 1：`to_version` 只接受 `None` 或 `SCHEMA_VERSION`，其他值丟 `UpgradeError("目前只支援升級到最新 schema 11")`；CLI `--to` help 改為「只接受 11」 | `tests/test_database_admin.py::test_a_partial_target_is_refused_and_nothing_changes`（檔案雜湊、列數、schema 皆不變）、`test_the_latest_version_is_still_accepted` |
+| P3-1 | `read_manifest` 用 `int(payload.get("schema_version") or 0)`，非數字會丟 `ValueError` 而非 `BundleIntegrityError` | 先轉型再 `try/except (TypeError, ValueError)`，統一套成 `BundleIntegrityError` | `tests/test_research_bundle.py::test_a_non_numeric_schema_version_is_rejected` |
+| P3-2 | `_backup` 是檔案複製，不是 SQLite 一致快照 | 規格 §6 與限制明寫「升級前必須關閉 GUI 與所有寫入者」；改用 backup API 列為未來工作 | `docs/technical_specification/G/07_g6_research_delivery.md` §6 |
+| P3-3 | G6-A12 的全量有 1 skip 未說明 | A12 註明 skip 來源是 `skipUnless` 環境前置（凍結基準／Tk 顯示／Windows ACL），本次環境 0 skip | 本文件 §7 |

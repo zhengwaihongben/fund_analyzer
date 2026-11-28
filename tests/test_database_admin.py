@@ -96,7 +96,7 @@ class PlanTests(_Fixture):
     def test_an_unknown_target_is_refused(self) -> None:
         with self.assertRaises(database_admin.UpgradeError) as caught:
             database_admin.upgrade_database(self.path, to_version=99, confirm=True)
-        self.assertIn("未知的目標版本", str(caught.exception))
+        self.assertIn("只支援升級到最新", str(caught.exception))
 
 
 class UpgradeTests(_Fixture):
@@ -125,6 +125,24 @@ class UpgradeTests(_Fixture):
                 continue
             self.assertEqual(after_rows[name], count, name)
         self.assertGreater(len(after_rows), len(before_rows))
+
+    def test_a_partial_target_is_refused_and_nothing_changes(self) -> None:
+        current = database_admin.plan_upgrade(self.path).current
+        before = _digest(self.path)
+        before_rows = _counts(self.path)
+        with self.assertRaises(database_admin.UpgradeError) as caught:
+            database_admin.upgrade_database(self.path, to_version=current + 1,
+                                            confirm=True)
+        self.assertIn("只支援升級到最新", str(caught.exception))
+        self.assertEqual(_digest(self.path), before)
+        self.assertEqual(_counts(self.path), before_rows)
+        self.assertEqual(database_admin.plan_upgrade(self.path).current, current)
+
+    def test_the_latest_version_is_still_accepted(self) -> None:
+        report = database_admin.upgrade_database(self.path,
+                                                 to_version=SCHEMA_VERSION,
+                                                 confirm=True)
+        self.assertEqual(report.plan.target, SCHEMA_VERSION)
 
     def test_a_second_upgrade_is_idempotent(self) -> None:
         database_admin.upgrade_database(self.path, confirm=True)

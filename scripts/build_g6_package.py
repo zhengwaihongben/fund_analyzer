@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / "dist" / "fund_analyzer_G6_review.zip"
-PREVIOUS = "f9e0625"
+PREVIOUS = "2ae77ba"
 BATCH = "G6"
 README_TEXT = """Fund Analyzer — G6 審查包
 =========================
@@ -24,7 +24,7 @@ README_TEXT = """Fund Analyzer — G6 審查包
 內容：以 `git archive` 由提交 {commit} 匯出的專案檔案，加上
 `CHANGES_{batch}.diff`（相對 {previous} 的差異）與本說明。
 
-本批範圍：
+本批範圍（含 2026-11-28 審查修正：`--to` 只接受 11、manifest schema_version 型別檢查）：
 - fa/reporting/research_bundle.py（manifest 與完整性驗證）
 - fa/reporting/research_svg.py（純字串 SVG 圖）
 - fa/application/research_reports.py（export_research_bundle）

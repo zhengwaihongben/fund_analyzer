@@ -129,12 +129,13 @@ def upgrade_database(path: str | Path, *, to_version: int | None = None,
                      backup_dir: str | Path | None = None) -> UpgradeReport:
     """Apply pending migrations after a backup; never rewrites stored rows."""
     resolved = _db_path(path)
+    if to_version is not None and int(to_version) != SCHEMA_VERSION:
+        # ``connect()`` always applies every registered migration, so a
+        # partial upgrade target cannot be honoured; refuse instead of
+        # silently overshooting it.
+        raise UpgradeError(f"目前只支援升級到最新 schema {SCHEMA_VERSION}")
     plan = plan_upgrade(resolved)
-    target = SCHEMA_VERSION if to_version is None else int(to_version)
-    if target < plan.current:
-        raise UpgradeError(f"不支援降級：目前 {plan.current}，要求 {target}")
-    if target > SCHEMA_VERSION:
-        raise UpgradeError(f"未知的目標版本 {target}（最高 {SCHEMA_VERSION}）")
+    target = SCHEMA_VERSION
     before = _sha256(resolved)
     if plan.current >= target:
         counts = _counts_read_only(resolved)

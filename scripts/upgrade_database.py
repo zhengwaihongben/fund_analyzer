@@ -26,7 +26,8 @@ from fa.application.database_admin import (  # noqa: E402
 def _parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="顯式升級 Fund Analyzer 資料庫")
     parser.add_argument("--database", required=True, help="資料庫檔案路徑")
-    parser.add_argument("--to", type=int, default=None, help="目標 schema（預設最新）")
+    parser.add_argument("--to", type=int, default=None,
+                        help="目標 schema；只接受 11（最新），其他值會被拒絕")
     parser.add_argument("--dry-run", action="store_true", help="只印出計畫，不寫入")
     parser.add_argument("--yes", action="store_true", help="確認寫入（會先備份）")
     parser.add_argument("--backup-dir", default=None, help="備份目錄（預設與資料庫同層）")

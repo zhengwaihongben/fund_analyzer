@@ -154,6 +154,12 @@ def read_manifest(directory: Path) -> BundleManifest:
     if not isinstance(charts, list):
         raise BundleIntegrityError(f"{MANIFEST_NAME} 的 charts 必須是陣列")
     try:
+        schema_version = int(payload.get("schema_version") or 0)
+    except (TypeError, ValueError) as exc:
+        raise BundleIntegrityError(
+            f"{MANIFEST_NAME} 的 schema_version 不是整數："
+            f"{payload.get('schema_version')!r}") from exc
+    try:
         return BundleManifest(
             kind=str(payload["kind"]),
             source_id=str(payload["source_id"]),
@@ -165,7 +171,7 @@ def read_manifest(directory: Path) -> BundleManifest:
                                     payload.get("data_fingerprints") or ()),
             warnings=tuple(str(item) for item in payload.get("warnings") or ()),
             git_commit=str(payload.get("git_commit") or ""),
-            schema_version=int(payload.get("schema_version") or 0),
+            schema_version=schema_version,
             bundle_version=BUNDLE_VERSION,
         )
     except KeyError as exc:

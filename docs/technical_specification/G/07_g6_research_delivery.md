@@ -89,10 +89,16 @@ output/research/bundles/<kind>_<source_id>/
   （目前版本、目標版本、待套用遷移、會建立的資料表），不寫入任何東西。
 * `upgrade_database(path, *, to_version=None, confirm=False, backup_dir=None)`：
   - `confirm=False` → `UpgradeNotConfirmed`；
-  - 目標低於目前 → 拒絕；等於目前 → `already latest` 報告，不備份；
+  - `to_version` 只接受 `None` 或目前 `SCHEMA_VERSION`（11）；其他值一律
+    `UpgradeError("目前只支援升級到最新 schema 11")`，不會偷偷升到別處
+    —— 底層 `connect()` 一次套用全部註冊遷移，做不到「停在 9」；
+  - 等於目前 → `already latest` 報告，不備份；
   - 先複製 `<db>.bak-<UTC>`（含 `-wal`、`-shm`）並記錄前後 SHA-256；
   - 套用後重新統計資料列數，既有資料表（`schema_version` 除外）的列數必須不變。
+  - 備份是檔案層複製，不是 SQLite 一致快照：升級前必須關閉 GUI 與所有寫入者；
+    改用具名 Lua 備份 API 列為未來工作。
 * `scripts/upgrade_database.py --database PATH [--to 11] [--dry-run] [--yes] [--backup-dir DIR]`：
+  - `--to` 只接受 11（help 文字已寫明），其他值離開碼 1 並印出上述錯誤；
   - 未加 `--yes` 且非 `--dry-run` → 印出計畫，離開碼 2；
   - `--dry-run` → 印出計畫，離開碼 0，資料庫不動；
   - 成功 → 印出舊/新版本、備份路徑、前後 SHA-256 與資料列數。
@@ -109,9 +115,9 @@ output/research/bundles/<kind>_<source_id>/
 | 檔案 | 數量 | 覆蓋 |
 |---|---|---|
 | `tests/test_research_svg.py` | 9 | 四種圖的失敗/缺值標記、跳脫、determinism、缺口斷線 |
-| `tests/test_research_bundle.py` | 14 | manifest 格式、雜湊、竄改/刪除/新增、force、zip、不寫 DB |
+| `tests/test_research_bundle.py` | 15 | manifest 格式、雜湊、竄改/刪除/新增、非數字 schema_version、force、zip、不寫 DB |
 | `tests/test_readonly_wal.py` | 5 | 有 WAL 有 `-shm`、有 WAL 無 `-shm`、0 byte WAL、寫入被拒、來源雜湊不變 |
-| `tests/test_database_admin.py` | 11 | 規劃、未確認、dry-run、備份、列數、幂等、降級拒絕、腳本離開碼 |
+| `tests/test_database_admin.py` | 13 | 規劃、未確認、dry-run、備份、列數、幂等、非最新目標拒絕、最新目標接受、腳本離開碼 |
 | `tests/test_gui_research_bundle.py` | 4 | 按鈕存在、worker 呼叫、路徑顯示、錯誤格式 |
 
 ## 9. 驗收（G6-A01…A12）
@@ -121,12 +127,12 @@ output/research/bundles/<kind>_<source_id>/
 | G6-A01 | `schema.py` 未改、未新增 Migration；schema 仍為 11 |
 | G6-A02 | 研究包含報告、至少 2 張 SVG、manifest（kind／source／run_ids／fingerprints／schema／commit） |
 | G6-A03 | `verify_bundle` 回傳相同 manifest |
-| G6-A04 | 竄改任一檔案、刪檔、加檔、改 manifest → `BundleIntegrityError` |
+| G6-A04 | 竄改任一檔案、刪檔、加檔、改 manifest（含非數字 schema_version）→ `BundleIntegrityError` |
 | G6-A05 | SVG 的失敗／缺值標記與 G5 canvas 一致，且沒有隱藏任何組合 |
 | G6-A06 | 有未 checkpoint WAL 且有 `-shm` 時，唯讀看得到最新資料列 |
 | G6-A07 | 有 WAL 但缺 `-shm` → `ReadOnlyWALUnavailable`，來源雜湊不變、不建立 `-shm` |
 | G6-A08 | schema 7 唯讀開啟 → `DatabaseUpgradeRequired`，訊息指向升級腳本 |
-| G6-A09 | `plan_upgrade` 與 `--dry-run` 不改檔案；`--yes` 由 7 升到 11 後 20 筆 run／6,612 筆價格不變 |
+| G6-A09 | `plan_upgrade` 與 `--dry-run` 不改檔案；`--to` 非 11 一律拒絕且檔案不變；`--yes` 由 7 升到 11 後 20 筆 run／6,612 筆價格不變 |
 | G6-A10 | 升級前存在備份；重複升級回報 already latest 且不再備份 |
 | G6-A11 | GUI 匯出經應用層、無 `Repository`／`sqlite3` 匯入、錯誤無 traceback |
 | G6-A12 | 全套測試、`compileall`、`git diff --check`、ZIP 驗證（entries／size／SHA-256） |

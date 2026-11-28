@@ -178,6 +178,16 @@ class IntegrityTests(_Case):
             research_bundle.verify_bundle(self.directory)
         self.assertIn("bundle_version", str(caught.exception))
 
+    def test_a_non_numeric_schema_version_is_rejected(self) -> None:
+        self.export()
+        manifest_path = self.directory / research_bundle.MANIFEST_NAME
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        payload["schema_version"] = "eleven"
+        manifest_path.write_text(json.dumps(payload), encoding="utf-8", newline="\n")
+        with self.assertRaises(research_bundle.BundleIntegrityError) as caught:
+            research_bundle.verify_bundle(self.directory)
+        self.assertIn("schema_version", str(caught.exception))
+
     def test_a_missing_directory_is_reported(self) -> None:
         with self.assertRaises(research_bundle.BundleIntegrityError):
             research_bundle.verify_bundle(self.base / "nope")
