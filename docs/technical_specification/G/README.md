@@ -14,7 +14,7 @@
 | G3 | 研究與實驗框架（參數掃描；本目錄 `04_g3_experiments.md`） | 已接受（2026-11-27） |
 | G4 | 策略驗證（資料完整性、統計顯著性、穩健性；本目錄 `05_g4_validation.md`） | 已接受（2026-11-28） |
 | G5 | 研究視覺化與研究報告（本目錄 `06_g5_visualization.md`） | 已接受（2026-11-28） |
-| G6 | 研究交付與唯讀硬化（本目錄 `07_g6_research_delivery.md`） | 實作完成（待審查） |
+| G6 | 研究交付與唯讀硬化（本目錄 `07_g6_research_delivery.md`） | 已接受（2026-11-28） |
 
 **推進規則**（計畫 §2.3、§13）：
 
@@ -24,6 +24,8 @@
 3. 研究功能（G2–G5）不得反向影響核心回測：不得改動 `fa/backtesting/` 的
    計算語意、`data_fingerprint`、`run_id` 或既有 `run` 資料。
 4. 任何統計結論都要有「資料從哪來、用哪些樣本、如何避免前視」的說明。
+
+G6 的審查修正已於 2026-11-28 完成並驗證（P1：`--to` 只接受最新 schema；P3-1：manifest `schema_version` 型別錯誤改拋 `BundleIntegrityError`；P3-2：升級備份限制寫入規格；P3-3：A12 的 skip 來源說明），逐條證據見 `docs/development/g_evidence/G6_delivery.md` §9。
 
 ## 文件清單
 
