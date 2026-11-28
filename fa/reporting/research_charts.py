@@ -62,6 +62,7 @@ class ScatterSeries:
     points: tuple[ScatterPoint, ...]
     failed_count: int
     missing_count: int
+    skipped_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -72,6 +73,8 @@ class HeatmapCell:
     status: str
     quality: str | None
     variants: tuple[int, ...]
+    failed_count: int = 0
+    missing_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -238,11 +241,12 @@ def experiment_scatter(results: Sequence[Any], *, axis: str,
     items = list(results)
     if not items:
         return ScatterSeries(axis=axis, metric=metric, points=(), failed_count=0,
-                             missing_count=0)
+                             missing_count=0, skipped_count=0)
     positions = _axis_positions(items, axis)
     points: list[ScatterPoint] = []
     failed = 0
     missing = 0
+    skipped = 0
     for result in items:
         key, _label = _axis_key(getattr(result, "params", {}) or {}, axis)
         status = str(getattr(result, "status", "") or "")
@@ -251,6 +255,8 @@ def experiment_scatter(results: Sequence[Any], *, axis: str,
             failed += 1
         elif status in ACTIVE_STATUSES and value is None:
             missing += 1
+        elif status not in ACTIVE_STATUSES:
+            skipped += 1
         points.append(ScatterPoint(
             variant_no=int(result.variant_no),
             x=positions.get(key, 0.0),
@@ -261,7 +267,8 @@ def experiment_scatter(results: Sequence[Any], *, axis: str,
         ))
     points.sort(key=lambda point: (point.x, point.variant_no))
     return ScatterSeries(axis=axis, metric=metric, points=tuple(points),
-                         failed_count=failed, missing_count=missing)
+                         failed_count=failed, missing_count=missing,
+                         skipped_count=skipped)
 
 
 def experiment_heatmap(results: Sequence[Any], *, x_axis: str, y_axis: str,
@@ -305,12 +312,19 @@ def experiment_heatmap(results: Sequence[Any], *, x_axis: str, y_axis: str,
         else:
             status = statuses[0] if statuses else "skipped"
         quality = next((_quality(item) for item in group if _quality(item)), None)
+        failed_count = sum(1 for item in statuses if item == "failed")
+        missing_count = sum(
+            1 for item in group
+            if str(getattr(item, "status", "")) in ACTIVE_STATUSES
+            and _metric(item, metric) is None)
         cells.append(HeatmapCell(
             x=x, y=y,
             value=(sum(values) / len(values)) if values else None,
             status=status,
             quality=quality,
             variants=tuple(int(item.variant_no) for item in group),
+            failed_count=failed_count,
+            missing_count=missing_count,
         ))
     x_ordered = tuple(sorted({cell.x for cell in cells}))
     y_ordered = tuple(sorted({cell.y for cell in cells}))

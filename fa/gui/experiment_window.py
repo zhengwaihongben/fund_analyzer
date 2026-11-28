@@ -672,7 +672,9 @@ class ExperimentWindow(tk.Toplevel):
             self.sens_note.set(str(exc))
             return
         drawing.draw_heatmap(self.heat_canvas, grid)
-        self.sens_note.set(f"{y_axis} × {x_axis}：{len(grid.cells)} 格；灰色格 = 無資料／失敗")
+        self.sens_note.set(
+            f"{y_axis} × {x_axis}：{len(grid.cells)} 格；灰色格 = 無資料／失敗；"
+            "紅點 = 該格含失敗變體")
 
     def export_report(self) -> None:
         if self._selected is None:

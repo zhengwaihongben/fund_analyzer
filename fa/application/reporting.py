@@ -43,7 +43,7 @@ def history_backtests(spec_id: str | None = None, limit: int = 50,
     from fa.data.database.repository import Repository
 
     path = Path(repository_path) if repository_path is not None else backtesting.DEFAULT_DATABASE
-    repository = Repository(path)
+    repository = Repository(path, read_only=True)
     try:
         return repository.list_backtest_runs(spec_id, limit)
     finally:
@@ -90,9 +90,12 @@ def compare_backtest_runs(
     *,
     repository_path: str | Path | None = None,
 ) -> RunComparison:
-    """Load two persisted runs in one repository and close it in ``finally``.
+    """Load two persisted runs in one **read-only** repository.
 
-    Read-only: no ``save_*`` call, no table is created, no row changes.
+    The comparison is a viewer, so it must never migrate the file it opens: a
+    read-only connection is used and an outdated schema raises instead of being
+    upgraded (``DatabaseUpgradeRequired``).  A missing path is an error rather
+    than a silent fallback to the application's own database.
     """
     left_id = str(left_run_id or "").strip()
     right_id = str(right_run_id or "").strip()
@@ -105,9 +108,9 @@ def compare_backtest_runs(
 
     from fa.data.database.repository import Repository
 
-    path = (Path(repository_path) if repository_path is not None
-            else backtesting.DEFAULT_DATABASE)
-    repository = Repository(path)
+    if repository_path is None:
+        raise ValueError("比較需要明確指定資料庫路徑")
+    repository = Repository(Path(repository_path), read_only=True)
     try:
         left = repository.load_backtest_run(left_id)
         right = repository.load_backtest_run(right_id)

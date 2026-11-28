@@ -34,7 +34,7 @@ G5 只做「已保存資料的呈現」，不做任何回測或統計重算。
 
 - `ScatterPoint(variant_no, x, y, status, quality, label)`
 - `ScatterSeries(axis, metric, points, failed_count, missing_count)`
-- `HeatmapCell(x, y, value, status, quality, variants)`
+- `HeatmapCell(x, y, value, status, quality, variants, failed_count, missing_count)`：同一格混有失敗／缺值時，`value` 仍為已完成值的平均，但 `failed_count`／`missing_count` 必須大於 0，GUI 以紅點與「N 失敗／M 缺值」標示。
 - `HeatmapGrid(x_axis, y_axis, metric, cells, x_values, y_values, x_labels, y_labels)`
 - `FoldBar(fold_no, train_start, train_end, test_start, test_end, status, selected_params, is_value, oos_value, quality)`
 - `TimelineSeries(folds, metric)`
@@ -58,7 +58,17 @@ G5 只做「已保存資料的呈現」，不做任何回測或統計重算。
 ## 5. 匯出契約（`application/research_reports`）
 
 - `export_experiment_report(experiment_id, *, repository_path=None, target_dir=None) -> Path`
-- `export_validation_report(study_id, *, repository_path=None, target_dir=None, include_sensitivity=True) -> Path`
+- `export_validation_report(study_id, *, repository_path=None, target_dir=None, include_sensitivity=True, sensitivity_experiment_id=None) -> Path`
+
+## 5.1 唯讀契約（B1）
+
+檢視與匯出只准讀，不准升級或寫入：
+
+- 連線一律 `sqlite3.connect("file:…?mode=ro", uri=True)` + `PRAGMA query_only = ON`（`fa/data/database/connection.py::connect(read_only=True)`），不呼叫 `initialise()`。
+- schema 低於目前版本時拋 `DatabaseUpgradeRequired`（「此資料庫尚未升級…」），不自動遷移。
+- `repository_path` 必須由呼叫端提供；`None` 直接報錯（`compare_backtest_runs` 的 `ValueError`、匯出的 `ResearchReportError`、GUI 的「需要明確的資料庫路徑」），不得 fallback 到正式資料庫。
+- 比較視窗、曲線資料與報告匯出都在單一唯讀 `Repository` 上完成，`finally` 關閉。
+- 敏感度只接受明確的 `sensitivity_experiment_id`；未提供時報告寫「未連結敏感度實驗。」，不以 `base_strategy_id` 猜測。
 
 輸出路徑 `output/research/<experiment|study>_<id>.md`，UTF-8 + CRLF。開啟一個 Repository，`finally` 關閉；不寫任何 DB。
 

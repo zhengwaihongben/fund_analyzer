@@ -280,12 +280,22 @@ def load_run(
     run_id: str,
     repository_path: Path | str | None = None,
     *,
+    read_only: bool = False,
     repository_factory: Callable[[Path], Repository] = Repository,
 ) -> BacktestRun:
-    """Read a persisted run; ``LookupError`` when the id is unknown."""
+    """Read a persisted run; ``LookupError`` when the id is unknown.
+
+    ``read_only=True`` never migrates: the path must be explicit and an older
+    schema raises instead of being upgraded under the caller.
+    """
     if not str(run_id or "").strip():
         raise LookupError("找不到回測紀錄：run_id 不可為空")
-    repository = repository_factory(_database_path(repository_path))
+    if read_only and repository_path is None:
+        raise ValueError("唯讀載入需要明確指定資料庫路徑")
+    if read_only:
+        repository = Repository(Path(repository_path), read_only=True)
+    else:
+        repository = repository_factory(_database_path(repository_path))
     try:
         run = repository.load_backtest_run(str(run_id))
     finally:

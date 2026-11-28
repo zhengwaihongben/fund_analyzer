@@ -156,7 +156,9 @@ def draw_scatter(canvas: tk.Canvas, series: Any, *, title: str = "") -> int:
     canvas.create_text(left, top - 8, text=title or f"指標：{series.metric}", anchor="w",
                        font=("Segoe UI", 9), fill=COLOR_AXIS, tags=("axes",))
     canvas.create_text(left, bottom + 22,
-                       text=f"失敗 {series.failed_count}／缺值 {series.missing_count}",
+                       text=(f"失敗 {series.failed_count}／缺值 {series.missing_count}"
+                             + (f"／略過 {series.skipped_count}"
+                                if getattr(series, "skipped_count", 0) else "")),
                        anchor="w", font=("Segoe UI", 9, "bold"), fill=COLOR_FAILED,
                        tags=("axes",))
     return drawn
@@ -218,6 +220,20 @@ def draw_heatmap(canvas: tk.Canvas, grid: Any, *, title: str = "") -> int:
         canvas.create_text((x0 + x1) / 2, (y0 + y1) / 2, text=text,
                            fill="#ffffff" if dark else "#202020",
                            font=("Segoe UI", 8), tags=("series",))
+        failed = int(getattr(cell, "failed_count", 0) or 0)
+        missing = int(getattr(cell, "missing_count", 0) or 0)
+        if failed or missing:
+            # A failed variant inside a cell that still has a value must stay
+            # visible: a dot plus the count, never swallowed by the average.
+            canvas.create_oval(x1 - 12, y0 + 4, x1 - 4, y0 + 12,
+                               fill=COLOR_FAILED, outline="", tags=("series",))
+            note = "／".join(part for part in (
+                f"{failed} 失敗" if failed else "",
+                f"{missing} 缺值" if missing else "") if part)
+            canvas.create_text(x1 - 14, y0 + 20, text=note, anchor="e",
+                               font=("Segoe UI", 7),
+                               fill=COLOR_FAILED if failed else COLOR_SKIPPED,
+                               tags=("series",))
         drawn += 1
     canvas.create_text(left, top - 8, text=title or
                        f"{grid.y_axis} × {grid.x_axis}：{grid.metric}",

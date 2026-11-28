@@ -83,6 +83,18 @@ class ExperimentViewTests(_TkCase):
         self.assertGreater(len(self.window.heat_canvas.find_all()), 0)
         self.assertIn("格", self.window.sens_note.get())
 
+    def test_a_failed_variant_inside_a_cell_stays_visible(self) -> None:
+        self.window._results = [_result(1), _result(2, status="failed",
+                                                    sharpe=None)]
+        self.window._axes = lambda: ["drift_threshold",  # type: ignore[assignment]
+                                     "rebalance_frequency"]
+        self.window.draw_sensitivity()
+        texts = [self.window.heat_canvas.itemcget(item, "text")
+                 for item in self.window.heat_canvas.find_all()
+                 if self.window.heat_canvas.type(item) == "text"]
+        self.assertTrue(any("失敗" in text for text in texts), texts)
+        self.assertIn("紅點", self.window.sens_note.get())
+
     def test_close_calls_the_callback_once(self) -> None:
         calls: list[int] = []
         self.window.on_close = lambda: calls.append(1)

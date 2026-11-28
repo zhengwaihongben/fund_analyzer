@@ -455,7 +455,7 @@ def render_validation_report(study: Any, *, folds: Sequence[Any],
         sensitivity_section.summary = ["敏感度只讀既有 G3 實驗結果，未重新執行回測。"]
         sensitivity_section.reading = ["鄰域一致性低時，代表參數選擇對微小變動敏感。"]
     else:
-        sensitivity_section.raw = ["未連結敏感度分析。"]
+        sensitivity_section.raw = ["未連結敏感度實驗。"]
         sensitivity_section.summary = ["本驗證沒有附帶的參數敏感度報告。"]
         sensitivity_section.reading = ["未做敏感度分析，因此不對參數穩健性作結論。"]
 

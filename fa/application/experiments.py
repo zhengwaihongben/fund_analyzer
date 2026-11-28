@@ -246,9 +246,10 @@ def _canonical(payload: Any) -> str:
 
 
 @contextmanager
-def _repository(path: str | Path | None) -> Iterator[Repository]:
+def _repository(path: str | Path | None,
+                read_only: bool = False) -> Iterator[Repository]:
     target = Path(path) if path is not None else DEFAULT_DATABASE
-    repository = Repository(target)
+    repository = Repository(target, read_only=read_only)
     try:
         yield repository
     finally:
@@ -984,8 +985,9 @@ def cancel_experiment(experiment_id: str, *,
 
 # -- queries ------------------------------------------------------------------
 def get_experiment(experiment_id: str, *,
-                   repository_path: str | Path | None = None) -> Experiment:
-    with _repository(repository_path) as repository:
+                   repository_path: str | Path | None = None,
+                   read_only: bool = False) -> Experiment:
+    with _repository(repository_path, read_only) as repository:
         row = repository.load_experiment(str(experiment_id))
     if row is None:
         raise ExperimentNotFound(f"找不到實驗: {experiment_id}")
@@ -993,16 +995,18 @@ def get_experiment(experiment_id: str, *,
 
 
 def list_experiments(*, repository_path: str | Path | None = None,
-                     limit: int = 50) -> list[Experiment]:
-    with _repository(repository_path) as repository:
+                     limit: int = 50,
+                     read_only: bool = False) -> list[Experiment]:
+    with _repository(repository_path, read_only) as repository:
         rows = repository.list_experiments(limit)
     return [_experiment(row) for row in rows]
 
 
 def list_experiment_runs(experiment_id: str, *,
-                         repository_path: str | Path | None = None
+                         repository_path: str | Path | None = None,
+                         read_only: bool = False
                          ) -> list[ExperimentRun]:
-    with _repository(repository_path) as repository:
+    with _repository(repository_path, read_only) as repository:
         rows = repository.list_experiment_runs(str(experiment_id))
     return [_run_row(row) for row in rows]
 
@@ -1010,9 +1014,10 @@ def list_experiment_runs(experiment_id: str, *,
 def experiment_results(experiment_id: str, *,
                        repository_path: str | Path | None = None,
                        sort_by: str | None = None,
-                       descending: bool = True) -> list[ExperimentResult]:
+                       descending: bool = True,
+                       read_only: bool = False) -> list[ExperimentResult]:
     """Metrics straight from the stored runs; nothing is recomputed."""
-    with _repository(repository_path) as repository:
+    with _repository(repository_path, read_only) as repository:
         row = repository.load_experiment(str(experiment_id))
         if row is None:
             raise ExperimentNotFound(f"找不到實驗: {experiment_id}")

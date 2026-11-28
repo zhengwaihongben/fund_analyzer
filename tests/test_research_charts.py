@@ -62,6 +62,14 @@ class ScatterTests(unittest.TestCase):
         self.assertEqual(series.missing_count, 0)
         self.assertIsNone(series.points[0].y)
 
+    def test_skipped_variants_are_counted_separately(self) -> None:
+        series = charts.experiment_scatter(
+            [_result(1, metrics={"sharpe": 1.0}), _result(2, status="skipped")],
+            axis="drift_threshold", metric="sharpe")
+        self.assertEqual(series.failed_count, 0)
+        self.assertEqual(series.missing_count, 0)
+        self.assertEqual(series.skipped_count, 1)
+
     def test_numeric_axes_keep_their_values(self) -> None:
         results = [_result(1, metrics={"sharpe": 1.0},
                            params={"drift_threshold": 0.05}),
@@ -134,6 +142,23 @@ class HeatmapTests(unittest.TestCase):
         cell = grid.cells[0]
         self.assertAlmostEqual(cell.value, 2.0)
         self.assertEqual(cell.variants, (1, 2))
+
+    def test_a_failed_variant_in_a_filled_cell_is_still_counted(self) -> None:
+        results = [
+            _result(1, metrics={"sharpe": 1.0},
+                    params={"drift_threshold": 0.0, "rebalance_frequency": "daily"}),
+            _result(2, status="failed",
+                    params={"drift_threshold": 0.0, "rebalance_frequency": "daily"}),
+            _result(3, metrics={},
+                    params={"drift_threshold": 0.0, "rebalance_frequency": "daily"}),
+        ]
+        grid = charts.experiment_heatmap(results, x_axis="drift_threshold",
+                                        y_axis="rebalance_frequency", metric="sharpe")
+        cell = grid.cells[0]
+        self.assertAlmostEqual(cell.value, 1.0)
+        self.assertEqual(cell.variants, (1, 2, 3))
+        self.assertEqual(cell.failed_count, 1)
+        self.assertEqual(cell.missing_count, 1)
 
     def test_axis_values_are_sorted(self) -> None:
         grid = charts.experiment_heatmap(self._results(), x_axis="drift_threshold",

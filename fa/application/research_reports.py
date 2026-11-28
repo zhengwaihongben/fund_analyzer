@@ -1,14 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Report export for G5 (application layer).
+"""Read-only report export for G5 (application layer).
 
-Reads one experiment or validation study, renders the Markdown with the pure
-reporters and writes it under ``output/research``.  Nothing is recomputed and
-no database row is written.
+Reads one experiment or validation study through **read-only** connections,
+renders the Markdown with the pure reporters and writes it under
+``output/research``.  Nothing is recomputed, no database row is written, and an
+outdated database raises ``DatabaseUpgradeRequired`` instead of being migrated
+by a viewer.
 """
 from __future__ import annotations
 
 import json
-from datetime import timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Mapping
@@ -28,8 +29,10 @@ class ResearchReportError(ValueError):
 
 
 def _repository(path: str | Path | None) -> Repository:
-    target = Path(path) if path is not None else experiment_service.DEFAULT_DATABASE
-    return Repository(target)
+    if path is None:
+        raise ResearchReportError(
+            "匯出研究報告需要明確指定資料庫路徑（不接受隱含的預設資料庫）。")
+    return Repository(Path(path), read_only=True)
 
 
 def _target(target_dir: str | Path | None) -> Path:
@@ -63,8 +66,8 @@ def _version_rows(strategy_id: str | None,
     if not strategy_id:
         return ()
     try:
-        return tuple(strategy_service.list_versions(strategy_id,
-                                                    repository_path=repository_path))
+        return tuple(strategy_service.list_versions(
+            strategy_id, repository_path=repository_path, read_only=True))
     except Exception:  # pragma: no cover - a missing strategy must not break export
         return ()
 
@@ -74,6 +77,7 @@ def export_experiment_report(experiment_id: str, *,
                              target_dir: str | Path | None = None) -> Path:
     """Write ``output/research/experiment_<id>.md`` and return the path."""
     repository = _repository(repository_path)
+    path = Path(repository_path)
     try:
         row = repository.load_experiment(str(experiment_id))
         if row is None:
@@ -90,10 +94,10 @@ def export_experiment_report(experiment_id: str, *,
             if runtime is None:
                 runtime = _runtime_from_spec_json(raw)
         experiment = experiment_service.get_experiment(
-            str(experiment_id), repository_path=repository_path)
+            str(experiment_id), repository_path=path, read_only=True)
         results = experiment_service.experiment_results(
-            str(experiment_id), repository_path=repository_path)
-        versions = _version_rows(experiment.base_strategy_id, repository_path)
+            str(experiment_id), repository_path=path, read_only=True)
+        versions = _version_rows(experiment.base_strategy_id, path)
     finally:
         repository.close()
 
@@ -104,11 +108,17 @@ def export_experiment_report(experiment_id: str, *,
 
 
 def export_validation_report(study_id: str, *,
-                             repository_path: str | Path | None = None,
-                             target_dir: str | Path | None = None,
-                             include_sensitivity: bool = True) -> Path:
-    """Write ``output/research/study_<id>.md`` and return the path."""
+                            repository_path: str | Path | None = None,
+                            target_dir: str | Path | None = None,
+                            sensitivity_experiment_id: str | None = None) -> Path:
+    """Write ``output/research/study_<id>.md`` and return the path.
+
+    The sensitivity section is only rendered when the caller names the
+    experiment explicitly; guessing by ``base_strategy_id`` could attach the
+    wrong sweep to the study.
+    """
     repository = _repository(repository_path)
+    path = Path(repository_path)
     try:
         row = repository.load_validation_study(str(study_id))
         if row is None:
@@ -117,28 +127,27 @@ def export_validation_report(study_id: str, *,
         for fold_row in repository.list_validation_folds(str(study_id)):
             runtime = runtime or _runtime_from_spec_json(fold_row.get("spec_json"))
         study = validation_service.get_validation_study(
-            str(study_id), repository_path=repository_path)
+            str(study_id), repository_path=path, read_only=True)
         folds = validation_service.fold_results(
-            str(study_id), repository_path=repository_path)
+            str(study_id), repository_path=path, read_only=True)
         summary = validation_service.validation_summary(
-            str(study_id), repository_path=repository_path)
+            str(study_id), repository_path=path, read_only=True)
         significance = validation_service.significance_report(
-            str(study_id), repository_path=repository_path)
-        versions = _version_rows(study.base_strategy_id, repository_path)
+            str(study_id), repository_path=path, read_only=True)
+        versions = _version_rows(study.base_strategy_id, path)
     finally:
         repository.close()
 
     sensitivity = None
-    if include_sensitivity:
+    if sensitivity_experiment_id:
         try:
-            targets = [item for item in experiment_service.list_experiments(
-                repository_path=repository_path, limit=50)
-                if getattr(item, "base_strategy_id", None) == study.base_strategy_id]
-            if targets:
-                sensitivity = validation_service.sensitivity_report(
-                    targets[0].experiment_id, repository_path=repository_path)
-        except Exception:  # pragma: no cover - sensitivity is optional
-            sensitivity = None
+            sensitivity = validation_service.sensitivity_report(
+                str(sensitivity_experiment_id), repository_path=path,
+                read_only=True)
+        except (experiment_service.ExperimentNotFound,
+                validation_service.ValidationError) as exc:
+            raise ResearchReportError(
+                f"找不到敏感度實驗: {sensitivity_experiment_id}（{exc}）") from exc
 
     text = report_renderer.render_validation_report(
         study, folds=tuple(folds), summary=summary,

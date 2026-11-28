@@ -186,7 +186,7 @@ class ValidationReportTests(unittest.TestCase):
 
     def test_no_sensitivity_says_so(self) -> None:
         text = self._render()
-        self.assertIn("未連結敏感度分析。", text)
+        self.assertIn("未連結敏感度實驗。", text)
 
     def test_report_ends_with_a_newline(self) -> None:
         text = self._render()

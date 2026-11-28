@@ -34,23 +34,64 @@ class DatabaseError(RuntimeError):
     """Raised when the database cannot be opened, migrated or written."""
 
 
+class DatabaseUpgradeRequired(DatabaseError):
+    """The file on disk is older than this build's schema.
+
+    Read-only callers must never migrate: an old file is reported instead, so a
+    viewer cannot silently rewrite (and half-upgrade) a user's database.
+    """
+
+
 def default_db_path() -> Path:
     return Path(DEFAULT_DB_PATH)
 
 
-def connect(path: str | Path | None = None) -> sqlite3.Connection:
-    """Open (and migrate) the database, returning a ready connection."""
+def connect(path: str | Path | None = None, *, read_only: bool = False
+            ) -> sqlite3.Connection:
+    """Open the database, returning a ready connection.
+
+    ``read_only=True`` never runs a migration and refuses a path-less call: the
+    caller must name the file it wants to inspect.  Writes are then blocked by
+    ``PRAGMA query_only`` and an outdated file raises
+    :class:`DatabaseUpgradeRequired` instead of being upgraded behind the user's
+    back.
+    """
+    if read_only and not path:
+        raise DatabaseError("唯讀連線需要明確的資料庫路徑")
     db_path = Path(path) if path else default_db_path()
-    db_path.parent.mkdir(parents=True, exist_ok=True)
+    if read_only and not db_path.exists():
+        raise DatabaseError(f"找不到資料庫：{db_path}")
+    if not read_only:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         conn = sqlite3.connect(str(db_path))
     except sqlite3.Error as exc:  # pragma: no cover - filesystem failure
         raise DatabaseError(f"無法開啟資料庫 {db_path}: {exc}") from exc
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    if read_only:
+        version = _stored_version(conn)
+        if version < SCHEMA_VERSION:
+            conn.close()
+            raise DatabaseUpgradeRequired(
+                f"此資料庫尚未升級（目前 schema {version}，需要 {SCHEMA_VERSION}）："
+                f"{db_path}。唯讀檢視不會自動遷移，請先以可寫模式開啟或執行升級。")
+        conn.execute("PRAGMA query_only = ON")
+        return conn
     conn.execute("PRAGMA journal_mode = WAL")
     initialise(conn)
     return conn
+
+
+def _stored_version(conn: sqlite3.Connection) -> int:
+    """Version already on disk; 0 when the schema table has not been created."""
+    row = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'"
+    ).fetchone()
+    if row is None:
+        return 0
+    value = conn.execute("SELECT MAX(version) AS v FROM schema_version").fetchone()
+    return int(value["v"]) if value and value["v"] is not None else 0
 
 
 def _current_version(conn: sqlite3.Connection) -> int:

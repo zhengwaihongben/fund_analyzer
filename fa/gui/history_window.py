@@ -314,7 +314,7 @@ class HistoryWindow(tk.Toplevel):
         self.minsize(900, 560)
         self._on_close = on_close
         self._closed = False
-        self.repository_path = str(repository_path) if repository_path else None
+        self.repository_path = self._resolve_path(repository_path)
         self.save_dir = str(save_dir) if save_dir else None
         self._comparison_window = None
 
@@ -344,6 +344,14 @@ class HistoryWindow(tk.Toplevel):
             return
         self.estimation_pane.refresh()
         self.backtest_pane.refresh()
+
+    @staticmethod
+    def _resolve_path(repository_path: Any) -> str:
+        """An explicit path wins; otherwise name the application database."""
+        if repository_path:
+            return str(repository_path)
+        from fa.application import backtesting as backtesting_service
+        return str(backtesting_service.DEFAULT_DATABASE)
 
     # -- comparison (F7) ---------------------------------------------------
     def _compare_selected(self, indices) -> None:
@@ -375,7 +383,7 @@ class HistoryWindow(tk.Toplevel):
         # service use REPORTS_DIR (output/reports) instead of the fund folder.
         window = RunComparisonWindow(
             self, comparison, on_close=self._on_comparison_closed,
-            target_dir=None)
+            target_dir=None, repository_path=self.repository_path)
         self._comparison_window = window
         pane.status_var.set("已開啟比較視窗")
 

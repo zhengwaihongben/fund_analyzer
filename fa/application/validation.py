@@ -292,8 +292,9 @@ def _target(path: str | Path | None) -> Path:
 
 
 @contextmanager
-def _repository(path: str | Path | None) -> Iterator[Repository]:
-    repository = Repository(_target(path))
+def _repository(path: str | Path | None,
+                read_only: bool = False) -> Iterator[Repository]:
+    repository = Repository(_target(path), read_only=read_only)
     try:
         yield repository
     finally:
@@ -580,9 +581,10 @@ def _config_payload(config: WalkForwardConfig) -> dict[str, Any]:
 
 
 def get_validation_study(study_id: str, *,
-                         repository_path: str | Path | None = None
+                         repository_path: str | Path | None = None,
+                         read_only: bool = False
                          ) -> ValidationStudy:
-    with _repository(repository_path) as repository:
+    with _repository(repository_path, read_only) as repository:
         row = repository.load_validation_study(study_id)
     if row is None:
         raise ValidationNotFound(f"找不到驗證研究：{study_id}")
@@ -590,8 +592,9 @@ def get_validation_study(study_id: str, *,
 
 
 def list_validation_studies(*, repository_path: str | Path | None = None,
-                            limit: int = 50) -> list[ValidationStudy]:
-    with _repository(repository_path) as repository:
+                            limit: int = 50,
+                            read_only: bool = False) -> list[ValidationStudy]:
+    with _repository(repository_path, read_only) as repository:
         rows = repository.list_validation_studies(limit=limit)
     return [_study_from_row(row) for row in rows]
 
@@ -1049,26 +1052,31 @@ def cancel_validation_study(study_id: str, *,
 
 
 def fold_results(study_id: str, *,
-                 repository_path: str | Path | None = None
+                 repository_path: str | Path | None = None,
+                 read_only: bool = False
                  ) -> list[FoldResult]:
-    with _repository(repository_path) as repository:
+    with _repository(repository_path, read_only) as repository:
         rows = repository.list_validation_folds(study_id)
     return [_fold_payload(row) for row in rows]
 
 
 def trial_results(study_id: str, fold_no: int | None = None, *,
-                  repository_path: str | Path | None = None
+                  repository_path: str | Path | None = None,
+                  read_only: bool = False
                   ) -> list[TrialResult]:
-    with _repository(repository_path) as repository:
+    with _repository(repository_path, read_only) as repository:
         rows = repository.list_validation_trials(study_id, fold_no)
     return [_trial_payload(row) for row in rows]
 
 
 def validation_summary(study_id: str, *,
-                       repository_path: str | Path | None = None
+                       repository_path: str | Path | None = None,
+                       read_only: bool = False
                        ) -> ValidationSummary:
-    study = get_validation_study(study_id, repository_path=repository_path)
-    folds = fold_results(study_id, repository_path=repository_path)
+    study = get_validation_study(study_id, repository_path=repository_path,
+                                 read_only=read_only)
+    folds = fold_results(study_id, repository_path=repository_path,
+                         read_only=read_only)
     metric = study.config.selection_metric
     values = [_value(fold.oos_metrics, metric) for fold in folds]
     values = [value for value in values if value is not None]
@@ -1116,9 +1124,11 @@ def validation_summary(study_id: str, *,
 
 
 def significance_report(study_id: str, *,
-                        repository_path: str | Path | None = None
+                        repository_path: str | Path | None = None,
+                        read_only: bool = False
                         ) -> list[SignificanceResult]:
-    folds = fold_results(study_id, repository_path=repository_path)
+    folds = fold_results(study_id, repository_path=repository_path,
+                         read_only=read_only)
     out: list[SignificanceResult] = []
     for fold in folds:
         payload = fold.significance
@@ -1140,12 +1150,13 @@ def significance_report(study_id: str, *,
 
 
 def sensitivity_report(experiment_id: str, *, metric: str | None = None,
-                       repository_path: str | Path | None = None
+                       repository_path: str | Path | None = None,
+                       read_only: bool = False
                        ) -> SensitivityReport:
     experiment = experiment_service.get_experiment(
-        experiment_id, repository_path=repository_path)
+        experiment_id, repository_path=repository_path, read_only=read_only)
     results = experiment_service.experiment_results(
-        experiment_id, repository_path=repository_path)
+        experiment_id, repository_path=repository_path, read_only=read_only)
     chosen = metric or experiment.selection_metric
     values = [_value(result.metrics, chosen) for result in results
               if result.metrics]

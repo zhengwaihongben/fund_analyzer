@@ -214,11 +214,15 @@ class RunComparisonWindow(tk.Toplevel):
             return self._runs
         identity = self.comparison.identity
         from fa.application import backtesting as backtesting_service
+        if self.repository_path is None:
+            self.curves_note.set(
+                "比較視窗需要明確的資料庫路徑，因此無法載入權益曲線。")
+            return (None, None)
         try:
             left = backtesting_service.load_run(
-                identity.left_run_id, self.repository_path)
+                identity.left_run_id, self.repository_path, read_only=True)
             right = backtesting_service.load_run(
-                identity.right_run_id, self.repository_path)
+                identity.right_run_id, self.repository_path, read_only=True)
         except Exception as exc:  # noqa: BLE001 - status line only
             self.curves_note.set(f"無法載入完整權益資料：{exc}")
             return (None, None)

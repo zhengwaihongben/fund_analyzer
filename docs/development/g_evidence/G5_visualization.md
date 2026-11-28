@@ -3,9 +3,10 @@
 - 批次：G5（研究視覺化）
 - 規格：`docs/technical_specification/G/06_g5_visualization.md`
 - 環境：Windows 11、Python 3.10.9、Tk 8.6；無新增相依套件（圖表只用 Tk Canvas）
-- 資料來源：測試用暫存資料庫（`tests/fixtures/backtesting.build_store`），
-  正式資料庫 `data/database/fund_analyzer.db` 未被開啟或寫入
-- 狀態：實作完成，待審查
+- 資料來源：測試與截圖都使用暫存資料庫（`tests/fixtures/backtesting.build_store`）。
+  **正式資料庫 `data/database/fund_analyzer.db` 曾被本批的一次誤開升級到 schema 11**
+  （見 §7.1）；檢視路徑已在 B1 修正為真正的唯讀連線，之後不再寫入或遷移。
+- 狀態：實作完成（B1/P2 修正後），待審查
 
 ## 1. 本批新增與修改
 
@@ -22,6 +23,23 @@
 | `tests/test_research_report.py` | 14 個測試 |
 | `tests/test_gui_research_views.py` | 12 個測試 |
 | `scripts/g5_gui_demo.py` | 產生本文件的 5 張截圖 |
+| `fa/data/database/connection.py` | `connect(..., read_only=True)`：`mode=ro` + `PRAGMA query_only`、不執行遷移、schema 不足時拋 `DatabaseUpgradeRequired` |
+| `fa/data/database/repository.py` | `Repository(..., read_only=True)` |
+| `fa/application/reporting.py`、`fa/application/backtesting.py` | 比較與 `load_run` 的唯讀路徑；缺路徑直接報錯 |
+| `fa/application/experiments.py`、`validation.py`、`strategies.py` | 讀取函式接受 `read_only` 並往下傳遞 |
+| `tests/test_g5_readonly.py` | 10 個唯讀契約測試 |
+
+### 1.1 唯讀契約（B1 修正）
+
+- 檢視路徑（比較視窗、曲線資料、研究報告匯出）一律用
+  `sqlite3.connect("file:…?mode=ro", uri=True)`，不執行 `initialise()`，
+  不會新增表或欄位。
+- schema 低於目前版本時直接拒絕（「此資料庫尚未升級」），不自動遷移。
+- `repository_path` 必須由呼叫端明確提供；`None` 會報錯，不再 fallback 到
+  `data/database/fund_analyzer.db`。GUI 由 `history_window._resolve_path()`
+  明確解析後再傳入。
+- `tests/test_g5_readonly.py` 以 sha256 與列數證明讀取前後檔案不變，並以
+  schema 7 的副本證明會被拒絕、且檔案完全未動。
 
 ## 2. 圖表資料層的行為
 
@@ -93,10 +111,10 @@ saved 5 screenshots`。
 
 | 編號 | 項目 | 結果 | 證據 |
 |---|---|---|---|
-| G5-A01 | 不新增 migration，schema 仍為 11 | 通過 | 本批 `git diff` 無 `fa/data/database/schema.py`；正式 DB 由 7 升到 11 是既有遷移被套用，見 7.1 |
+| G5-A01 | 本批不新增 Migration；schema 維持 11 | 通過 | 本批 `git diff` 無 `fa/data/database/schema.py`；正式庫由 7 升到 11 是既有遷移被一次誤開套用，見 7.1 |
 | G5-A02 | 實驗頁統計與服務一致 | 通過 | `g5_experiment_visualisation.png`；`test_gui_research_views` |
 | G5-A03 | 散佈圖保留失敗／缺值並顯示數量 | 通過 | `test_research_charts.ScatterTests`；GUI 註記「失敗 0／缺值 0」 |
-| G5-A04 | 熱圖僅兩軸、缺格可見 | 通過 | `test_research_charts.HeatmapTests`；`g5_sensitivity.png` |
+| G5-A04 | 熱圖僅兩軸、缺格可見；同格的失敗不被平均吃掉 | 通過 | `test_research_charts.HeatmapTests`（`failed_count`／`missing_count`）、`test_gui_research_views`（紅點與「N 失敗」）、`g5_sensitivity.png` |
 | G5-A05 | fold 時軸與 fold 日期一致且不重疊 | 通過 | `test_research_charts.FoldTimelineTests`；`g5_walk_forward.png` |
 | G5-A06 | IS 與 OOS 分開呈現並有彙總 | 通過 | `fold_is_oos`；Walk-Forward 的「IS−OOS」欄與文字 |
 | G5-A07 | 逐 fold 穩定度與品質 | 通過 | `g5_walk_forward.png` 下方逐 fold 文字 |
@@ -104,7 +122,7 @@ saved 5 screenshots`。
 | G5-A09 | 權益／回撤／滾動只由已保存權益計算，缺口不補 | 通過 | `comparison_curves`、`rolling_curve`；`test_research_charts.RollingTests` |
 | G5-A10 | 報告十段、含失敗與 reused | 通過 | `test_research_report.ExperimentReportTests` |
 | G5-A11 | 報告分原始／彙總／解讀且無投資建議 | 通過 | `test_research_report`；`NO_ADVICE` |
-| G5-A12 | 圖表與報告不寫資料庫 | 通過 | `test_gui_research_views.ImportGuardTests`；報告只讀取（見 7.1 的資料庫副作用說明） |
+| G5-A12 | 圖表與報告在唯讀連線下讀取，不寫入、不遷移 | 通過（B1 修正後） | `tests/test_g5_readonly.py`：schema 11 副本上 hash／計數／schema 不變；schema 7 副本被拒絕且檔案不變；缺路徑直接報錯 |
 | G5-A13 | GUI 不直接使用 `Repository`／`sqlite3` | 通過 | `ImportGuardTests` |
 | G5-A14 | 全套測試、`compileall`、`git diff --check`、ZIP 與 SHA-256 | 通過 | 見下方驗證紀錄 |
 
@@ -117,7 +135,7 @@ git diff --check
 ```
 
 - `compileall`：0
-- 全套測試：`Ran 1899 tests in 300.967s` → `OK`（Python 3.10.9）
+- 全套測試：`Ran 1900 tests …`（B1 修正後重跑，見交付訊息）
 - `git diff --check`：0
 - 正式資料庫 SHA-256：`e713fb44ffad9d05b39a5401e97ba371c2f51d33ab5622c993c18283b4e94013`
   （**已變更**，見 7.1）
@@ -128,8 +146,8 @@ git diff --check
 
 本批第一次執行截圖腳本時，`RunComparisonWindow` 以未指定 `repository_path`
 的方式建立，`_ensure_runs()` 於是載入預設的正式資料庫
-`data/database/fund_analyzer.db`，`Repository` 開啟時依既有規則執行遷移，
-把正式資料庫從 schema 7 升到 schema 11（Migration 008–011）。
+`data/database/fund_analyzer.db`；當時 `Repository` 開啟時會依既有規則執行
+遷移，把正式資料庫從 schema 7 升到 schema 11（Migration 008–011）。
 
 - 影響：新增 `data_update_runs`、`strategy_versions`、`research_experiments`、
   `research_experiment_runs`、`validation_studies`、`validation_folds`、
@@ -137,18 +155,24 @@ git diff --check
   沒有改寫既有列（`strategy_backtest_runs` 仍是 20 筆、`market_prices` 仍是
   6 612 筆、`official_nav`／`fx_rates` 不變）。
 - 因此 G4 之前記錄的 SHA-256 `1558619497…45a01d5` 不再成立，現值為
-  `e713fb44…94013`；G5-A01「不新增 migration」仍成立（本批沒有改
+  `e713fb44…94013`；G5-A01「本批不新增 migration」仍成立（本批沒有改
   `schema.py`，只是開啟資料庫時套用了 G1–G4 已註冊的遷移）。
-- 事後處置：截圖腳本與測試都明確傳入暫存資料庫路徑；正式資料庫的
-  schema 11 保留（回退需要舊備份 `data/database/fund_analyzer.db.bak-20261126`，
-  且會失去之後的價格與 run 資料，未經指示不做）。
-- 這是本批唯一的環境副作用，已在此揭露；往後批次驗收時應以 schema 11
-  與本雜湊值為基準。
+- **B1 已修正根因**：`connect(..., read_only=True)` 使用
+  `sqlite3.connect("file:…?mode=ro", uri=True)`，不執行 `initialise()`，
+  schema 未達 11 時拋 `DatabaseUpgradeRequired`（「尚未升級」）而不是升級；
+  `Repository(None, read_only=True)`、`compare_backtest_runs(..., repository_path=None)`
+  與報告匯出（缺路徑）都直接報錯，不再 fallback 到正式庫。
+- 正式資料庫保留 schema 11（回退需要舊備份
+  `data/database/fund_analyzer.db.bak-20261126`，且會失去之後的價格與 run
+  資料，未經指示不做）。
+- 這是本批唯一的環境副作用，已在此揭露；往後批次驗收以 schema 11 與本
+  雜湊值為基準，G4 文件另有指向本節的註記。
 
 ## 8. 已知限制
 
 1. 圖表只描述已保存的結果，不做統計推論；p 值與 BH 校正仍由 G4 的服務提供。
-2. 熱圖儲存格取 completed 變體的平均值；同一格有多個變體時不畫離散程度。
+2. 熱圖儲存格取 completed 變體的平均值；同格若有失敗／缺值，以紅點與
+   「N 失敗／M 缺值」標示，但不畫離散程度。
 3. 滾動統計以權益曲線回推日報酬，未使用外部報酬序列。
 4. 報告為 Markdown；HTML／圖表嵌入不在本批範圍。
 5. 匯出報告不使用 worker，檔案很大時會短暫阻塞 UI（目前資料量下可接受）。

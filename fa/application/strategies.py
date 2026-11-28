@@ -221,8 +221,9 @@ def _decode(strategy_id: str, spec_json: Any) -> StrategySpec:
 
 
 @contextmanager
-def _repository(repository_path: str | Path | None) -> Iterator[Repository]:
-    repository = Repository(repository_path)
+def _repository(repository_path: str | Path | None,
+                read_only: bool = False) -> Iterator[Repository]:
+    repository = Repository(repository_path, read_only=read_only)
     try:
         yield repository
     finally:
@@ -451,10 +452,11 @@ def restore_version(version_id: str, *, note: str | None = None,
 
 
 def list_versions(strategy_id: str, *,
-                  repository_path: str | Path | None = None) -> list[StrategyVersion]:
+                  repository_path: str | Path | None = None,
+                  read_only: bool = False) -> list[StrategyVersion]:
     """Every version of one strategy, oldest first."""
     key = str(strategy_id or "").strip()
-    with _repository(repository_path) as repository:
+    with _repository(repository_path, read_only) as repository:
         rows = repository.list_strategy_versions(key)
         return [
             _version(row["version_id"], row["strategy_id"], row["version_no"],

@@ -3,7 +3,9 @@
 日期：2026-11-27
 對應規格：`docs/technical_specification/G/05_g4_validation.md`
 生產資料庫：`data/database/fund_analyzer.db`（schema 7，SHA-256
-`155861949793ac4c8b19865e1a2ceda9b0a6dcb7bfdca542999a066ba45a01d5`，本批未寫入）
+`155861949793ac4c8b19865e1a2ceda9b0a6dcb7bfdca542999a066ba45a01d5`，本批未寫入；
+此雜湊是 G4 當時的值。G5 批次曾誤開一次而升到 schema 11，
+現值見 `docs/development/g_evidence/G5_visualization.md` §7.1）
 
 ## 1. 環境
 

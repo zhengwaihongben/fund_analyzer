@@ -5,6 +5,7 @@ from __future__ import annotations
 from fa.data.database.connection import (
     DEFAULT_DB_PATH,
     DatabaseError,
+    DatabaseUpgradeRequired,
     connect,
     default_db_path,
     initialise,
@@ -16,6 +17,7 @@ from fa.data.database.schema import MIGRATIONS, SCHEMA_VERSION
 __all__ = [
     "DEFAULT_DB_PATH",
     "DatabaseError",
+    "DatabaseUpgradeRequired",
     "connect",
     "default_db_path",
     "initialise",

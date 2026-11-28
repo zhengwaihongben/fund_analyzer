@@ -149,9 +149,12 @@ def snapshot_id_for(fund_code: str, quarter: str) -> str:
 class Repository:
     """Storage facade over the V2 SQLite schema."""
 
-    def __init__(self, path: str | Path | None = None, conn: sqlite3.Connection | None = None):
-        self._conn = conn if conn is not None else connect(path)
+    def __init__(self, path: str | Path | None = None,
+                 conn: sqlite3.Connection | None = None, *,
+                 read_only: bool = False):
+        self._conn = conn if conn is not None else connect(path, read_only=read_only)
         self._owns_conn = conn is None
+        self._read_only = conn is not None or read_only
 
     # -- lifecycle -------------------------------------------------------------
     def close(self) -> None:
