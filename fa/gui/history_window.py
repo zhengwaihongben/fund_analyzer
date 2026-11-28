@@ -347,7 +347,11 @@ class HistoryWindow(tk.Toplevel):
 
     @staticmethod
     def _resolve_path(repository_path: Any) -> str:
-        """An explicit path wins; otherwise name the application database."""
+        """An explicit path wins; otherwise this window views the default database.
+
+        The path is only ever handed to read-only callers, so naming the
+        application database here cannot upgrade it.
+        """
         if repository_path:
             return str(repository_path)
         from fa.application import backtesting as backtesting_service

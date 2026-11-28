@@ -15,7 +15,11 @@ from fa.application import research_reports
 from fa.application import strategies as strategy_service
 from fa.application import validation as validation_service
 from fa.backtesting.models import Weighting
-from fa.data.database.connection import DatabaseError, DatabaseUpgradeRequired
+from fa.data.database.connection import (
+    DatabaseError,
+    DatabaseUpgradeRequired,
+    _read_only_uri,
+)
 from fa.data.database.repository import Repository
 from tests.fixtures.backtesting import build_store, make_spec
 
@@ -144,6 +148,33 @@ class ReadOnlyConnectionTests(_Case):
         self.assertIsNotNone(run)
         self.assertEqual(_digest(self.path), before)
         self.assertEqual(_counts(self.path), counts)
+
+    def test_an_os_read_only_file_can_still_be_read(self) -> None:
+        """Proves the OS-level ``mode=ro`` open, not just ``query_only``.
+
+        The copy is stripped of its write permission first; a connection opened
+        read-write (or one that needs a ``-shm``) would fail here.
+        """
+        read_only_copy = self.path.parent / "readonly_copy.db"
+        read_only_copy.write_bytes(self.path.read_bytes())
+        _checkpoint(read_only_copy)
+        mode = read_only_copy.stat().st_mode
+        read_only_copy.chmod(mode & ~0o222)
+        try:
+            repository = Repository(read_only_copy, read_only=True)
+            try:
+                run = repository.load_backtest_run(self.left.run_id)
+            finally:
+                repository.close()
+            self.assertIsNotNone(run)
+            with self.assertRaises(sqlite3.OperationalError):
+                write = sqlite3.connect(_read_only_uri(read_only_copy), uri=True)
+                try:
+                    write.execute("CREATE TABLE should_fail (x INTEGER)")
+                finally:
+                    write.close()
+        finally:
+            read_only_copy.chmod(mode)
 
 
 class ComparisonTests(_Case):

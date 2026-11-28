@@ -64,7 +64,7 @@ G5 只做「已保存資料的呈現」，不做任何回測或統計重算。
 
 檢視與匯出只准讀，不准升級或寫入：
 
-- 連線一律 `sqlite3.connect("file:…?mode=ro", uri=True)` + `PRAGMA query_only = ON`（`fa/data/database/connection.py::connect(read_only=True)`），不呼叫 `initialise()`。
+- 連線一律 `sqlite3.connect("file:…?mode=ro", uri=True)`（OS 層唯讀；路徑經 `urllib.parse.quote`，WAL 無法建立 `-shm` 時退回 `mode=ro&immutable=1`），並以 `PRAGMA query_only = ON` 作第二道防線（`fa/data/database/connection.py::connect(read_only=True)`），不呼叫 `initialise()`。
 - schema 低於目前版本時拋 `DatabaseUpgradeRequired`（「此資料庫尚未升級…」），不自動遷移。
 - `repository_path` 必須由呼叫端提供；`None` 直接報錯（`compare_backtest_runs` 的 `ValueError`、匯出的 `ResearchReportError`、GUI 的「需要明確的資料庫路徑」），不得 fallback 到正式資料庫。
 - 比較視窗、曲線資料與報告匯出都在單一唯讀 `Repository` 上完成，`finally` 關閉。

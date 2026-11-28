@@ -15,6 +15,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable
+from urllib.parse import quote
 
 from fa.config import PROJECT_ROOT
 from fa.data.database.schema import (
@@ -50,11 +51,12 @@ def connect(path: str | Path | None = None, *, read_only: bool = False
             ) -> sqlite3.Connection:
     """Open the database, returning a ready connection.
 
-    ``read_only=True`` never runs a migration and refuses a path-less call: the
-    caller must name the file it wants to inspect.  Writes are then blocked by
-    ``PRAGMA query_only`` and an outdated file raises
+    ``read_only=True`` opens the file with ``mode=ro`` (SQLite URI), so the
+    operating system — not just a pragma — refuses writes.  It never runs a
+    migration and refuses a path-less call: the caller must name the file it
+    wants to inspect.  An outdated file raises
     :class:`DatabaseUpgradeRequired` instead of being upgraded behind the user's
-    back.
+    back.  ``PRAGMA query_only`` is kept as a second line of defence.
     """
     if read_only and not path:
         raise DatabaseError("唯讀連線需要明確的資料庫路徑")
@@ -64,7 +66,10 @@ def connect(path: str | Path | None = None, *, read_only: bool = False
     if not read_only:
         db_path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        conn = sqlite3.connect(str(db_path))
+        if read_only:
+            conn = _connect_read_only(db_path)
+        else:
+            conn = sqlite3.connect(str(db_path))
     except sqlite3.Error as exc:  # pragma: no cover - filesystem failure
         raise DatabaseError(f"無法開啟資料庫 {db_path}: {exc}") from exc
     conn.row_factory = sqlite3.Row
@@ -81,6 +86,25 @@ def connect(path: str | Path | None = None, *, read_only: bool = False
     conn.execute("PRAGMA journal_mode = WAL")
     initialise(conn)
     return conn
+
+
+def _read_only_uri(db_path: Path) -> str:
+    """SQLite URI that opens ``db_path`` with the OS-level read-only flag."""
+    quoted = quote(db_path.resolve().as_posix(), safe="/:")
+    return f"file:{quoted}?mode=ro"
+
+
+def _connect_read_only(db_path: Path) -> sqlite3.Connection:
+    """Open ``db_path`` via URI ``mode=ro``; fall back to ``immutable``.
+
+    A WAL database whose ``-shm`` cannot be created refuses a plain read-only
+    open; ``immutable=1`` reads the snapshot without locking.  Neither path can
+    write the file.
+    """
+    try:
+        return sqlite3.connect(_read_only_uri(db_path), uri=True)
+    except sqlite3.OperationalError:
+        return sqlite3.connect(_read_only_uri(db_path) + "&immutable=1", uri=True)
 
 
 def _stored_version(conn: sqlite3.Connection) -> int:

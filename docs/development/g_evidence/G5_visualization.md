@@ -27,19 +27,22 @@
 | `fa/data/database/repository.py` | `Repository(..., read_only=True)` |
 | `fa/application/reporting.py`、`fa/application/backtesting.py` | 比較與 `load_run` 的唯讀路徑；缺路徑直接報錯 |
 | `fa/application/experiments.py`、`validation.py`、`strategies.py` | 讀取函式接受 `read_only` 並往下傳遞 |
-| `tests/test_g5_readonly.py` | 10 個唯讀契約測試 |
+| `tests/test_g5_readonly.py` | 11 個唯讀契約測試（含 OS 層唯讀檔案） |
 
 ### 1.1 唯讀契約（B1 修正）
 
-- 檢視路徑（比較視窗、曲線資料、研究報告匯出）一律用
-  `sqlite3.connect("file:…?mode=ro", uri=True)`，不執行 `initialise()`，
-  不會新增表或欄位。
+- 檢視路徑（比較視窗、曲線資料、研究報告匯出）一律用真正的唯讀 URI
+  `sqlite3.connect("file:…?mode=ro", uri=True)`（路徑經 `urllib.parse.quote`；
+  WAL 資料庫若無法建立 `-shm`，退回 `mode=ro&immutable=1`），不執行
+  `initialise()`，不會新增表或欄位；`PRAGMA query_only` 只作第二道防線。
 - schema 低於目前版本時直接拒絕（「此資料庫尚未升級」），不自動遷移。
-- `repository_path` 必須由呼叫端明確提供；`None` 會報錯，不再 fallback 到
-  `data/database/fund_analyzer.db`。GUI 由 `history_window._resolve_path()`
-  明確解析後再傳入。
-- `tests/test_g5_readonly.py` 以 sha256 與列數證明讀取前後檔案不變，並以
-  schema 7 的副本證明會被拒絕、且檔案完全未動。
+- `repository_path` 必須由呼叫端明確提供；服務層與匯出收到 `None` 直接報錯，
+  不再 fallback 到 `data/database/fund_analyzer.db`。GUI 的 HistoryWindow 由
+  `history_window._resolve_path()` 明確指定「預設正式庫」後，再以唯讀方式傳給
+  比較視窗（因此仍不會開啟可寫連線）。
+- `tests/test_g5_readonly.py`（11 個測試）以 sha256 與列數證明讀取前後檔案不變、
+  以 schema 7 的副本證明會被拒絕且檔案未動，並把副本的寫入權限拿掉（OS 層
+  唯讀）後仍能讀取、寫入則被 SQLite 拒絕。
 
 ## 2. 圖表資料層的行為
 
@@ -111,7 +114,7 @@ saved 5 screenshots`。
 
 | 編號 | 項目 | 結果 | 證據 |
 |---|---|---|---|
-| G5-A01 | 本批不新增 Migration；schema 維持 11 | 通過 | 本批 `git diff` 無 `fa/data/database/schema.py`；正式庫由 7 升到 11 是既有遷移被一次誤開套用，見 7.1 |
+| G5-A01 | 本批不新增 Migration；正式庫目前為 11（一次誤開升級，見 §7.1） | 通過 | 本批 `git diff` 無 `fa/data/database/schema.py`；schema 11 來自 G1–G4 已註冊的遷移被套用 |
 | G5-A02 | 實驗頁統計與服務一致 | 通過 | `g5_experiment_visualisation.png`；`test_gui_research_views` |
 | G5-A03 | 散佈圖保留失敗／缺值並顯示數量 | 通過 | `test_research_charts.ScatterTests`；GUI 註記「失敗 0／缺值 0」 |
 | G5-A04 | 熱圖僅兩軸、缺格可見；同格的失敗不被平均吃掉 | 通過 | `test_research_charts.HeatmapTests`（`failed_count`／`missing_count`）、`test_gui_research_views`（紅點與「N 失敗」）、`g5_sensitivity.png` |
@@ -122,7 +125,7 @@ saved 5 screenshots`。
 | G5-A09 | 權益／回撤／滾動只由已保存權益計算，缺口不補 | 通過 | `comparison_curves`、`rolling_curve`；`test_research_charts.RollingTests` |
 | G5-A10 | 報告十段、含失敗與 reused | 通過 | `test_research_report.ExperimentReportTests` |
 | G5-A11 | 報告分原始／彙總／解讀且無投資建議 | 通過 | `test_research_report`；`NO_ADVICE` |
-| G5-A12 | 圖表與報告在唯讀連線下讀取，不寫入、不遷移 | 通過（B1 修正後） | `tests/test_g5_readonly.py`：schema 11 副本上 hash／計數／schema 不變；schema 7 副本被拒絕且檔案不變；缺路徑直接報錯 |
+| G5-A12 | 圖表與報告在唯讀連線下讀取，不寫入、不遷移 | 通過（B1 修正後） | `tests/test_g5_readonly.py`（11 個）：schema 11 副本上 hash／計數／schema 不變；schema 7 副本被拒絕且檔案不變；缺路徑直接報錯；OS 層唯讀檔案仍可讀、寫入被拒 |
 | G5-A13 | GUI 不直接使用 `Repository`／`sqlite3` | 通過 | `ImportGuardTests` |
 | G5-A14 | 全套測試、`compileall`、`git diff --check`、ZIP 與 SHA-256 | 通過 | 見下方驗證紀錄 |
 
@@ -135,7 +138,8 @@ git diff --check
 ```
 
 - `compileall`：0
-- 全套測試：`Ran 1912 tests in 455.766s` → `OK`（B1／P2 修正後重跑，Python 3.10.9）
+- 全套測試：`Ran 1913 tests in 285.678s` → `OK`，再一次 `Ran 1913 tests in 324.293s` → `OK`
+  （Python 3.10.9；B1 的 `mode=ro` 與 B2 的時序修正後連跑兩次全綠）
 - `git diff --check`：0
 - 正式資料庫 SHA-256：`e713fb44ffad9d05b39a5401e97ba371c2f51d33ab5622c993c18283b4e94013`
   （**已變更**，見 7.1）
@@ -167,6 +171,24 @@ git diff --check
   資料，未經指示不做）。
 - 這是本批唯一的環境副作用，已在此揭露；往後批次驗收以 schema 11 與本
   雜湊值為基準，G4 文件另有指向本節的註記。
+
+### 7.2 B1 的 `mode=ro` 與 B2 的時序失敗
+
+- 第一次修正只把 `read_only` 實作成「可寫開啟後 `PRAGMA query_only`」，與本文件
+  原本的 `mode=ro` 描述不符（審查發現）。現在 `connect(..., read_only=True)`
+  真正以 `sqlite3.connect("file:…?mode=ro", uri=True)` 開啟（路徑以
+  `urllib.parse.quote` 編碼；WAL 無法建立 `-shm` 時退回
+  `mode=ro&immutable=1`），`query_only` 只留作第二道防線。
+  `tests/test_g5_readonly.py::test_an_os_read_only_file_can_still_be_read`
+  把副本的寫入權限移除後仍能讀取，且同一 URI 上的 `CREATE TABLE` 被 SQLite
+  拒絕，證明是 OS 層唯讀而不是只靠 pragma。
+- 全量測試曾在 `tests/test_gui_data_management.py::WindowTests::
+  test_opening_the_window_never_downloads` 失敗一次（單獨跑會過）：測試只等到
+  「覆蓋列 ≥ 2」就斷言 `bridge.is_running` 為 False，但列可能在 worker 清除
+  running 旗標前就已填好。現在改為等待 `not bridge.is_running and not
+  window._pending` 再斷言，並保留「按鈕停用」的檢查。
+- 修正後連跑兩次全量：`Ran 1913 tests in 285.678s` → `OK`、
+  `Ran 1913 tests in 324.293s` → `OK`。
 
 ## 8. 已知限制
 

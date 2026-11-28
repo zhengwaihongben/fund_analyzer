@@ -178,7 +178,12 @@ class WindowTests(_TkCase):
             window = self.window()
             self._dates(window)
             self.assertTrue(self.pump(lambda: len(window.coverage_tree.get_children()) >= 2))
-            self.assertFalse(window.bridge.is_running or window.run_button.instate(["!disabled"]))
+            # The rows can be filled before the worker clears its running flag,
+            # so wait for the job to finish before judging the button.
+            self.assertTrue(self.pump(lambda: not window.bridge.is_running
+                                      and not window._pending))
+            self.assertFalse(window.bridge.is_running)
+            self.assertFalse(window.run_button.instate(["!disabled"]))
 
     def test_bad_dates_are_rejected_without_a_job(self) -> None:
         window = self.window()
