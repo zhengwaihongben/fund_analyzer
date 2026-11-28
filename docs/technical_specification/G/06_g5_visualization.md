@@ -83,9 +83,9 @@ G5 只做「已保存資料的呈現」，不做任何回測或統計重算。
 
 | 檔案 | 數量 | 內容 |
 |---|---|---|
-| `tests/test_research_charts.py` | 21 | 散點失敗/缺值、熱圖軸限制與格聚合、時間軸重疊、IS/OOS 缺值、比較前置條件、滾動窗口、格式化 |
+| `tests/test_research_charts.py` | 23 | 散點失敗/缺值、熱圖軸限制與格聚合、時間軸重疊、IS/OOS 缺值、比較前置條件、滾動窗口、格式化 |
 | `tests/test_research_report.py` | 14 | 十段與三段切分、缺段文字、失敗變體保留、顯著性方法/種子、insufficient_sample、位元組穩定 |
-| `tests/test_gui_research_views.py` | 12 | 三個視窗分頁、canvas 項目數、單軸提示、walk_text、八列風險表、匯入邊界 |
+| `tests/test_gui_research_views.py` | 13 | 三個視窗分頁、canvas 項目數、單軸提示、walk_text、八列風險表、匯入邊界 |
 
 ## 8. 驗收（G5-A01…A14）
 
@@ -102,7 +102,7 @@ G5 只做「已保存資料的呈現」，不做任何回測或統計重算。
 | A09 | 權益/回撤/滾動只由已存權益推導、缺口不補 | `ComparisonTests`、`RollingTests` |
 | A10 | 報告十段且含失敗與 reused | `ExperimentReportTests` |
 | A11 | 報告三段切分、無投資建議 | `test_each_section_has_three_parts`、`test_no_advice_or_best_claim` |
-| A12 | 圖表與報告不寫 DB | 匯出測試、production DB 雜湊不變 |
+| A12 | 圖表與報告只經唯讀連線讀取 | `tests/test_g5_readonly.py`：不寫入、不遷移、schema 不足直接拒絕 |
 | A13 | GUI 不直接觸及 Repository/sqlite3 | `ImportGuardTests` |
 | A14 | 全套測試、compileall、diff check、ZIP 與 SHA | 交付記錄 |
 

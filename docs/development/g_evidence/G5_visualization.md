@@ -19,9 +19,9 @@
 | `fa/gui/experiment_window.py` | 新增「視覺化」「敏感度」分頁與「匯出研究報告」 |
 | `fa/gui/validation_window.py` | 新增「Walk-Forward」分頁（時間軸、IS/OOS、逐 fold 穩定度）與匯出 |
 | `fa/gui/run_comparison_window.py` | 新增「曲線比較」「風險成本」分頁 |
-| `tests/test_research_charts.py` | 21 個測試 |
+| `tests/test_research_charts.py` | 23 個測試 |
 | `tests/test_research_report.py` | 14 個測試 |
-| `tests/test_gui_research_views.py` | 12 個測試 |
+| `tests/test_gui_research_views.py` | 13 個測試 |
 | `scripts/g5_gui_demo.py` | 產生本文件的 5 張截圖 |
 | `fa/data/database/connection.py` | `connect(..., read_only=True)`：`mode=ro` + `PRAGMA query_only`、不執行遷移、schema 不足時拋 `DatabaseUpgradeRequired` |
 | `fa/data/database/repository.py` | `Repository(..., read_only=True)` |
@@ -92,9 +92,9 @@ saved 5 screenshots`。
 
 | 模組 | 測試數 | 內容 |
 |---|---|---|
-| `tests/test_research_charts.py` | 21 | 散佈圖缺值／失敗計數、熱圖軸限制與缺格、時間軸排序與重疊拒絕、IS/OOS、共同交易日、幣別拒絕、滾動窗口 |
+| `tests/test_research_charts.py` | 23 | 散佈圖缺值／失敗計數、熱圖軸限制與缺格、時間軸排序與重疊拒絕、IS/OOS、共同交易日、幣別拒絕、滾動窗口 |
 | `tests/test_research_report.py` | 14 | 十段標題、三段拆分、缺資料句、失敗變體保留、IS−OOS、方法與 seed、樣本不足說明、重複輸出位元一致、無投資建議 |
-| `tests/test_gui_research_views.py` | 12 | 三個新分頁、Canvas 有內容、單軸提示、Walk-Forward 文字、風險成本 8 列、關閉清理、GUI 不直接匯入 `Repository`／`sqlite3` |
+| `tests/test_gui_research_views.py` | 13 | 三個新分頁、Canvas 有內容、單軸提示、Walk-Forward 文字、風險成本 8 列、關閉清理、GUI 不直接匯入 `Repository`／`sqlite3` |
 
 本批修正的實際缺陷（由測試抓出，非測試調整）：
 
@@ -135,7 +135,7 @@ git diff --check
 ```
 
 - `compileall`：0
-- 全套測試：`Ran 1900 tests …`（B1 修正後重跑，見交付訊息）
+- 全套測試：`Ran 1912 tests in 455.766s` → `OK`（B1／P2 修正後重跑，Python 3.10.9）
 - `git diff --check`：0
 - 正式資料庫 SHA-256：`e713fb44ffad9d05b39a5401e97ba371c2f51d33ab5622c993c18283b4e94013`
   （**已變更**，見 7.1）
