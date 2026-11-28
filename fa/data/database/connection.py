@@ -43,12 +43,21 @@ class DatabaseUpgradeRequired(DatabaseError):
     """
 
 
+class ReadOnlyWALUnavailable(DatabaseError):
+    """A non-empty WAL cannot be read safely without its shared-memory file.
+
+    Reading such a database through ``immutable=1`` would silently return the
+    last checkpointed snapshot, hiding committed rows.  The viewer refuses
+    instead, and asks the operator to checkpoint or upgrade first.
+    """
+
+
 def default_db_path() -> Path:
     return Path(DEFAULT_DB_PATH)
 
 
-def connect(path: str | Path | None = None, *, read_only: bool = False
-            ) -> sqlite3.Connection:
+def connect(path: str | Path | None = None, *, read_only: bool = False,
+            allow_old_schema: bool = False) -> sqlite3.Connection:
     """Open the database, returning a ready connection.
 
     ``read_only=True`` opens the file with ``mode=ro`` (SQLite URI), so the
@@ -76,11 +85,12 @@ def connect(path: str | Path | None = None, *, read_only: bool = False
     conn.execute("PRAGMA foreign_keys = ON")
     if read_only:
         version = _stored_version(conn)
-        if version < SCHEMA_VERSION:
+        if version < SCHEMA_VERSION and not allow_old_schema:
             conn.close()
             raise DatabaseUpgradeRequired(
                 f"此資料庫尚未升級（目前 schema {version}，需要 {SCHEMA_VERSION}）："
-                f"{db_path}。唯讀檢視不會自動遷移，請先以可寫模式開啟或執行升級。")
+                f"{db_path}。唯讀檢視不會自動遷移，請先執行 "
+                f"python scripts/upgrade_database.py --database \"{db_path}\" --yes")
         conn.execute("PRAGMA query_only = ON")
         return conn
     conn.execute("PRAGMA journal_mode = WAL")
@@ -94,16 +104,38 @@ def _read_only_uri(db_path: Path) -> str:
     return f"file:{quoted}?mode=ro"
 
 
-def _connect_read_only(db_path: Path) -> sqlite3.Connection:
-    """Open ``db_path`` via URI ``mode=ro``; fall back to ``immutable``.
+def _sidecar(db_path: Path, suffix: str) -> Path:
+    return Path(str(db_path) + suffix)
 
-    A WAL database whose ``-shm`` cannot be created refuses a plain read-only
-    open; ``immutable=1`` reads the snapshot without locking.  Neither path can
-    write the file.
+
+def _connect_read_only(db_path: Path) -> sqlite3.Connection:
+    """Open ``db_path`` read-only without ever writing it.
+
+    ``mode=ro`` lets SQLite read the WAL itself, but only while the shared
+    memory file exists.  A non-empty WAL without ``-shm`` is refused: the
+    ``immutable`` shortcut would return the last checkpointed snapshot and hide
+    committed rows.  Only when the WAL is absent or empty may a failed
+    ``mode=ro`` fall back to ``immutable=1``.
     """
+    wal = _sidecar(db_path, "-wal")
+    shm = _sidecar(db_path, "-shm")
+    wal_size = wal.stat().st_size if wal.exists() else 0
+    if wal_size > 0:
+        if not shm.exists():
+            raise ReadOnlyWALUnavailable(
+                "資料庫有未 checkpoint 的 WAL，但找不到 -shm；"
+                "唯讀檢視無法安全讀取最新資料。請先關閉寫入者或執行 "
+                f"python scripts/upgrade_database.py --database \"{db_path}\" --yes")
+        try:
+            return sqlite3.connect(_read_only_uri(db_path), uri=True)
+        except sqlite3.OperationalError as exc:
+            raise ReadOnlyWALUnavailable(
+                "資料庫有未 checkpoint 的 WAL，唯讀連線無法取得共享鎖；"
+                f"請先 checkpoint 後再試（{exc}）") from exc
     try:
         return sqlite3.connect(_read_only_uri(db_path), uri=True)
     except sqlite3.OperationalError:
+        log.warning("唯讀開啟改用 immutable=1（WAL 不存在或為空）：%s", db_path)
         return sqlite3.connect(_read_only_uri(db_path) + "&immutable=1", uri=True)
 
 

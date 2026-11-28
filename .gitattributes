@@ -23,3 +23,7 @@ fund_analyzer_G4_review.zip export-ignore
 docs/development/review_records/SHA256SUMS_G4.txt export-ignore
 fund_analyzer_G5_review.zip export-ignore
 docs/development/review_records/SHA256SUMS_G5.txt export-ignore
+dist/fund_analyzer_G6_review.zip export-ignore
+docs/development/review_records/SHA256SUMS_G6.txt export-ignore
+docs/development/g_evidence/G6/sample_bundle/** -text -diff
+docs/development/g_evidence/G6/bundle_manifest.json -text -diff

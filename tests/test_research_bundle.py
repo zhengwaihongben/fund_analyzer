@@ -1,0 +1,220 @@
+# -*- coding: utf-8 -*-
+"""G6-1: research bundles are self-describing and verifiable."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from fa.application import backtesting as backtesting_service
+from fa.application import experiments as experiment_service
+from fa.application import research_reports
+from fa.application import strategies as strategy_service
+from fa.application import validation as validation_service
+from fa.backtesting.models import Weighting
+from fa.data.database.repository import Repository
+from fa.reporting import research_bundle
+from tests.fixtures.backtesting import build_store, make_spec
+
+
+def _digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _checkpoint(path: Path) -> None:
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.commit()
+    finally:
+        conn.close()
+    for suffix in ("-wal", "-shm"):
+        side = Path(str(path) + suffix)
+        if side.exists():
+            side.unlink()
+
+
+class _Case(unittest.TestCase):
+    """A temporary database with a finished experiment and a finished study."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.base = Path(self._tmp.name)
+        self.path = self.base / "bundle.db"
+        self.out = self.base / "bundles"
+        repository = Repository(self.path)
+        try:
+            store = build_store(repository, days=160)
+            self.spec = make_spec(store, sessions=110, drift_threshold=0.0,
+                                  weighting=Weighting.FIXED,
+                                  target_weights={"LLY": 0.6, "0700": 0.4})
+        finally:
+            repository.close()
+        saved = strategy_service.create_strategy(
+            self.spec, "bundle base", repository_path=self.path)
+        self.version_id = saved.current_version_id
+        self.experiment = experiment_service.create_experiment(
+            experiment_service.ExperimentDefinition(
+                name="bundle sweep", objective="bundle sweep",
+                base_version_id=self.version_id,
+                evaluation_start=self.spec.start, evaluation_end=self.spec.end,
+                parameter_space=(
+                    experiment_service.ParameterAxis(
+                        name="drift_threshold", values=(0.0, 0.05)),
+                    experiment_service.ParameterAxis(
+                        name="rebalance_frequency", values=("weekly",)),
+                ),
+                selection_metric="sharpe", max_runs=4),
+            repository_path=self.path)
+        experiment_service.preflight_experiment(self.experiment.experiment_id,
+                                                repository_path=self.path)
+        experiment_service.run_experiment(self.experiment.experiment_id,
+                                          repository_path=self.path)
+        self.study = validation_service.create_validation_study(
+            {
+                "name": "bundle study",
+                "base_version_id": self.version_id,
+                "start": self.spec.start,
+                "end": self.spec.end,
+                "parameter_space": [{"name": "drift_threshold", "values": [0.0]}],
+                "config": {"train_sessions": 40, "test_sessions": 10,
+                           "step_sessions": 10, "min_train_sessions": 20,
+                           "min_test_sessions": 5},
+            },
+            repository_path=self.path)
+        validation_service.preflight_validation_study(self.study.study_id,
+                                                      repository_path=self.path)
+        validation_service.run_validation_study(self.study.study_id,
+                                                repository_path=self.path)
+        _checkpoint(self.path)
+
+    def export(self, kind: str = "experiment", **kwargs) -> Path:
+        source = (self.experiment.experiment_id if kind == "experiment"
+                  else self.study.study_id)
+        return research_reports.export_research_bundle(
+            kind, source, repository_path=self.path, target_dir=self.out, **kwargs)
+
+    @property
+    def directory(self) -> Path:
+        return self.out / f"experiment_{self.experiment.experiment_id}"
+
+
+class ManifestTests(_Case):
+    def test_the_manifest_describes_every_file(self) -> None:
+        zip_path = self.export()
+        manifest = research_bundle.read_manifest(self.directory)
+        self.assertEqual(manifest.bundle_version, 1)
+        self.assertEqual(manifest.kind, "experiment")
+        self.assertEqual(manifest.source_id, self.experiment.experiment_id)
+        self.assertEqual(manifest.report.relative_path, "report.md")
+        self.assertGreaterEqual(len(manifest.charts), 2)
+        self.assertGreaterEqual(len(manifest.run_ids), 1)
+        self.assertEqual(manifest.schema_version, 11)
+        self.assertTrue(zip_path.exists())
+
+    def test_every_recorded_hash_matches_the_file(self) -> None:
+        self.export()
+        manifest = research_bundle.read_manifest(self.directory)
+        for item in (manifest.report, *manifest.charts):
+            path = self.directory / item.relative_path
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),
+                             item.sha256)
+            self.assertEqual(path.stat().st_size, item.size)
+
+    def test_verification_returns_the_same_manifest(self) -> None:
+        self.export()
+        stored = research_bundle.read_manifest(self.directory)
+        verified = research_bundle.verify_bundle(self.directory)
+        self.assertEqual(verified, stored)
+
+    def test_a_validation_bundle_uses_walk_forward_charts(self) -> None:
+        self.export(kind="validation")
+        directory = self.out / f"validation_{self.study.study_id}"
+        manifest = research_bundle.verify_bundle(directory)
+        names = {item.relative_path for item in manifest.charts}
+        self.assertEqual(names, {"charts/timeline.svg", "charts/is_oos.svg"})
+        self.assertIn("IS / OOS", (directory / "charts/is_oos.svg").read_text(
+            encoding="utf-8"))
+
+
+class IntegrityTests(_Case):
+    def test_a_modified_chart_is_rejected(self) -> None:
+        self.export()
+        chart = self.directory / "charts" / "heatmap.svg"
+        chart.write_text(chart.read_text(encoding="utf-8") + " ",
+                         encoding="utf-8", newline="\n")
+        with self.assertRaises(research_bundle.BundleIntegrityError) as caught:
+            research_bundle.verify_bundle(self.directory)
+        self.assertIn("heatmap.svg", str(caught.exception))
+
+    def test_a_deleted_file_is_rejected(self) -> None:
+        self.export()
+        (self.directory / "report.md").unlink()
+        with self.assertRaises(research_bundle.BundleIntegrityError) as caught:
+            research_bundle.verify_bundle(self.directory)
+        self.assertIn("report.md", str(caught.exception))
+
+    def test_an_extra_file_is_rejected(self) -> None:
+        self.export()
+        (self.directory / "notes.txt").write_text("extra", encoding="utf-8")
+        with self.assertRaises(research_bundle.BundleIntegrityError) as caught:
+            research_bundle.verify_bundle(self.directory)
+        self.assertIn("notes.txt", str(caught.exception))
+
+    def test_a_foreign_manifest_version_is_rejected(self) -> None:
+        self.export()
+        manifest_path = self.directory / research_bundle.MANIFEST_NAME
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        payload["bundle_version"] = 2
+        manifest_path.write_text(json.dumps(payload), encoding="utf-8", newline="\n")
+        with self.assertRaises(research_bundle.BundleIntegrityError) as caught:
+            research_bundle.verify_bundle(self.directory)
+        self.assertIn("bundle_version", str(caught.exception))
+
+    def test_a_missing_directory_is_reported(self) -> None:
+        with self.assertRaises(research_bundle.BundleIntegrityError):
+            research_bundle.verify_bundle(self.base / "nope")
+
+
+class ExportTests(_Case):
+    def test_a_second_export_requires_force(self) -> None:
+        self.export()
+        with self.assertRaises(research_bundle.BundleExists):
+            self.export()
+        self.export(force=True)
+
+    def test_the_zip_contains_report_charts_and_manifest(self) -> None:
+        zip_path = self.export()
+        with zipfile.ZipFile(zip_path) as archive:
+            names = set(archive.namelist())
+        self.assertIn("report.md", names)
+        self.assertIn(research_bundle.MANIFEST_NAME, names)
+        self.assertGreaterEqual(len([name for name in names
+                                     if name.startswith("charts/")]), 2)
+
+    def test_an_export_needs_an_explicit_path(self) -> None:
+        with self.assertRaises(research_reports.ResearchReportError):
+            research_reports.export_research_bundle(
+                "experiment", self.experiment.experiment_id, target_dir=self.out)
+
+    def test_an_unknown_kind_is_refused(self) -> None:
+        with self.assertRaises(research_reports.ResearchReportError):
+            research_reports.export_research_bundle(
+                "portfolio", "x", repository_path=self.path, target_dir=self.out)
+
+    def test_exporting_never_writes_the_database(self) -> None:
+        before = _digest(self.path)
+        self.export()
+        self.export(kind="validation")
+        self.assertEqual(_digest(self.path), before)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

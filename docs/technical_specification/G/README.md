@@ -2,7 +2,7 @@
 
 本目錄保存 G 階段的技術規格。G 階段的目標是把 Fund Analyzer 從「能跑回測」
 推進到「資料可信、實驗可重現、結果可驗證」，P0 的企業級功能開發告一段落。
-計畫原文：`fund_analyzer_G_stage_development_plan.md`（G0–G5）。
+計畫原文：`fund_analyzer_G_stage_development_plan.md`（G0–G5）；G6 由 2026-11-28 的審查追加，範圍見本目錄 `07_g6_research_delivery.md`。
 
 ## 批次與推進規則
 
@@ -13,7 +13,8 @@
 | G2 | 策略版本與執行環境快照（本目錄 `03_g2_versioning.md`） | 已接受（2026-11-27） |
 | G3 | 研究與實驗框架（參數掃描；本目錄 `04_g3_experiments.md`） | 已接受（2026-11-27） |
 | G4 | 策略驗證（資料完整性、統計顯著性、穩健性；本目錄 `05_g4_validation.md`） | 已接受（2026-11-28） |
-| G5 | 研究視覺化與研究報告（本目錄 `06_g5_visualization.md`） | 實作完成（待審查） |
+| G5 | 研究視覺化與研究報告（本目錄 `06_g5_visualization.md`） | 已接受（2026-11-28） |
+| G6 | 研究交付與唯讀硬化（本目錄 `07_g6_research_delivery.md`） | 實作完成（待審查） |
 
 **推進規則**（計畫 §2.3、§13）：
 
@@ -33,7 +34,8 @@
 | [03_g2_versioning.md](03_g2_versioning.md) | G2：策略版本與執行環境快照 |
 | [04_g3_experiments.md](04_g3_experiments.md) | G3：參數掃描實驗框架 |
 | [05_g4_validation.md](05_g4_validation.md) | G4：walk-forward、顯著性、穩健性 |
-| [06_g5_visualization.md](06_g5_visualization.md) | G5：研究視覺化與研究報告（本批） |
+| [06_g5_visualization.md](06_g5_visualization.md) | G5：研究視覺化與研究報告 |
+| [07_g6_research_delivery.md](07_g6_research_delivery.md) | G6：研究交付與唯讀硬化（本批） |
 
 批次證據：`docs/development/g_evidence/G*_*.md`。
 

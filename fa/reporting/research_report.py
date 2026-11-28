@@ -45,7 +45,11 @@ def _percent(value: Any, digits: int = 2) -> str:
 
 
 def _date(value: Any) -> str:
-    return value.isoformat() if value is not None else MISSING
+    if value is None:
+        return MISSING
+    if isinstance(value, str):
+        return value
+    return value.isoformat()
 
 
 def _table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> list[str]:

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="360" viewBox="0 0 720 360">
+<rect x="0" y="0" width="720" height="360" fill="#ffffff"/>
+<text x="360.0" y="22.0" font-size="14" text-anchor="middle" fill="#333333">G6 bundle sweep：cagr</text>
+<rect x="70.0" y="44.0" width="626.0" height="264.0" fill="none" stroke="#d8dde5"/>
+<text x="383.0" y="334.0" font-size="11" text-anchor="middle" fill="#333333">偏移閾值</text>
+<text x="16.0" y="176.0" font-size="11" text-anchor="middle" fill="#333333">CAGR</text>
+<text x="62.0" y="324.0" font-size="11" text-anchor="end" fill="#333333">-0.004</text>
+<text x="696.0" y="324.0" font-size="11" text-anchor="end" fill="#333333">0.054</text>
+<text x="62.0" y="48.0" font-size="11" text-anchor="end" fill="#333333">2.7641</text>
+<text x="62.0" y="308.0" font-size="11" text-anchor="end" fill="#333333">2.7212</text>
+<circle cx="113.2" cy="289.8" r="4.5" fill="#7fa8cf"><title>#1 drift_threshold=0</title></circle>
+<circle cx="652.8" cy="62.2" r="4.5" fill="#2a6fbb"><title>#2 drift_threshold=0.05</title></circle>
+<text x="70.0" y="342.0" font-size="10" text-anchor="start" fill="#333333">失敗 0／缺值 0</text>
+</svg>

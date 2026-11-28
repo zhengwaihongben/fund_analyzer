@@ -184,6 +184,14 @@ def _run_work(reporter: Any, experiment_id: str, repository_path: Any,
                                   cancel=cancel)
 
 
+def _bundle_work(reporter: Any, experiment_id: str,
+                 repository_path: Any) -> Any:
+    reporter.report("建立研究包…")
+    from fa.application import research_reports
+    return research_reports.export_research_bundle(
+        "experiment", experiment_id, repository_path=repository_path)
+
+
 class ExperimentWindow(tk.Toplevel):
     """Experiment list + draft editor + preflight/run + results."""
 
@@ -576,8 +584,12 @@ class ExperimentWindow(tk.Toplevel):
                                           state="readonly", width=20)
         self.chart_axis_box.pack(side="left", padx=4)
         ttk.Button(bar, text="繪製", command=self.draw_visualisation).pack(side="left")
-        ttk.Button(bar, text="匯出研究報告",
-                   command=self.export_report).pack(side="right")
+        exports = ttk.Frame(parent)
+        exports.pack(fill="x", pady=(0, 2))
+        ttk.Button(exports, text="匯出研究包",
+                   command=self.export_bundle).pack(side="right")
+        ttk.Button(exports, text="匯出研究報告",
+                   command=self.export_report).pack(side="right", padx=4)
         self.visual_canvas = tk.Canvas(parent, width=drawing.WIDTH,
                                        height=drawing.HEIGHT, background="#ffffff",
                                        highlightthickness=0)
@@ -688,6 +700,22 @@ class ExperimentWindow(tk.Toplevel):
             self._say(f"匯出失敗：{exc}")
             return
         self._say(f"已匯出研究報告：{path}")
+
+    def export_bundle(self) -> None:
+        if self._selected is None:
+            self._say("請先選擇一個實驗")
+            return
+        self._submit(
+            _bundle_work, (self._selected.experiment_id, self.repository_path),
+            self._on_bundle, "建立研究包…")
+
+    def _on_bundle(self, ok: bool, payload: Any) -> None:
+        if not ok:
+            detail = (f"{type(payload).__name__}: {payload}"
+                      if isinstance(payload, BaseException) else str(payload))
+            self._say(f"研究包失敗：{detail}")
+            return
+        self._say(f"已建立研究包：{payload}")
 
     # -- lifetime -------------------------------------------------------
     def close(self, timeout: float = 2.0) -> None:

@@ -178,6 +178,13 @@ def _run_work(reporter: Any, study_id: str, repository_path: Any,
         progress=lambda *args: reporter.report(f"處理 fold {args[0]}…"))
 
 
+def _bundle_work(reporter: Any, study_id: str, repository_path: Any) -> Any:
+    reporter.report("建立研究包…")
+    from fa.application import research_reports
+    return research_reports.export_research_bundle(
+        "validation", study_id, repository_path=repository_path)
+
+
 class ValidationWindow(tk.Toplevel):
     def __init__(self, parent: tk.Misc, *,
                  repository_path: Any = None,
@@ -243,8 +250,12 @@ class ValidationWindow(tk.Toplevel):
                      ).pack(side="left", padx=4)
         ttk.Button(toolbar, text="重繪",
                    command=self.draw_walk_forward).pack(side="left")
-        ttk.Button(toolbar, text="匯出研究報告",
-                   command=self.export_report).pack(side="right")
+        exports = ttk.Frame(walk)
+        exports.pack(fill="x", pady=(0, 2))
+        ttk.Button(exports, text="匯出研究包",
+                   command=self.export_bundle).pack(side="right")
+        ttk.Button(exports, text="匯出研究報告",
+                   command=self.export_report).pack(side="right", padx=4)
         self.timeline_canvas = tk.Canvas(walk, width=640, height=150,
                                          background="#ffffff", highlightthickness=0)
         self.timeline_canvas.pack(fill="both", expand=True, padx=2, pady=(2, 0))
@@ -503,6 +514,22 @@ class ValidationWindow(tk.Toplevel):
             self.status_var.set(f"匯出失敗：{exc}")
             return
         self.status_var.set(f"已匯出研究報告：{path}")
+
+    def export_bundle(self) -> None:
+        if self._selected is None:
+            self.status_var.set("請先選擇一個驗證研究")
+            return
+        self._submit(
+            _bundle_work, (self._selected.study_id, self.repository_path),
+            self._on_bundle, "建立研究包…")
+
+    def _on_bundle(self, ok: bool, payload: Any) -> None:
+        if not ok:
+            detail = (f"{type(payload).__name__}: {payload}"
+                      if isinstance(payload, BaseException) else str(payload))
+            self.status_var.set(f"研究包失敗：{detail}")
+            return
+        self.status_var.set(f"已建立研究包：{payload}")
 
     # -- editor ---------------------------------------------------------
     def _config(self) -> Any:

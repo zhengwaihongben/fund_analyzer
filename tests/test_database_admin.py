@@ -1,0 +1,187 @@
+# -*- coding: utf-8 -*-
+"""G6-3: upgrades are explicit, backed up and never rewrite stored rows."""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import shutil
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from fa.application import database_admin
+from fa.data.database.connection import schema_version
+from fa.data.database.schema import SCHEMA_VERSION
+
+ROOT = Path(__file__).resolve().parents[1]
+BASELINE = ROOT / "docs" / "development" / "v2.2.3_baseline" / "database_backup.db"
+SEVEN = ROOT / "data" / "database" / "fund_analyzer.db.bak-20261126"
+
+
+def _digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _load_script():
+    """Load scripts/upgrade_database.py by path (the name `scripts` is taken)."""
+    import importlib.util
+
+    path = ROOT / "scripts" / "upgrade_database.py"
+    spec = importlib.util.spec_from_file_location("_fa_upgrade_database", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+def _counts(path: Path) -> dict[str, int]:
+    conn = sqlite3.connect(str(path))
+    try:
+        names = [row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name NOT LIKE 'sqlite_%'")]
+        return {name: int(conn.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0])
+                for name in names}
+    finally:
+        conn.close()
+
+
+class _Fixture(unittest.TestCase):
+    source = BASELINE
+
+    def setUp(self) -> None:
+        if not self.source.exists():  # pragma: no cover - repository fixture
+            self.skipTest(f"缺少測試資料庫：{self.source}")
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.path = Path(self._tmp.name) / "upgrade.db"
+        shutil.copy2(self.source, self.path)
+        conn = sqlite3.connect(str(self.path))
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            conn.commit()
+        finally:
+            conn.close()
+        for suffix in ("-wal", "-shm"):
+            side = Path(str(self.path) + suffix)
+            if side.exists():
+                side.unlink()
+
+
+class PlanTests(_Fixture):
+    def test_a_plan_reports_pending_migrations_without_writing(self) -> None:
+        before = _digest(self.path)
+        plan = database_admin.plan_upgrade(self.path)
+        self.assertEqual(plan.target, SCHEMA_VERSION)
+        self.assertLess(plan.current, plan.target)
+        self.assertEqual(plan.migrations[-1], SCHEMA_VERSION)
+        self.assertTrue(plan.migrations == tuple(range(plan.current + 1,
+                                                      SCHEMA_VERSION + 1)))
+        self.assertIn("research_experiments", plan.tables)
+        self.assertEqual(_digest(self.path), before)
+
+    def test_a_current_database_has_no_pending_work(self) -> None:
+        database_admin.upgrade_database(self.path, confirm=True)
+        plan = database_admin.plan_upgrade(self.path)
+        self.assertTrue(plan.up_to_date)
+        self.assertEqual(plan.migrations, ())
+
+    def test_a_missing_file_is_reported(self) -> None:
+        with self.assertRaises(database_admin.UpgradeError):
+            database_admin.plan_upgrade(Path(self._tmp.name) / "nope.db")
+
+    def test_an_unknown_target_is_refused(self) -> None:
+        with self.assertRaises(database_admin.UpgradeError) as caught:
+            database_admin.upgrade_database(self.path, to_version=99, confirm=True)
+        self.assertIn("未知的目標版本", str(caught.exception))
+
+
+class UpgradeTests(_Fixture):
+    def test_confirm_is_required_and_nothing_changes(self) -> None:
+        before = _digest(self.path)
+        with self.assertRaises(database_admin.UpgradeNotConfirmed):
+            database_admin.upgrade_database(self.path)
+        self.assertEqual(_digest(self.path), before)
+
+    def test_an_upgrade_backs_up_and_keeps_every_row(self) -> None:
+        before_rows = _counts(self.path)
+        report = database_admin.upgrade_database(self.path, confirm=True)
+        self.assertIsNotNone(report.backup_path)
+        self.assertTrue(report.backup_path.exists())
+        self.assertEqual(_digest(report.backup_path), report.before_sha256)
+        self.assertNotEqual(report.before_sha256, report.after_sha256)
+        conn = sqlite3.connect(str(self.path))
+        try:
+            stored = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+            self.assertEqual(stored, SCHEMA_VERSION)
+        finally:
+            conn.close()
+        after_rows = _counts(self.path)
+        for name, count in before_rows.items():
+            if name == "schema_version":
+                continue
+            self.assertEqual(after_rows[name], count, name)
+        self.assertGreater(len(after_rows), len(before_rows))
+
+    def test_a_second_upgrade_is_idempotent(self) -> None:
+        database_admin.upgrade_database(self.path, confirm=True)
+        backups = len(list(self.path.parent.glob(self.path.name + ".bak-*")))
+        again = database_admin.upgrade_database(self.path, confirm=True)
+        self.assertIsNone(again.backup_path)
+        self.assertEqual(again.before_sha256, again.after_sha256)
+        self.assertEqual(len(list(self.path.parent.glob(self.path.name + ".bak-*"))),
+                         backups)
+
+
+class ScriptTests(_Fixture):
+    def _run(self, *argv: str) -> tuple[int, str]:
+        module = _load_script()
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = module.main(["--database", str(self.path), *argv])
+        return code, buffer.getvalue()
+
+    def test_dry_run_prints_the_plan_and_writes_nothing(self) -> None:
+        before = _digest(self.path)
+        code, output = self._run("--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn("目標 schema", output)
+        self.assertEqual(_digest(self.path), before)
+
+    def test_without_yes_the_script_exits_two(self) -> None:
+        before = _digest(self.path)
+        code, output = self._run()
+        self.assertEqual(code, 2)
+        self.assertIn("--yes", output)
+        self.assertEqual(_digest(self.path), before)
+
+    def test_yes_performs_the_upgrade(self) -> None:
+        code, output = self._run("--yes")
+        self.assertEqual(code, 0)
+        self.assertIn("備份", output)
+        self.assertEqual(database_admin.plan_upgrade(self.path).current, SCHEMA_VERSION)
+
+
+@unittest.skipUnless(SEVEN.exists(), "需要 schema 7 備份")
+class SchemaSevenTests(_Fixture):
+    source = SEVEN
+
+    def test_the_real_backup_upgrades_to_the_current_schema(self) -> None:
+        plan = database_admin.plan_upgrade(self.path)
+        self.assertLess(plan.current, SCHEMA_VERSION)
+        before_rows = _counts(self.path)
+        report = database_admin.upgrade_database(self.path, confirm=True)
+        self.assertIsNotNone(report.backup_path)
+        after_rows = _counts(self.path)
+        for name, count in before_rows.items():
+            if name == "schema_version":
+                continue
+            self.assertEqual(after_rows[name], count, name)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

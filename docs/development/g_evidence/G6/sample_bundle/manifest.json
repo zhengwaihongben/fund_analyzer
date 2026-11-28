@@ -1,0 +1,33 @@
+{
+  "bundle_version": 1,
+  "charts": [
+    {
+      "relative_path": "charts/scatter.svg",
+      "sha256": "f404b60bc33a040f95c2385b9dfe4eebd4b0468b37b5c85da248409e1ef49b04",
+      "size": 1183
+    },
+    {
+      "relative_path": "charts/scatter_secondary.svg",
+      "sha256": "c9405895e71478590b197de129b92e0bc9cacbd47298617b0434fc98396bf952",
+      "size": 1177
+    }
+  ],
+  "created_at": "2026-11-28T14:49:46+00:00",
+  "data_fingerprints": [
+    "531807a5acaee76bc4d1b3023f3bb17de9a4a9130abbf6bf516b0d3d998ec126"
+  ],
+  "git_commit": "f9e06250ffee54407c695d1d34f2245d726e80f7",
+  "kind": "experiment",
+  "report": {
+    "relative_path": "report.md",
+    "sha256": "a837e274d29e699c76925f7670ac1ba4f29b6fa397b650e5f098dd551d5cb19c",
+    "size": 3576
+  },
+  "run_ids": [
+    "6aed772edb7adda19f3435848836068c65fa434717b4eec7274ece286e767944",
+    "b784572393de6e597d71e05e75ad45411d561a3188a79ffcd977639ebc9e0f8d"
+  ],
+  "schema_version": 11,
+  "source_id": "c7b24785bc254ce0bfc15318ec33617b",
+  "warnings": []
+}
