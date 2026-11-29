@@ -13,6 +13,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -520,6 +521,56 @@ class ChildProcessTests(unittest.TestCase):
             self.assertFalse(result.ok)
             self.assertIn("0.5", result.reason)   # "超過 0.5 秒未結束" wording
             self.assertIn("秒", result.reason)
+
+
+class TimeoutPlumbingTests(unittest.TestCase):
+    """``--timeout`` must reach ``run_module`` (TESTRUNNER-F1)."""
+
+    def test_run_modules_binds_the_timeout_for_the_real_runner(self) -> None:
+        bound = parallel._bound_runner(parallel.run_module, 1.5)
+        self.assertEqual(bound.keywords["timeout"], 1.5)
+
+    def test_an_injected_runner_is_not_re_bound(self) -> None:
+        def fake(name: str):
+            return parallel.ModuleResult(module=name, ok=True)
+
+        self.assertIs(parallel._bound_runner(fake, 1.0), fake)
+
+
+class CliTimeoutTests(unittest.TestCase):
+    """The CLI itself must enforce ``--timeout`` against a hanging child."""
+
+    def _run_cli(self, arguments: list[str]) -> tuple[int, str, float]:
+        with tempfile.TemporaryDirectory() as name:
+            child = Path(name) / "hanging_child.py"
+            child.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+            env = dict(os.environ)
+            env[parallel.CHILD_SCRIPT_ENV] = str(child)
+            started = time.perf_counter()
+            completed = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "run_tests_parallel.py"),
+                 *arguments],
+                cwd=str(ROOT), env=env, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=60)
+            elapsed = time.perf_counter() - started
+        return completed.returncode, completed.stdout, elapsed
+
+    def test_single_module_honours_the_timeout(self) -> None:
+        module = parallel.discover_modules()[0]
+        code, text, elapsed = self._run_cli(
+            ["--single-module", module, "--timeout", "1"])
+        self.assertLess(elapsed, 5.0)
+        self.assertNotEqual(code, 0)
+        self.assertIn("FAILED", text)
+        self.assertIn("超過 1 秒未結束", text)
+
+    def test_multi_module_path_honours_the_timeout(self) -> None:
+        code, text, elapsed = self._run_cli(
+            ["--modules", "test_models*", "--jobs", "1", "--timeout", "1"])
+        self.assertLess(elapsed, 5.0)
+        self.assertNotEqual(code, 0)
+        self.assertIn("FAILED", text)
+        self.assertIn("超過 1 秒未結束", text)
 
 
 if __name__ == "__main__":

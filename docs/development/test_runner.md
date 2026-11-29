@@ -15,6 +15,11 @@ The floor is not the core count but the heaviest single module:
 ~168 s and `tests.test_compare_runs_cli` ~111 s, so no schedule can finish the
 suite in under ~300 s on this hardware (see [Limits](#limits)).
 
+Measured speedup against the same 1378 s single-process run: **2.52× at
+`--jobs 8`** (546.8 s with heavy-first dispatch) and **1.93× at `--jobs 4`**
+(713.5 s). The 2× figure holds only at `--jobs 8`; at four workers the wall
+clock is still dominated by the heaviest module, not by the worker count.
+
 Nothing about the tests changes: the runner reuses
 `unittest.TestLoader().loadTestsFromName("tests.<module>")`, which is exactly
 what `discover` does per module (including a module's `load_tests` hook), and it
@@ -270,6 +275,14 @@ modules in the report, `TOTAL` and `RESULT` lines.
   up to 2412 s for 146 modules (2026-11-30), so a perfect 8-way split cannot beat
   ~302 s, and ~603 s at 4 jobs; the measured runs are 631.6 s at `--jobs 8`,
   713.5 s at `--jobs 4` and 546.8 s at `--jobs 8` with heavy-first dispatch.
+- **A 250 s target is unreachable in the one-module-per-process design.** The
+  floor is the slowest single module, not the average: `tests.test_research_bundle`
+  alone needs ~295 s, so even infinitely many workers cannot finish the suite
+  below that module's duration (~295 s here; the longest measured run of that
+  module was 295 s and the second-longest `tests.test_verify_research_bundle` is
+  ~168 s). Getting under 250 s would require splitting that module across
+  processes, which contradicts the design goal that every test runs in exactly
+  the process `discover` would have given it.
 - The five largest modules are `tests.test_research_bundle` (295 s for 21 tests:
   it writes research bundles and re-hashes every file), then
   `tests.test_verify_research_bundle` (168 s), `tests.test_compare_runs_cli`
@@ -304,9 +317,11 @@ modules in the report, `TOTAL` and `RESULT` lines.
 
 ## Tests of the runner itself
 
-`tests/test_run_tests_parallel.py` (47 tests, ~1.7 s) covers the result parsing,
+`tests/test_run_tests_parallel.py` (51 tests, ~5 s) covers the result parsing,
 the fail-closed crash/timeout paths, the exit-code mapping, the scheduler
-(serial modules, heavy-first order, `--jobs` overlap, `--failfast`) and the
+(serial modules, heavy-first order, `--jobs` overlap, `--failfast`), the
 private-temp setup by pointing the runner at fake child scripts in a temporary
-directory. It never runs the real suite, so it can be part of that suite without
-recursing.
+directory, and that `--timeout` reaches the child through both CLI paths
+(`--single-module` and `--modules`): a hanging fake child is killed after one
+second and reported as FAILED with exit code 1. It never runs the real suite,
+so it can be part of that suite without recursing.

@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import functools
 import os
 import re
 import shutil
@@ -57,6 +58,8 @@ from typing import Callable, Iterable, Sequence
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
 CHILD = Path(__file__).resolve().parent / "_parallel_child.py"
+#: Test hook: point the runner at a fake child without editing the real one.
+CHILD_SCRIPT_ENV = "FA_TESTRUNNER_CHILD"
 
 MODULE_PATTERN = "test*.py"
 #: Every module runs in its own process, so no module needs exclusivity today.
@@ -318,7 +321,7 @@ def child_environment(temp_dir: Path, base: dict[str, str] | None = None) -> dic
 def run_module(module: str, *, child: Path | None = None,
                timeout: float = DEFAULT_TIMEOUT) -> ModuleResult:
     """Run one module in a child process with a private temp directory."""
-    executable = Path(child or CHILD)
+    executable = Path(child or os.environ.get(CHILD_SCRIPT_ENV) or CHILD)
     temp_dir = Path(tempfile.mkdtemp(prefix="fa_testrun_"))
     started = time.perf_counter()
     try:
@@ -349,10 +352,18 @@ def run_module(module: str, *, child: Path | None = None,
 Runner = Callable[[str], ModuleResult]
 
 
+def _bound_runner(runner: Runner, timeout: float) -> Runner:
+    """Bind ``--timeout`` into the real runner; injected fakes keep one argument."""
+    if runner is run_module:
+        return functools.partial(run_module, timeout=timeout)
+    return runner
+
+
 def run_modules(modules: Sequence[str], *, jobs: int = DEFAULT_JOBS,
                 failfast: bool = False,
                 serial_modules: Sequence[str] = DEFAULT_SERIAL_MODULES,
                 heavy_modules: Sequence[str] = DEFAULT_HEAVY_MODULES,
+                timeout: float = DEFAULT_TIMEOUT,
                 runner: Runner = run_module,
                 progress: Callable[[ModuleResult], None] | None = None,
                 ) -> tuple[list[ModuleResult], list[str]]:
@@ -362,8 +373,11 @@ def run_modules(modules: Sequence[str], *, jobs: int = DEFAULT_JOBS,
     parallel phase.  ``heavy_modules`` are dispatched before the rest of the
     pool queue, heaviest first, so their long runtime overlaps the others.
     ``failfast`` stops scheduling new modules after the first failed one;
-    modules already running are allowed to finish.
+    modules already running are allowed to finish.  ``timeout`` is the
+    per-module child timeout and applies to the serial and parallel phases
+    alike.
     """
+    runner = _bound_runner(runner, timeout)
     ordered = list(modules)
     serial_names = set(serial_modules)
     serial = [name for name in ordered if name in serial_names]
@@ -516,7 +530,7 @@ def main(argv: list[str] | None = None, *,
         if name not in known:
             print(f"runner 錯誤：{name!r} 不是已知的測試模組", file=sys.stderr)
             return EXIT_RUNNER_ERROR
-        result = runner(name)
+        result = _bound_runner(runner, args.timeout)(name)
         summary = RunSummary(results=(result,), elapsed=result.seconds, jobs=1)
         format_report(summary)
         return exit_code_for(summary)
@@ -548,6 +562,7 @@ def main(argv: list[str] | None = None, *,
         results, not_started = run_modules(
             selected, jobs=args.jobs, failfast=args.failfast,
             serial_modules=[name for name in serial if name in set(selected)],
+            timeout=args.timeout,
             runner=runner, progress=progress)
     except Exception as exc:                 # noqa: BLE001 - runner must not crash
         print(f"runner 錯誤：{type(exc).__name__}: {exc}", file=sys.stderr)
