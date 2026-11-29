@@ -12,6 +12,7 @@ from fa.data import holdings_service
 from fa.data.holdings_service import (
     SCOPE_FULL_PORTFOLIO,
     SCOPE_PARTIAL,
+    SCOPE_SOURCE_REVISION,
     SCOPE_TOP10,
     SCOPE_UNKNOWN,
     SOURCE_CSV,
@@ -37,8 +38,42 @@ def _row(ticker, **kwargs):
     return HoldingRow(**base)
 
 
+def _make_legacy_database(folder, *, rows=3, estimated=1):
+    """A minimal schema 11 database: no revision tables, so everything is inferred."""
+    path = Path(folder) / "legacy.db"
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.executescript(
+            "CREATE TABLE holdings_snapshots (snapshot_id TEXT PRIMARY KEY,"
+            " fund_code TEXT, quarter TEXT, holding_date TEXT, disclosure_date TEXT,"
+            " disclosure_date_estimated INTEGER, source TEXT);"
+            "CREATE TABLE assets (asset_id TEXT PRIMARY KEY, ticker TEXT, name TEXT,"
+            " asset_type TEXT, market TEXT, currency TEXT);"
+            "CREATE TABLE holdings (snapshot_id TEXT, asset_id TEXT, weight REAL);"
+        )
+        conn.execute(
+            "INSERT INTO holdings_snapshots VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("snap-legacy", DB_FUND, "2025Q1", "2025-03-31", "2025-04-21",
+             estimated, "eastmoney-page"),
+        )
+        for index in range(rows):
+            asset_id = f"asset-{index}"
+            conn.execute(
+                "INSERT INTO assets VALUES (?, ?, ?, ?, ?, ?)",
+                (asset_id, f"T{index}", f"Name {index}", "equity", "US", "USD"),
+            )
+            conn.execute(
+                "INSERT INTO holdings VALUES (?, ?, ?)",
+                ("snap-legacy", asset_id, 0.1),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    return path
+
+
 class DatabaseHoldingsTests(unittest.TestCase):
-    """The legacy (schema 11) database path: read-only SQL fallback."""
+    """The schema 12 database path: the current revision owns the provenance."""
 
     def setUp(self):
         self.view = load_holdings_view(DB_FUND)
@@ -53,10 +88,41 @@ class DatabaseHoldingsTests(unittest.TestCase):
         self.assertEqual(self.view.quarter, "2026Q3")
         self.assertEqual(self.view.holding_date, date(2026, 9, 30))
 
-    def test_scope_is_inferred_from_the_row_count(self):
+    def _current_revision(self):
+        conn = holdings_service.connect(
+            holdings_service.default_db_path(), read_only=True, allow_old_schema=True)
+        try:
+            head = conn.execute(
+                "SELECT current_revision_id, holdings_scope, disclosure_date_type"
+                " FROM holdings_snapshots WHERE fund_code = ?"
+                " ORDER BY quarter DESC, holding_date DESC LIMIT 1",
+                (DB_FUND,),
+            ).fetchone()
+            self.assertIsNotNone(head)
+            self.assertTrue(head["current_revision_id"], "schema 12 head must link a revision")
+            revision = conn.execute(
+                "SELECT revision_id, revision_no, holdings_scope, disclosure_date_type,"
+                " disclosure_date FROM holdings_snapshot_revisions WHERE revision_id = ?",
+                (head["current_revision_id"],),
+            ).fetchone()
+            self.assertIsNotNone(revision)
+            assets = conn.execute(
+                "SELECT COUNT(*) AS total FROM holdings_revision_assets WHERE revision_id = ?",
+                (head["current_revision_id"],),
+            ).fetchone()
+        finally:
+            conn.close()
+        return head, revision, assets["total"]
+
+    def test_scope_comes_from_the_current_revision(self):
+        head, revision, asset_count = self._current_revision()
         self.assertEqual(self.view.holdings_scope, SCOPE_TOP10)
-        self.assertEqual(self.view.scope_source, "inferred-count")
-        self.assertIn("scope-inferred-count", self.view.warnings)
+        self.assertEqual(self.view.scope_source, SCOPE_SOURCE_REVISION)
+        self.assertNotIn("scope-inferred-count", self.view.warnings)
+        self.assertEqual(revision["revision_no"], 1)
+        self.assertEqual(revision["holdings_scope"], self.view.holdings_scope)
+        self.assertEqual(head["holdings_scope"], self.view.holdings_scope)
+        self.assertEqual(asset_count, len(self.view.rows))
 
     def test_the_scope_label_reports_disclosed_and_undisclosed(self):
         label = self.view.scope_label
@@ -71,10 +137,12 @@ class DatabaseHoldingsTests(unittest.TestCase):
         self.assertEqual(by_ticker["LLY"].currency, "USD")
         self.assertTrue(all(row.asset_type == "equity" for row in self.view.rows))
 
-    def test_the_disclosure_date_is_reported_as_estimated(self):
+    def test_the_disclosure_type_comes_from_the_revision(self):
+        _head, revision, _asset_count = self._current_revision()
+        self.assertEqual(self.view.disclosure_date_type, revision["disclosure_date_type"])
         self.assertEqual(self.view.disclosure_date_type, "estimated")
         self.assertEqual(self.view.disclosure_date, date(2026, 10, 21))
-        self.assertIn("disclosure-date-estimated", self.view.warnings)
+        self.assertNotIn("disclosure-date-estimated", self.view.warnings)
 
     def test_the_connection_is_read_only_and_allows_the_old_schema(self):
         calls = []
@@ -90,6 +158,32 @@ class DatabaseHoldingsTests(unittest.TestCase):
         for _path, kwargs in calls:
             self.assertIs(kwargs.get("read_only"), True)
             self.assertIs(kwargs.get("allow_old_schema"), True)
+
+
+class LegacySchemaInferenceTests(unittest.TestCase):
+    """A schema 11 database has no revisions: scope and disclosure stay inferred."""
+
+    def test_scope_and_disclosure_are_inferred_without_revisions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = _make_legacy_database(folder, rows=3, estimated=1)
+            view = load_holdings_view(DB_FUND, db_path=path)
+        self.assertEqual(view.source, SOURCE_DB_LEGACY)
+        self.assertEqual(len(view.rows), 3)
+        self.assertEqual(view.holdings_scope, SCOPE_TOP10)
+        self.assertEqual(view.scope_source, "inferred-count")
+        self.assertIn("scope-inferred-count", view.warnings)
+        self.assertEqual(view.disclosure_date_type, "estimated")
+        self.assertIn("disclosure-date-estimated", view.warnings)
+
+    def test_more_than_ten_rows_is_partial_and_inferred(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = _make_legacy_database(folder, rows=11, estimated=0)
+            view = load_holdings_view(DB_FUND, db_path=path)
+        self.assertEqual(view.holdings_scope, SCOPE_PARTIAL)
+        self.assertEqual(view.scope_source, "inferred-count")
+        self.assertIn("scope-inferred-count", view.warnings)
+        self.assertEqual(view.disclosure_date_type, "observed")
+        self.assertNotIn("disclosure-date-estimated", view.warnings)
 
 
 class CsvHoldingsTests(unittest.TestCase):
