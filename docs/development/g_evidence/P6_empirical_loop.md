@@ -208,3 +208,27 @@ python -m compileall -q fa scripts tests
   --backup data/database/backups/p6_20261129T072155Z/fund_analyzer.db`
   → 還原後 SHA-256 應回到 `d94c8009…`（manifest 的 `source.sha256`）。
 - 研究包留在 `output/research/bundles/`，不進版控。
+
+## 7. 2026-11-29 事故註記
+
+P6 apply 之後，正式資料庫曾被 QDII-D1 探測誤寫（估算結果、報價、匯率；完整記錄見
+[`incident_20261129_production_db_write.md`](../incident_20261129_production_db_write.md)）。
+已於 commit `03b242d` 完成清理與寫入保護，正式庫新基線為
+**20,885,504 bytes / SHA-256 `c5f4cb9bc23eef4cd55d363178edb8d456577ba66c5a7c025b575cab32159e22`**
+（原 P6 前的 `d94c8009…` 與清理前的 `2d12a70c…` 都已是歷史值，勿再用於驗收比對）。
+
+**P6 的資料增量本身未被改動**：清理後逐表比對 P6 前的備份
+（`data/database/backups/p6_20261129T072155Z/`），14 張增量表的差值恰為 §2 的期望值
+（`strategy_backtest_runs` +49、definitions/versions +3/+3、experiments +1、
+experiment_runs +4、validation studies/folds/trials +2/+14/+28，其餘 P6 子表同步成長），
+其餘表逐列內容相同（row-level diff 0）。換句話說，事故影響的是非 P6 的殘留列
+（已全部刪除並還原匯率時間戳），不是 P6 的循環結果。
+
+**P6 bundle 的驗證方式已改為「複製 → 升級 → 對複本驗」**：正式庫目前停在 schema 11、
+程式 `SCHEMA_VERSION` 為 12，直接對正式庫跑
+`python scripts/verify_research_bundle.py <bundle> --database data/database/fund_analyzer.db`
+會因 schema 落後而 `DatabaseUpgradeRequired`。正確流程（t40 實測 3/3 `驗證：OK`、
+`資料快照：ok`）見 [`database_safety.md`](../database_safety.md) 的
+「正式庫版本狀態與驗證方式」一節：先複製正式庫，對複本跑
+`python scripts/upgrade_database.py --database <複本> --yes`，再以 `<複本>` 驗 bundle。
+P6 規格 §2.6 C9 與舊驗收紀錄中以正式庫直接驗 bundle 的寫法自此作廢。

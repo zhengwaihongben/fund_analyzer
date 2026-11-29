@@ -47,6 +47,33 @@
    - 唯讀連線遇到 schema 較舊會拋 `DatabaseUpgradeRequired`，這是預期行為；不要為了
      繞過它改用可寫連線。
 
+## 正式庫版本狀態與驗證方式
+
+正式庫 `data/database/fund_analyzer.db` 目前停在 **schema 11**，而程式碼的
+`SCHEMA_VERSION` 已是 **12**（QDII-D1 的三張新表與欄位）。這個落差是刻意保留的，
+不是資料庫損壞：
+
+- 正式庫升 12 會再改一次 SHA-256 與既有基線，因此另立批次處理（含 `-wal`／`-shm`
+  備份、`upgrade_database.py` 與新基線公告）。在該批次之前，請不要對正式庫手動跑
+  migration。
+- **不要**直接對正式庫跑
+  `python scripts/verify_research_bundle.py <bundle> --database data/database/fund_analyzer.db`：
+  唯讀連線看到 schema 11 < 程式 12 會拋 `DatabaseUpgradeRequired`，這是預期行為，
+  不代表 bundle 壞掉，也不該為了繞過它改用可寫連線。
+
+正確做法是「複製 → 升級 → 對複本驗」：
+
+```powershell
+$copy = Join-Path $env:TEMP "fund_analyzer_schema12.db"
+Copy-Item data\database\fund_analyzer.db $copy -Force
+# 若正式庫正在使用，連同 -wal／-shm 一起複製
+python scripts\upgrade_database.py --database $copy --yes
+python scripts\verify_research_bundle.py output\research\bundles\experiment_<id> --database $copy
+```
+
+`upgrade_database.py` 會在複本旁留下 `<copy>.bak-<UTC>`；驗證完即可刪除複本。
+t40 已用此流程實測三個 P6 bundle：3/3 `驗證：OK`、`資料快照：ok`。
+
 ## 常用範例
 
 ```powershell
