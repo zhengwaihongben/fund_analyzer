@@ -42,7 +42,10 @@ official_nav (standalone, keyed by fund_code+nav_date)
 | `version` | INTEGER PK | migration id |
 | `applied_at` | TEXT | ISO timestamp |
 
-Current value: `SCHEMA_VERSION = 11` (`fa/data/database/schema.py:17`).
+Current value: `SCHEMA_VERSION = 12` (`fa/data/database/schema.py:17`).
+Migration 012 adds the QDII holdings revision tables and the provenance /
+coverage columns described in §4.5; the production database was upgraded to 12
+on 2026-11-30 by `scripts/upgrade_production_to_schema12.py`.
 
 ### 3.2 `funds`
 

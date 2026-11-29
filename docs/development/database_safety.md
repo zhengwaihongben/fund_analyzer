@@ -47,32 +47,43 @@
    - 唯讀連線遇到 schema 較舊會拋 `DatabaseUpgradeRequired`，這是預期行為；不要為了
      繞過它改用可寫連線。
 
-## 正式庫版本狀態與驗證方式
+## 正式庫基線（schema 12，2026-11-30 升級後）
 
-正式庫 `data/database/fund_analyzer.db` 目前停在 **schema 11**，而程式碼的
-`SCHEMA_VERSION` 已是 **12**（QDII-D1 的三張新表與欄位）。這個落差是刻意保留的，
-不是資料庫損壞：
+正式庫 `data/database/fund_analyzer.db` 於 t59 批次升級到 **schema 12**
+（QDII-D1 的三張新表與 provenance 欄位），升級工具是
+`scripts/upgrade_production_to_schema12.py`（備份 → 兩次複本預演 →
+升級 → WAL checkpoint → 驗證 → 三個 P6 bundle 重驗 → 寫 report）。
+升級後的新基線：
 
-- 正式庫升 12 會再改一次 SHA-256 與既有基線，因此另立批次處理（含 `-wal`／`-shm`
-  備份、`upgrade_database.py` 與新基線公告）。在該批次之前，請不要對正式庫手動跑
-  migration。
-- **不要**直接對正式庫跑
-  `python scripts/verify_research_bundle.py <bundle> --database data/database/fund_analyzer.db`：
-  唯讀連線看到 schema 11 < 程式 12 會拋 `DatabaseUpgradeRequired`，這是預期行為，
-  不代表 bundle 壞掉，也不該為了繞過它改用可寫連線。
+| 項目 | 值 |
+| --- | --- |
+| 檔案 | `data/database/fund_analyzer.db` |
+| bytes | 20,885,504 |
+| SHA-256 | `ed01b5545110177e1f3d36824eaeb6697029e9333f29f404f02cabce57b84d29` |
+| schema_version | 12（`schema_version` 1…12） |
+| 資料表 | 33（原 30 + `holdings_snapshot_revisions`、`holdings_revision_assets`、`asset_symbol_mappings`） |
+| 備份 | `data/database/backups/schema12_20261129T193927Z/`（db／`-wal`／`-shm`＋`backup_manifest.json`＋`upgrade_report.json`） |
+| 升級前基線 | 20,885,504 B / `c5f4cb9bc23eef4cd55d363178edb8d456577ba66c5a7c025b575cab32159e22`（schema 11） |
 
-正確做法是「複製 → 升級 → 對複本驗」：
+- 三份 P6 bundle 在升級前的預演複本與升級後的正式庫複本上都通過
+  `驗證：OK`／`資料快照：ok`；bundle 內記錄的 `schema_version=11` 是歷史，
+  不得改寫。
+- 由於正式庫現在與程式同為 schema 12，對正式庫跑
+  `python scripts/verify_research_bundle.py <bundle> --database data/database/fund_analyzer.db`
+  可以直接使用（唯讀連線即可）；若還要演練其他 migration，仍請先複製到
+  `%TEMP%`／`data/database/tmp/` 再升級複本。
+
+正確做法（複本演練／驗證）：
 
 ```powershell
-$copy = Join-Path $env:TEMP "fund_analyzer_schema12.db"
+$copy = Join-Path $env:TEMP "fund_analyzer_probe.db"
 Copy-Item data\database\fund_analyzer.db $copy -Force
 # 若正式庫正在使用，連同 -wal／-shm 一起複製
-python scripts\upgrade_database.py --database $copy --yes
 python scripts\verify_research_bundle.py output\research\bundles\experiment_<id> --database $copy
 ```
 
-`upgrade_database.py` 會在複本旁留下 `<copy>.bak-<UTC>`；驗證完即可刪除複本。
-t40 已用此流程實測三個 P6 bundle：3/3 `驗證：OK`、`資料快照：ok`。
+`upgrade_production_to_schema12.py --verify-only` 可對正式庫做唯讀驗證
+（V1…V14，含回填結構與 counts），不會寫入。
 
 ## 常用範例
 

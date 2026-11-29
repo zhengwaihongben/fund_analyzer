@@ -320,3 +320,20 @@ G0–G6 的已知限制集中在此，來源是各批證據文件的「已知限
 - `fa/data/database/repository.py`：`save_prices` 兼容 `(ticker, points)` 舊呼叫。
 - 測試：新增 5 檔（extended-hours/provider interface/ticker mapping/retry/
   intraday repository）、擴充 3 檔；`specs/mon_m2_check.ps1` 28/28。
+
+## S12 — 正式庫 schema 11 → 12 升級 (2026-11-30)
+
+- 新入口 `scripts/upgrade_production_to_schema12.py`（S12-A）：備份（db／`-wal`／
+  `-shm`＋`backup_manifest.json`）→ 兩次 `%TEMP%` 預演（除 wall-clock 欄位外逐表
+  雜湊相同）→ 升級正式庫 → `wal_checkpoint(TRUNCATE)` → V1…V14 驗證 → 三個 P6
+  bundle 重驗 → 寫 `upgrade_report.json`；失敗自動還原並驗證備份 SHA。
+- `tests/test_upgrade_production_schema12.py` 7 tests（dry-run、verify-only、
+  升級＋report、兩次預演一致、restore round-trip、guard 拒絕、預演失敗中止）。
+- 新基線：`data/database/fund_analyzer.db` 20,885,504 B、SHA-256
+  `ed01b5545110177e1f3d36824eaeb6697029e9333f29f404f02cabce57b84d29`、schema 12、
+  33 張表；備份與報告在 `data/database/backups/schema12_20261129T193927Z/`。
+  升級前基線 20,885,504 B / `c5f4cb9bc23eef4cd55d363178edb8d456577ba66c5a7c025b575cab32159e22`
+  （schema 11）自此僅為歷史。
+- 文件同步：`docs/development/database_safety.md`、`docs/technical_specification/V2/04_database_schema.md`
+  改為 schema 12；`specs/QDII_D1_holdings_spec.md`、`specs/DELIVERY_RULES.md` 與三份
+  rulings 舊基線標為歷史並補新基線。
