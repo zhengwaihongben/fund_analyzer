@@ -72,7 +72,10 @@ def _bounded_timeout(timeout: float = 2.0) -> float:
 def _fetch_post_market_task(fund_code, save_dir, result_queue, *, now=None):
     """Background fetch.  Module level: it must reference no window object."""
     try:
-        data = fetch_post_market_estimate(fund_code, save_dir, now=now)
+        # Monitor-M5: every GUI fetch freezes a snapshot (best effort; a broken
+        # cache only sets snapshot_saved=False, it never fails the fetch).
+        data = fetch_post_market_estimate(fund_code, save_dir, now=now,
+                                          persist=True)
         result_queue.put(("ok", data))
     except Exception as exc:  # noqa: BLE001 - 交給主線程顯示
         log.exception("盤後監控更新失敗")

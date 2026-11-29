@@ -402,5 +402,45 @@ class PostMarketWindowM4Tests(unittest.TestCase):
             root.destroy()
 
 
+class PostMarketWorkerM5Tests(unittest.TestCase):
+    """Monitor-M5: the GUI worker freezes every snapshot (keyword-only args)."""
+
+    def test_worker_asks_the_analysis_layer_to_persist(self):
+        queue = mock.Mock()
+        fake = payload()
+        with mock.patch.object(post_market, "fetch_post_market_estimate",
+                               return_value=fake) as patched:
+            post_market._fetch_post_market_task(
+                "017436", Path(tempfile.gettempdir()), queue,
+                now=utc(2026, 11, 27, 22, 0))
+        patched.assert_called_once()
+        args, kwargs = patched.call_args
+        self.assertEqual(args[0], "017436")
+        self.assertTrue(kwargs.get("persist"), "GUI must pass persist=True")
+        self.assertEqual(kwargs.get("now"), utc(2026, 11, 27, 22, 0))
+        queue.put.assert_called_once_with(("ok", fake))
+
+    def test_worker_reports_a_broken_cache_without_failing(self):
+        queue = mock.Mock()
+        broken = mock.Mock(side_effect=RuntimeError("store exploded"))
+        with mock.patch.object(post_market, "fetch_post_market_estimate", broken):
+            post_market._fetch_post_market_task(
+                "017436", Path(tempfile.gettempdir()), queue,
+                now=utc(2026, 11, 27, 22, 0))
+        kind, error = queue.put.call_args[0][0]
+        self.assertEqual(kind, "error")
+        self.assertIsInstance(error, RuntimeError)
+
+    def test_worker_keeps_the_keyword_only_signature(self):
+        import inspect
+
+        signature = inspect.signature(
+            post_market._fetch_post_market_task)
+        self.assertEqual(list(signature.parameters), [
+            "fund_code", "save_dir", "result_queue", "now"])
+        self.assertEqual(signature.parameters["now"].kind,
+                         inspect.Parameter.KEYWORD_ONLY)
+
+
 if __name__ == "__main__":  # pragma: no cover - manual runs
     unittest.main()

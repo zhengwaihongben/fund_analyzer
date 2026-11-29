@@ -259,6 +259,9 @@ def _empty_payload(fund_code: str, session: MarketSession, now: datetime, *,
     return {
         "status": "success",
         "fund_code": fund_code,
+        # Monitor-M5: the observation instant, frozen so that a snapshot can be
+        # identified and stored later without re-reading the wall clock.
+        "as_of": now.isoformat(),
         "session": session.to_dict(),
         "snapshot": {"time_range": [None, None], "fetched_at": now, "quote_count": 0},
         "provider": provider_status(()),

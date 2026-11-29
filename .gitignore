@@ -72,3 +72,7 @@ data/database/*.bak-*
 
 # Monitor-M2：盤中報價快取（獨立 sqlite，不進研究資料庫）
 data/cache/intraday_quotes.db
+
+# Monitor-M5：監控快照快取（獨立 sqlite，不進產品庫；毀損檔另存 *.corrupt-*，
+# 由 data/cache/* 一併忽略）
+data/cache/monitor_snapshots.db

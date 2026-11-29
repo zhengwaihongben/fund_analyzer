@@ -339,6 +339,37 @@ class PayloadTests(_MonitorCase):
         self.assertAlmostEqual(data["coverage_of_known"], 0.833333, places=4)
         self.assertAlmostEqual(data["unsupported_weight"], 0.1, places=4)
 
+    def test_as_of_is_the_tz_aware_observation_instant(self):
+        now = utc(2026, 11, 25, 15, 0)
+        data = self.build(now)
+        self.assertIn("as_of", data)
+        self.assertEqual(data["as_of"], now.isoformat())
+        parsed = dt.datetime.fromisoformat(data["as_of"])
+        self.assertIsNotNone(parsed.tzinfo, "as_of must be tz-aware (M5-F)")
+        self.assertEqual(parsed, now)
+
+    def test_as_of_is_present_on_the_provider_failure_payload(self):
+        now = utc(2026, 11, 25, 15, 0)
+        with mock.patch.object(
+            market_monitor,
+            "provider_status",
+            return_value={
+                "provider": "yfinance",
+                "ok": False,
+                "error": "TimeoutError",
+                "last_success_at": None,
+                "quote_count": 0,
+            },
+        ):
+            data = self.build(now)
+        self.assertEqual(data["status"], "error")
+        self.assertEqual(data["as_of"], now.isoformat())
+        for key in ("status", "fund_code", "session", "snapshot", "provider",
+                    "fx_provider", "mapping", "overall_quality", "messages",
+                    "holdings", "coverage_ratio", "estimate_return",
+                    "covered_average_return", "known_nav_contribution"):
+            self.assertIn(key, data, "M5 must not shrink the M1-M4 payload")
+
 
 if __name__ == "__main__":  # pragma: no cover - manual runs
     unittest.main()
