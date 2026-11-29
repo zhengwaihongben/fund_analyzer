@@ -5,10 +5,13 @@ module per child process**, so independent modules overlap on the CPU instead of
 queueing behind each other in a single interpreter. It is standard library only
 (`subprocess`, `concurrent.futures`, `threading`, `argparse`) and exists because
 the in-process command below is far slower than the sum of its modules divided by
-the core count: on 2026-11-30 the same 146 modules / 2424 tests took 1378 s in one
+the core count: on 2026-11-30 the same tree went from 2,424 tests / 146 modules
+to 2,526 tests / 151 modules (the t60 milestone baseline) and needed 1378 s in one
 interpreter, 714 s at `--jobs 4` and 632 s at `--jobs 8` (12 cores, another lane
 also running a test suite, so every number here is a pessimistic upper bound —
-the suite needed 686 s in one process on an idle machine).
+the suite needed 686 s in one process on an idle machine). The tree has since
+grown to 159 modules / 2,654 tests (same day, QDII-D4 and the M5 lanes), so treat
+the counts below as the baseline of a specific measurement, not a live constant.
 
 The floor is not the core count but the heaviest single module:
 `tests.test_research_bundle` alone needs ~295 s, `tests.test_verify_research_bundle`
@@ -311,6 +314,36 @@ modules in the report, `TOTAL` and `RESULT` lines.
   were green, including every frozen parity run quoted above; if a module keeps
   flaking, put it on `--serial-modules` (that narrows the window) or fix the
   test's teardown.
+- **Milestone and release full runs must serialise every GUI module.** A full run
+  for a milestone, a release or a review package always uses `--jobs 8` **plus**
+  `--serial-modules` naming *every* GUI test module explicitly — the 27 modules
+  `tests.test_gui` and `tests.test_gui_*` in the current tree, one comma-separated
+  name per module:
+
+  ```console
+  python scripts/run_tests_parallel.py --jobs 8 \
+      --serial-modules tests.test_gui,tests.test_gui_backtest_view,tests.test_gui_data_management,…
+  ```
+
+  A glob such as `--serial-modules 'tests.test_gui_*'` does **not** work: the
+  runner resolves serial entries against the discovered module names and refuses
+  an unknown one with exit `2` (`--serial-modules 'tests.test_gui_*' 不是已知的測試
+  模組`). Build the list from the files, e.g.
+  `Get-ChildItem tests -Filter 'test_gui*.py' | % { 'tests.' + $_.BaseName }`,
+  or pass `--serial-modules` with the 27 names of the current tree. On the t60
+  milestone run the non-serialised GUI suite produced the false red
+  `1F1E` (`tests.test_gui_data_management` `application has been destroyed` and
+  `tests.test_gui_experiment_window` `Tcl_AsyncDelete`); the same tree with the
+  GUI modules serialised reported `0 failures, 0 errors`. The races are
+  intermittent, so a green non-serial run does not prove the flag is unnecessary:
+  measured on 2026-11-30, `--jobs 8 --modules 'test_gui_*'` (26 modules, 389
+  tests) was green in 142.3 s without the flag and in 424.0 s with all GUI
+  modules serial, i.e. the flag costs roughly 3× the GUI-subset wall time and is
+  required because the failure mode is a flaky red, not a slow run.
+- `FA_TESTRUNNER_CHILD` (used by `tests/test_run_tests_parallel.py` to point the
+  runner at a fake child script) is a **test-only hook**: never set it in CI, in a
+  release script or in a developer shell, or the runner will execute the fake
+  child instead of the real one.
 - The runner does not merge coverage. Use `scripts/coverage_core.py` and
   `scripts/gui_coverage.py` for coverage; those tools have their own
   per-module child strategy.
