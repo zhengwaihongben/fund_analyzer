@@ -431,8 +431,12 @@ def command_apply(args) -> int:
         print("restoring from backup ...")
         _restore_files(backup, database)
         restored = sha256_file(database)
-        print(f"PRODUCTION: RESTORED sha256={restored}")
-        return 1
+        restored_counts = table_counts(database)
+        if restored == EXPECTED_SOURCE_SHA and restored_counts == baseline:
+            print(f"PRODUCTION: RESTORED sha256={restored}")
+            return 1
+        print(f"PRODUCTION: RESTORE FAILED sha256={restored} counts={restored_counts}")
+        return 2
     manifest["production_sha256_after"] = after_sha
     manifest["update_id"] = result.update_id
     manifest["applied_at_utc"] = datetime.now(timezone.utc).isoformat()
@@ -460,26 +464,58 @@ def command_restore(args) -> int:
 
 
 def command_verify(args) -> int:
+    """Post-backfill verification (A2-06): checks the *current* production state."""
     database = Path(args.db).resolve()
     window = _window(args.window)
     currencies = _currencies(args.currencies)
-    _verify_baseline(database, "production")
-    rows = _coverage(database, window, currencies)
+    verify_currencies = ["USD"] + [key for key in currencies if key != "USD"]
+    problems: list[str] = []
+    counts = table_counts(database)
+    if counts["schema_version"] != 11:
+        problems.append(f"schema_version: {counts['schema_version']} != 11")
+    if counts["tables"] != 30:
+        problems.append(f"tables: {counts['tables']} != 30")
+    for key, expected in (
+        ("market_prices", 6612),
+        ("strategy_backtest_runs", 20),
+        ("strategy_versions", 0),
+        ("research_experiments", 0),
+        ("validation_studies", 0),
+    ):
+        if counts[key] != expected:
+            problems.append(f"{key}: {counts[key]} != {expected}")
+    if counts["fx_rates"] < 815:
+        problems.append(f"fx_rates: {counts['fx_rates']} < 815")
+    if counts["data_update_runs"] > 1:
+        problems.append(f"data_update_runs: {counts['data_update_runs']} > 1")
+    rows = _coverage(database, window, verify_currencies)
     _print_coverage(rows)
+    for key in verify_currencies:
+        row = rows.get(key)
+        if row is None:
+            problems.append(f"{key}: no coverage row")
+            continue
+        coverage = row.coverage if row.coverage is not None else 0.0
+        if coverage < 0.95:
+            problems.append(f"{key}: coverage {coverage:.4f} < 0.95")
+        if row.status not in ("good", "warning"):
+            problems.append(f"{key}: status {row.status!r}")
     dup, nulls = dup_null(database)
     print(f"dup_rows={dup} null_rates={nulls}")
+    if dup or nulls:
+        problems.append(f"dup_rows={dup} null_rates={nulls}")
     usd = digest(database, ("USD",))
     print(f"USD rows={usd['USD'][0]} digest={usd['USD'][1]}")
-    counts = table_counts(database)
     print("counts: " + " ".join(f"{key}={counts[key]}" for key in EXPECTED_COUNTS))
     check, foreign = integrity(database)
     print(f"integrity_check={check} foreign_key_check={len(foreign)}")
     print(f"SHA256={sha256_file(database)}")
-    expected_fx = 815
-    for key in currencies:
-        expected_fx += rows[key].covered_sessions - (
-            0 if rows[key].rows >= rows[key].covered_sessions else 0
-        )
+    if check != "ok" or foreign:
+        problems.append(f"integrity_check={check} foreign_key_check={len(foreign)}")
+    if problems:
+        print("VERIFY: FAILED: " + "; ".join(problems))
+        return 1
+    print("VERIFY: OK")
     return 0
 
 

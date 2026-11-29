@@ -63,8 +63,8 @@ CoverageRow(scope='benchmark', key='.NDX', market='US', currency='USD', rows=752
 
 | 幣別 | rows | expected | covered | coverage | status |
 | --- | --- | --- | --- | --- | --- |
-| GBP（前） | 17 | 753 | 17 | 0.0226 | poor |
-| CHF（前） | 17 | 753 | 17 | 0.0226 | poor |
+| GBP（前） | 18 | 753 | 17 | 0.0226 | poor |
+| CHF（前） | 18 | 753 | 17 | 0.0226 | poor |
 | GBP（後） | 779 | 753 | 752 | 0.9987 | good |
 | CHF（後） | 779 | 753 | 752 | 0.9987 | good |
 
@@ -99,6 +99,8 @@ CoverageRow(scope='benchmark', key='.NDX', market='US', currency='USD', rows=752
 - `run_update`：`ok=True`、`status="completed"`、`inserted=1522`、`updated=0`、
   `revisions=0`、`errors=[]`、`skipped={}`、`update_id=e586c4845b2b4e49a84627d3ba8db87e`。
 - GBP/CHF：rows 779、covered 752/753、coverage 0.9987、status `good`。
+- `data_update_runs.window_start`／`window_end` 記的是實際下載 segment
+  （2023-11-27…2026-11-02），不是請求窗的 2026-11-26；11-03…11-26 的既有列未重抓。
 - USD 內容 digest 不變（同 3.2）；CNY 0 列；dup 0 / null 0；`integrity_check` = ok。
 - 結束輸出：`PRODUCTION: OK`。
 
