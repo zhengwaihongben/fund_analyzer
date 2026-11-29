@@ -190,8 +190,11 @@ class ProviderParsingTests(unittest.TestCase):
     def test_direction_suspect_is_flagged_and_never_reciprocated(self):
         payload = _payload([("2026-11-12T00:00:00+00:00", 0.15)])
         fetch, _ = self._run(payload)
-        self.assertTrue(fetch.error.startswith("quote-direction-suspect"))
-        self.assertEqual(fetch.bars[0].rate, 0.15)
+        # D2-08: an inverted quote is rejected as a whole series; the
+        # provider never silently flips the rate.
+        self.assertTrue(fetch.error.startswith("fx-direction-reciprocal"))
+        self.assertEqual(fetch.bars, [])
+        self.assertEqual(fetch.direction_status, "reciprocal")
 
     def test_non_cny_quote_is_rejected(self):
         payload = _payload([("2026-11-12T00:00:00+00:00", 6.65)], currency="HKD")

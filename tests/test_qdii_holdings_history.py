@@ -30,6 +30,7 @@ def _snapshot(*, disclosure: date = date(2025, 4, 21),
               source_url: str = "",
               source_record_id: str = "",
               raw_payload_hash: str = "",
+              raw_payload_path: str = "",
               available_at=None) -> HoldingSnapshot:
     return HoldingSnapshot(
         fund_code="000001", assets=[_asset("A1", weight)],
@@ -41,7 +42,8 @@ def _snapshot(*, disclosure: date = date(2025, 4, 21),
         disclosure_evidence=disclosure_evidence,
         holdings_scope=holdings_scope,
         source_url=source_url, source_record_id=source_record_id,
-        raw_payload_hash=raw_payload_hash, available_at=available_at,
+        raw_payload_hash=raw_payload_hash, raw_payload_path=raw_payload_path,
+        available_at=available_at,
     )
 
 
@@ -129,7 +131,8 @@ class HeadProvenanceTests(unittest.TestCase):
             holdings_scope="top10", fetched_at=fetched,
             source_url="https://example.test/q1",
             source_record_id="rec-1",
-            raw_payload_hash="data/qdii_raw/000001/2025Q1.json",
+            raw_payload_hash="a" * 64,
+            raw_payload_path="data/qdii_raw/000001/2025Q1.json",
             available_at=datetime(2025, 5, 3, tzinfo=timezone.utc),
         )
         self.assertEqual(snapshot.disclosure_date_type, "estimated")
@@ -140,7 +143,8 @@ class HeadProvenanceTests(unittest.TestCase):
         self.assertEqual(snapshot.fetched_at, fetched)
         self.assertEqual(snapshot.source_url, "https://example.test/q1")
         self.assertEqual(snapshot.source_record_id, "rec-1")
-        self.assertEqual(snapshot.raw_payload_hash,
+        self.assertEqual(snapshot.raw_payload_hash, "a" * 64)
+        self.assertEqual(snapshot.raw_payload_path,
                          "data/qdii_raw/000001/2025Q1.json")
         self.assertEqual(snapshot.available_at,
                          datetime(2025, 5, 3, tzinfo=timezone.utc))

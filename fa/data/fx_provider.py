@@ -81,6 +81,9 @@ class FxBar:
     source: str = "yahoo"
 
 
+FX_RATE_DIRECTION = "CNY_PER_UNIT"
+
+
 @dataclass
 class FxFetch:
     """Result of one currency download.
@@ -91,12 +94,14 @@ class FxFetch:
     """
 
     currency: str
-    symbol: str
+    symbol: str = ""
     bars: list[FxBar] = field(default_factory=list)
     currency_raw: str | None = None
     error: str | None = None
     warnings: list[str] = field(default_factory=list)
     duplicates: int = 0
+    direction_status: str = "unknown"
+    direction_note: str = ""
 
 
 # --- London time -------------------------------------------------------------
@@ -302,6 +307,36 @@ def _parse_bars(result: dict, start: date, end: date,
     return deduped, duplicates, warnings
 
 
+def validate_fx_direction(currency: str, rate: float) -> tuple[str, str]:
+    """Classify one rate against the CNY-per-unit convention (D2-08).
+
+    Returns ``(status, note)`` with status in ``ok``/``reciprocal``/
+    ``out-of-band``/``unknown-currency``.  A value whose reciprocal lands
+    inside the currency's sanity band is a vendor quoting the opposite
+    direction, not a market move; ``out-of-band`` is reported but does not
+    by itself discard bars.
+    """
+    code = str(currency or "").strip().upper()
+    if code not in FX_SANITY_BANDS:
+        return "unknown-currency", f"{code or '?'} 不在匯率表中"
+    low, high = FX_SANITY_BANDS[code]
+    try:
+        value = float(rate)
+    except (TypeError, ValueError):
+        return "out-of-band", f"{rate!r} 不是數字"
+    if not math.isfinite(value) or value <= 0:
+        return "out-of-band", f"{value!r} 不是有限正數"
+    if low <= value <= high:
+        return "ok", ""
+    inverse = 1.0 / value
+    if low <= inverse <= high:
+        return ("reciprocal",
+                f"1/{value} = {inverse:.6g} 才落在 "
+                f"{FX_RATE_DIRECTION} 合理區間 [{low}, {high}]")
+    return ("out-of-band",
+            f"{value} 不在 {FX_RATE_DIRECTION} 合理區間 [{low}, {high}]")
+
+
 def _band_error(currency: str, bars: list[FxBar]) -> str | None:
     low, high = FX_SANITY_BANDS.get(currency, (0.0, math.inf))
     outside = [bar for bar in bars if not low <= bar.rate <= high]
@@ -351,8 +386,17 @@ def fetch_fx_bars(currency: str, start: date, end: date,
         return FxFetch(currency=code, symbol=symbol, currency_raw=currency_raw,
                        error="no-bars", duplicates=duplicates)
 
+    status, note = validate_fx_direction(code, bars[-1].rate)
+    if status == "reciprocal":
+        return FxFetch(currency=code, symbol=symbol, currency_raw=currency_raw,
+                       error=f"fx-direction-reciprocal: {note}",
+                       direction_status=status, direction_note=note,
+                       warnings=warnings, duplicates=duplicates)
+    if status == "out-of-band":
+        warnings.append(f"fx-out-of-band: {note}")
     return FxFetch(currency=code, symbol=symbol, bars=bars,
                    currency_raw=currency_raw, error=_band_error(code, bars),
+                   direction_status=status, direction_note=note,
                    warnings=warnings, duplicates=duplicates)
 
 

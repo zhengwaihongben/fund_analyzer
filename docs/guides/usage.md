@@ -201,3 +201,38 @@ weight. Full design and schema: [qdii_d1_holdings.md](../development/qdii_d1_hol
   gap, or more than 2 % / 10 sessions without a rate, is refused with a message
   that points at **資料管理 → 更新 → 缺失補齊**. The backtest engine still
   produces CNY-based runs only; conversion applies to comparison and reports.
+
+## 資料品質稽核 (QDII-D2)
+
+資料品質工具只讀不寫；正式庫仍在 schema 11，任何寫入或升級請先複製資料庫
+（見 [database_safety.md](../development/database_safety.md)）。
+
+- **總覽報告** — metadata、表計數、覆蓋率、缺口、新鮮度、修訂原因、估計輸入、
+  provider 健康狀態；`--check-conflicts` 才會連網比對 vendor 價格：
+
+  ```bash
+  python scripts/audit_qdii_data_quality.py --database data/database/fund_analyzer.db
+  python scripts/audit_qdii_data_quality.py --database COPY.db --json --markdown output/audit.md
+  ```
+
+- **缺口檢查（CI 用）** — 每個價格/FX series 的缺漏交易日；`GAPS: OK` 代表沒有
+  error 級問題，`--fail-on-warning` 會讓 warning 也回傳 1：
+
+  ```bash
+  python scripts/check_price_fx_gaps.py --database COPY.db --start 2025-01-01 --end 2026-11-28 --scope both
+  ```
+
+- **新鮮度** — 以「該市場自己的交易日」計算，`as_of` 當天不算；落後超過 2 個
+  已完整交易日才算 stale；日曆未收錄的年份一律 `unknown`（`stale-unknown`），
+  不會被當成 fresh。
+
+- **修訂原因** — 新的修订列只接受 `pipeline-refresh`、`restatement`、
+  `backfill`、`manual-fix`；舊列的描述文字保留不重寫，稽核會分開列出。
+
+- **provider 健康** — `python scripts/provider_health.py --kind price|fx --json`
+  從資料庫證據回答（最後成功、最後資料日、落後交易日、錯誤類型）；`--probe`
+  才會實際抓一小段資料。
+
+- **匯率方向** — 匯率一律是 CNY per unit；`validate_fx_direction` 會把顛倒的
+  報價標成 `reciprocal`（整條拒絕）或 `out-of-band`（保留 bars + warning），
+  不會靜默寫入。設計文件：[qdii_d2_data_quality.md](../development/qdii_d2_data_quality.md)。

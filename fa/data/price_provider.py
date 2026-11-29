@@ -67,6 +67,9 @@ class PriceFetch:
     warnings: list[str] = field(default_factory=list)
     dropped: int = 0
     duplicates: int = 0
+    provider: str = "yahoo"
+    fallback_used: bool = False
+    fallback_reason: str = ""
 
 
 def bar_trading_date(stamp: datetime, exchange_timezone: str | None = None) -> date:
@@ -194,6 +197,15 @@ def _parse_bars(result: dict, start: date, end: date) -> tuple[list[PriceBar], d
     }
 
 
+def currency_mismatch_reason(expected: str, actual: str) -> str:
+    """Why a vendor bar must not fill a series in another currency (D2-06).
+
+    'LLY' on NYSE is USD while 'LLY.SW' is CHF; mixing them would swap both
+    the currency and the price level, so a mismatch is a hard skip.
+    """
+    return f"currency-mismatch: stored {expected or '?'} vs vendor {actual or '?'}"
+
+
 def fetch_price_bars(
     ticker: str,
     start: date,
@@ -235,6 +247,12 @@ def fetch_price_bars(
         warnings: list[str] = []
         if info["dropped"]:
             warnings.append(f"dropped-bars: {info['dropped']}")
+        first_symbol = candidates[0]
+        fallback_used = True if symbol != first_symbol else False
+        fallback_reason = (f"symbol-fallback:{first_symbol}->{symbol}"
+                           if fallback_used else "")
+        if fallback_used:
+            warnings.append(f"symbol-fallback: {first_symbol} -> {symbol}")
         fetch = PriceFetch(
             ticker=code,
             symbol=symbol,
@@ -244,6 +262,8 @@ def fetch_price_bars(
             warnings=warnings,
             dropped=info["dropped"],
             duplicates=info["duplicates"],
+            fallback_used=fallback_used,
+            fallback_reason=fallback_reason,
         )
         return fetch
     return PriceFetch(ticker=code, error=last_error)
@@ -253,5 +273,6 @@ __all__ = [
     "PriceBar",
     "PriceFetch",
     "bar_trading_date",
+    "currency_mismatch_reason",
     "fetch_price_bars",
 ]

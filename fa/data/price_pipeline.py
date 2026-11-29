@@ -41,7 +41,12 @@ from fa.config import (
     PRICE_OVERLAP_SESSIONS,
 )
 from fa.data.price_canonical import canonical_points_by_day, point_is_pit_usable
-from fa.data.price_provider import PriceBar, PriceFetch, fetch_price_bars
+from fa.data.price_provider import (
+    PriceBar,
+    PriceFetch,
+    currency_mismatch_reason,
+    fetch_price_bars,
+)
 from fa.models.market_data import (
     AvailabilitySource,
     PricePoint,
@@ -90,6 +95,8 @@ class PriceUpdateOutcome:
     skipped: dict[str, str] = field(default_factory=dict)
     anomalies: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    providers: dict[str, str] = field(default_factory=dict)
+    fallback: dict[str, str] = field(default_factory=dict)
 
 
 def availability_note(market: str, lag_minutes: int | None = None) -> str:
@@ -432,6 +439,19 @@ def update_prices(
                 f"{ticker}: 供應商回傳的交易所 {fetch_result.market} 與已存 {stored.market} 不同，已拒絕寫入"
             )
             continue
+        expected_currency = stored.currency if stored.points else ""
+        if (expected_currency and fetch_result.currency
+                and str(expected_currency).strip().upper()
+                != str(fetch_result.currency).strip().upper()):
+            outcome.skipped[ticker] = currency_mismatch_reason(
+                expected_currency, fetch_result.currency)
+            outcome.warnings.append(
+                f"{ticker}: vendor currency {fetch_result.currency} 與已存 "
+                f"{expected_currency} 不同，已拒絕寫入")
+            continue
+        outcome.providers[ticker] = fetch_result.provider
+        if fetch_result.fallback_used:
+            outcome.fallback[ticker] = fetch_result.fallback_reason
         for warning in fetch_result.warnings:
             outcome.warnings.append(f"{ticker}: {warning}")
         if fetch_result.duplicates:

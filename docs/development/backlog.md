@@ -265,3 +265,22 @@ G0–G6 的已知限制集中在此，來源是各批證據文件的「已知限
 - 測試：早收日與正常日的 12:59:59／13:00／15:59:59／16:00 四個邊界、
   EARLY_CLOSE 299s/301s fresh/stale、不得 last_known、reference 當日收市、
   monitor 的 EARLY_CLOSE refresh=60、GUI 文案。
+
+## QDII-D2 — data quality: provenance, freshness, conflicts (2026-11-29)
+
+- D2-01 mirror drift: `save_snapshot` only rebuilds `holdings` when the head
+  moves; `_sync_head_holdings` recreates the mirror from the head revision so
+  an older re-import can no longer leak stale assets.
+- D2-02 removed the UTF-8 BOM from `fa/data/database/holdings_history.py`.
+- D2-03 split `raw_payload_hash` (sha256 hex of the raw payload) from
+  `raw_payload_path`; legacy rows read back as a path plus a
+  `legacy-raw-payload-path` warning, never rewritten.
+- D2-04 provider capability registry (stdlib only, Yahoo price/FX declared).
+- D2-05 offline provider health with a fixed 13-key record and four exit codes.
+- D2-06 price fetch records `provider`/`fallback_used`/`fallback_reason` and
+  refuses a currency mismatch instead of filling a series across currencies.
+- D2-07 session-based freshness (2 completed sessions, unknown years are never
+  fresh); D2-09 conflict detectors with relative tolerances.
+- D2-08 FX direction validation (CNY per unit); reciprocal series rejected.
+- D2-10 revision reason vocabulary plus per-reason summaries.
+- D2-11/D2-12 read-only audit and gap CLIs; D2-13 tests and this batch's docs.

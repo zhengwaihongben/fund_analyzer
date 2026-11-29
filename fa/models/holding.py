@@ -45,6 +45,7 @@ class HoldingSnapshot:
     fetched_at: datetime | None = None
     available_at: datetime | None = None
     raw_payload_hash: str = ""
+    raw_payload_path: str = ""
     warnings: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -58,6 +59,7 @@ class HoldingSnapshot:
         self.source_url = str(self.source_url or "").strip()
         self.source_record_id = str(self.source_record_id or "").strip()
         self.raw_payload_hash = str(self.raw_payload_hash or "").strip()
+        self.raw_payload_path = str(self.raw_payload_path or "").strip()
         self.disclosure_date_type = str(self.disclosure_date_type or "unknown").strip()
         if self.disclosure_date_type not in DISCLOSURE_TYPES:
             self.disclosure_date_type = "unknown"
@@ -165,6 +167,7 @@ class HoldingSnapshot:
             "fetched_at": self.fetched_at.isoformat() if self.fetched_at else None,
             "available_at": self.available_at.isoformat() if self.available_at else None,
             "raw_payload_hash": self.raw_payload_hash,
+            "raw_payload_path": self.raw_payload_path,
             "warnings": list(self.warnings),
             "assets": [asset.to_dict() for asset in self.assets],
         }
@@ -191,6 +194,7 @@ class HoldingSnapshot:
             fetched_at=data.get("fetched_at"),
             available_at=data.get("available_at"),
             raw_payload_hash=data.get("raw_payload_hash", ""),
+            raw_payload_path=data.get("raw_payload_path", ""),
             warnings=list(data.get("warnings") or []),
         )
 
@@ -216,6 +220,7 @@ def snapshot_from_rows(
     fetched_at: datetime | None = None,
     available_at: datetime | None = None,
     raw_payload_hash: str = "",
+    raw_payload_path: str = "",
 ) -> HoldingSnapshot:
     """Build a snapshot from loose dict rows (as produced by the data layer)."""
     assets: list[Asset] = []
@@ -264,4 +269,5 @@ def snapshot_from_rows(
         fetched_at=fetched_at,
         available_at=available_at,
         raw_payload_hash=raw_payload_hash,
+        raw_payload_path=raw_payload_path,
     )

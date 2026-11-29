@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """Holdings revisions: the same quarter may be imported more than once.
 
 ``holdings_snapshots`` remains the per-quarter *head* (one row per fund and
@@ -173,6 +173,7 @@ class HoldingRevision:
     total_reported_weight: float = 0.0
     assets: list[Asset] = field(default_factory=list)
     created_at: datetime | None = None
+    warnings: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.fund_code = str(self.fund_code or "").strip()

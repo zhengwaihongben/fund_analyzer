@@ -17,6 +17,7 @@ from typing import Any, Iterable
 
 from fa.config import PRICE_REVISION_TOLERANCE
 from fa.data.database.connection import DatabaseError, connect, dumps, loads
+from fa.data.revision_reasons import DEFAULT_REVISION_REASON, REVISION_REASONS
 from fa.data.database.holdings_history import (
     PROVIDER_YAHOO,
     HoldingRevision,
@@ -36,6 +37,62 @@ from fa.models.market_data import (
     PriceSeries,
     iso_utc,
 )
+
+
+def _is_sha256(value: str) -> bool:
+    """True when ``value`` is a lowercase sha256 hex digest (D2-03 D-A)."""
+    return len(value) == 64 and all(ch in "0123456789abcdef" for ch in value)
+
+
+def _raw_payload_fields(revision) -> tuple[str, str, list[str]]:
+    """Split revision raw-payload columns into (hash, path, legacy warnings).
+
+    Rows written before D2-03 stored the canonical content digest in
+    ``raw_payload_hash`` and the caller's hash in ``raw_payload_path``.  A
+    non-hex hash therefore means "legacy row": the value is really a path and
+    the snapshot exposes it as ``raw_payload_path`` with a clear warning
+    instead of raising (the DB is not rewritten).
+    """
+    warnings: list[str] = []
+    raw_hash = str(getattr(revision, "raw_payload_hash", "") or "")
+    raw_path = str(getattr(revision, "raw_payload_path", "") or "")
+    if raw_hash and not _is_sha256(raw_hash):
+        raw_path = raw_hash or raw_path
+        raw_hash = ""
+        warnings.append("legacy-raw-payload-path")
+    return raw_hash, raw_path, warnings
+
+
+def _revision_reason(reason: str, detail: str) -> str:
+    """Return the reason stored on a new revision row (D2-10, ruling D-F).
+
+    An explicit reason must come from :data:`REVISION_REASONS`; anything else
+    is a programming error and raises instead of silently writing a new
+    vocabulary.  Without an explicit reason the historical descriptive text is
+    kept, so rows written before this batch stay auditable rather than being
+    rewritten into a vocabulary they never used.
+    """
+    cleaned = str(reason or "").strip()
+    if not cleaned:
+        return detail or DEFAULT_REVISION_REASON
+    if cleaned not in REVISION_REASONS:
+        raise DatabaseError(
+            f"未知 revision reason：{cleaned}；可用：{', '.join(REVISION_REASONS)}")
+    return cleaned
+
+
+def _summarise_revisions(rows, *, key_column: str) -> dict:
+    by_reason: dict[str, int] = {}
+    by_key: dict[str, int] = {}
+    total = 0
+    for row in rows:
+        key = str(row[key_column] or "")
+        reason = str(row["reason"] or "") or "<blank>"
+        count = int(row["n"])
+        total += count
+        by_reason[reason] = by_reason.get(reason, 0) + count
+        by_key[key] = by_key.get(key, 0) + count
+    return {"total": total, "by_reason": by_reason, "by_ticker": by_key}
 
 
 def snapshot_from_assets(revision: HoldingRevision,
@@ -59,7 +116,8 @@ def snapshot_from_assets(revision: HoldingRevision,
         source_record_id=revision.source_record_id,
         fetched_at=revision.fetched_at,
         available_at=revision.available_at,
-        raw_payload_hash=revision.raw_payload_path or "",
+        raw_payload_hash=revision.raw_payload_hash or "",
+        raw_payload_path=revision.raw_payload_path or "",
     )
 
 
@@ -190,6 +248,30 @@ class Repository:
         self._read_only = conn is not None or read_only
 
     # -- lifecycle -------------------------------------------------------------
+    #: Revision reason vocabulary (D2-10): every new row carries one of these.
+    REVISION_REASONS = REVISION_REASONS
+    DEFAULT_REVISION_REASON = DEFAULT_REVISION_REASON
+
+    @staticmethod
+    def _validated_revision_reason(reason: str, detail: str) -> str:
+        """Validate an explicit reason; blank keeps the legacy detail."""
+        cleaned = str(reason or "").strip()
+        if not cleaned:
+            return detail or DEFAULT_REVISION_REASON
+        if cleaned not in REVISION_REASONS:
+            raise DatabaseError(
+                f"未知 revision reason：{cleaned}；可用：{', '.join(REVISION_REASONS)}")
+        return cleaned
+
+    @property
+    def connection(self) -> sqlite3.Connection:
+        """The underlying sqlite3 connection (read-mostly diagnostics/audits).
+
+        Exposed so scripts and checks can inspect rows the repository API does
+        not model yet; callers must leave transactions to the repository.
+        """
+        return self._conn
+
     def close(self) -> None:
         if self._owns_conn:
             self._conn.close()
@@ -250,7 +332,7 @@ class Repository:
             # is a foreign key); the revision then fills current_revision_id.
             self._ensure_head(snapshot, snapshot_id)
             revision = self._record_revision(snapshot, snapshot_id)
-            self._advance_head(snapshot, snapshot_id, revision)
+            head_moved = self._advance_head(snapshot, snapshot_id, revision)
             for asset in snapshot.assets:
                 self._conn.execute(
                     """
@@ -276,15 +358,42 @@ class Repository:
                         datetime.now().isoformat(timespec="seconds"),
                     ),
                 )
-                self._conn.execute(
-                    """
-                    INSERT INTO holdings (snapshot_id, asset_id, weight)
-                    VALUES (?, ?, ?)
-                    ON CONFLICT(snapshot_id, asset_id) DO UPDATE SET weight = excluded.weight
-                    """,
-                    (snapshot_id, asset.asset_id, float(asset.weight)),
-                )
+            # D2-01: only the head revision owns the holdings mirror; an
+            # older re-import must not mix its assets into the current head.
+            if head_moved:
+                self._sync_head_holdings(snapshot_id, revision.revision_id)
         return snapshot_id
+
+    def _sync_head_holdings(self, snapshot_id: str, head_revision_id: str) -> None:
+        """Rebuild the ``holdings`` mirror from the head revision (D2-01).
+
+        The mirror exists for older readers that join ``holdings`` directly, so
+        it must always describe the *current* head revision: an import that
+        replays an older disclosure must not leave stale assets behind.  Assets
+        rows are shared and never deleted (``holdings.asset_id`` is a foreign
+        key); only the per-snapshot weight rows are rebuilt.
+        """
+        self._conn.execute(
+            "DELETE FROM holdings WHERE snapshot_id = ?", (snapshot_id,))
+        self._conn.execute(
+            """
+            INSERT OR IGNORE INTO assets
+                (asset_id, ticker, name, asset_type, market, currency, created_at)
+            SELECT asset_id, ticker, name,
+                   COALESCE(NULLIF(asset_type, ''), 'unknown'), market, currency, ?
+            FROM holdings_revision_assets
+            WHERE revision_id = ?
+            """,
+            (datetime.now(timezone.utc).isoformat(timespec="seconds"),
+             head_revision_id))
+        self._conn.execute(
+            """
+            INSERT OR REPLACE INTO holdings (snapshot_id, asset_id, weight)
+            SELECT ?, asset_id, weight
+            FROM holdings_revision_assets
+            WHERE revision_id = ?
+            """,
+            (snapshot_id, head_revision_id))
 
     def _write_head(self, snapshot: HoldingSnapshot, snapshot_id: str,
                     revision_id: str) -> None:
@@ -441,8 +550,9 @@ class Repository:
             source_record_id=snapshot.source_record_id,
             fetched_at=snapshot.fetched_at,
             available_at=snapshot.available_at,
-            raw_payload_hash=digest,
-            raw_payload_path=snapshot.raw_payload_hash,
+            raw_payload_hash=(snapshot.raw_payload_hash
+                              if _is_sha256(snapshot.raw_payload_hash) else ""),
+            raw_payload_path=snapshot.raw_payload_path,
             holdings_scope=snapshot.holdings_scope,
             total_reported_weight=float(snapshot.total_reported_weight
                                        or snapshot.total_weight),
@@ -526,7 +636,8 @@ class Repository:
             latest = self._latest_revision(revision.fund_code, revision.quarter)
             revision.revision_no = (int(latest["revision_no"]) + 1) if latest else 1
             self._insert_revision(snapshot_id, revision)
-            self._advance_head(head, snapshot_id, revision)
+            if self._advance_head(head, snapshot_id, revision):
+                self._sync_head_holdings(snapshot_id, revision.revision_id)
         return revision.revision_id
 
     def load_snapshot_revisions(self, fund_code: str,
@@ -539,7 +650,12 @@ class Repository:
         sql += " ORDER BY holding_date ASC, revision_no ASC"
         out: list[HoldingRevision] = []
         for row in self._conn.execute(sql, params).fetchall():
-            out.append(revision_from_row(row, self._revision_assets(row["revision_id"])))
+            revision = revision_from_row(row, self._revision_assets(row["revision_id"]))
+            raw_hash, raw_path, warnings = _raw_payload_fields(revision)
+            revision.raw_payload_hash = raw_hash
+            revision.raw_payload_path = raw_path
+            revision.warnings = warnings
+            out.append(revision)
         return out
 
     def snapshot_revision_as_of(self, fund_code: str,
@@ -556,7 +672,12 @@ class Repository:
         ).fetchone()
         if row is None:
             return None
-        return revision_from_row(row, self._revision_assets(row["revision_id"]))
+        revision = revision_from_row(row, self._revision_assets(row["revision_id"]))
+        raw_hash, raw_path, warnings = _raw_payload_fields(revision)
+        revision.raw_payload_hash = raw_hash
+        revision.raw_payload_path = raw_path
+        revision.warnings = warnings
+        return revision
 
     # -- asset symbol mappings -------------------------------------------------
     def save_symbol_mapping(self, asset_id: str, provider: str,
@@ -664,6 +785,7 @@ class Repository:
                   else self._head_assets(row["snapshot_id"]))
         estimated = (bool(revision.derived_estimated) if revision is not None
                      else bool(row["disclosure_date_estimated"]))
+        raw_hash, raw_path, payload_warnings = _raw_payload_fields(revision)
         return HoldingSnapshot(
             fund_code=row["fund_code"],
             assets=assets,
@@ -689,7 +811,9 @@ class Repository:
             source_record_id=(revision.source_record_id if revision is not None else ""),
             fetched_at=(revision.fetched_at if revision is not None else None),
             available_at=(revision.available_at if revision is not None else None),
-            raw_payload_hash=(revision.raw_payload_path if revision is not None else ""),
+            raw_payload_hash=raw_hash,
+            raw_payload_path=raw_path,
+            warnings=payload_warnings,
         )
 
     # -- market prices ---------------------------------------------------------
@@ -785,7 +909,8 @@ class Repository:
             iso_utc(point.fetched_at),
         )
 
-    def _record_price_revisions(self, series: PriceSeries) -> dict[tuple[str, str], str]:
+    def _record_price_revisions(self, series: PriceSeries, *,
+                                reason: str = "") -> dict[tuple[str, str], str]:
         """Keep the superseded row when a re-download changes the observation.
 
         Trigger fields are ``close``, ``adj_close``, ``dividend`` and ``split``
@@ -859,7 +984,8 @@ class Repository:
                     previous["dividend"],
                     previous["split"],
                     now,
-                    "re-download replaced the stored " + ", ".join(changed),
+                    self._validated_revision_reason(
+                        reason, "re-download replaced the stored " + ", ".join(changed)),
                 ),
             )
             revisions[(previous["price_date"], previous["price_type"])] = now
@@ -1121,7 +1247,8 @@ class Repository:
             )
         return len(series.points)
 
-    def _record_fx_revisions(self, series: FxSeries, *, replaced_at: datetime) -> int:
+    def _record_fx_revisions(self, series: FxSeries, *, replaced_at: datetime,
+                             reason: str = "") -> int:
         """Copy superseded FX rows into ``fx_revisions`` before they are overwritten.
 
         The copy is of the **stored** row — its own rate and its own
@@ -1166,11 +1293,26 @@ class Repository:
                     (row["fetched_at"] or row["retrieved_at"])
                     if "fetched_at" in keys else row["retrieved_at"],
                     iso_utc(replaced_at),
-                    "fx revision replaced " + ", ".join(changed),
+                    self._validated_revision_reason(
+                        reason, "fx revision replaced " + ", ".join(changed)),
                 ),
             )
             written += 1
         return written
+
+    def price_revision_summary(self) -> dict:
+        """Counts of stored price revisions by reason and ticker (D2-10)."""
+        rows = self._conn.execute(
+            "SELECT ticker, reason, COUNT(*) AS n FROM price_revisions "
+            "GROUP BY ticker, reason").fetchall()
+        return _summarise_revisions(rows, key_column="ticker")
+
+    def fx_revision_summary(self) -> dict:
+        """Counts of stored FX revisions by reason and key (D2-10)."""
+        rows = self._conn.execute(
+            "SELECT currency AS ticker, reason, COUNT(*) AS n FROM fx_revisions "
+            "GROUP BY currency, reason").fetchall()
+        return _summarise_revisions(rows, key_column="ticker")
 
     @staticmethod
     def _fx_point_from_row(row: Any) -> PricePoint:

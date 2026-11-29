@@ -107,6 +107,7 @@ class FxUpdateOutcome:
     skipped: dict[str, str] = field(default_factory=dict)
     anomalies: list[dict] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    direction: dict[str, str] = field(default_factory=dict)
 
 
 # --- session helpers ---------------------------------------------------------
@@ -500,6 +501,8 @@ def update_fx(
         if not isinstance(result, FxFetch):
             outcome.skipped[currency] = "provider-contract: not FxFetch"
             continue
+        if result.direction_status and result.direction_status != "unknown":
+            outcome.direction[currency] = result.direction_status
         if result.warnings:
             outcome.warnings.extend(
                 f"{currency}: {warning}" for warning in result.warnings
