@@ -32,6 +32,12 @@ def main():
                         help="QDII 估算的基準時間（YYYY-MM-DD[THH:MM]），用於補算歷史日期")
     parser.add_argument("--qdii-backtest", action="store_true",
                         help="對已保存的 QDII 估算記錄做回測，輸出 MAE/RMSE")
+    parser.add_argument("--qdii-evaluate", action="store_true",
+                        help="QDII 估算準確度評估（唯讀，輸出 Markdown/CSV/JSON）")
+    parser.add_argument("--qdii-evaluation-output", default=None,
+                        help="評估產物目錄（未指定時只印到 stdout）")
+    parser.add_argument("--qdii-evaluation-all-runs", action="store_true",
+                        help="評估時不做去重（同一目標日保留全部估算）")
     parser.add_argument("--qdii-strict-pit", action="store_true",
                         help="嚴格 PIT：只使用已驗證披露日的持倉（預設關閉）")
     parser.add_argument("--no-cache", action="store_true",
@@ -43,6 +49,9 @@ def main():
 
     setup_logging(args.verbose)
     apply_default_timeout()
+
+    if args.qdii_evaluate:
+        return _run_qdii_evaluation(args)
 
     # AUM 由 fetch_aum() 自動獲取，不再由 CLI 傳入（--aum 從未定義過）
     cfg = {
@@ -71,6 +80,23 @@ def main():
         from fa.analysis.estimation_backtest import run_backtest
         result = run_backtest(args.fund_code, Path(args.output) / args.fund_code)
         print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+def _run_qdii_evaluation(args) -> int:
+    """QDII-D4：只讀評估，不呼叫 analyze_fund、不連網。"""
+    if args.qdii_backtest:
+        print("[QDII] --qdii-backtest 與 --qdii-evaluate 同時指定，"
+              "以 --qdii-evaluate 為準（不做回測）")
+    from fa.application import reporting
+
+    dedupe = "none" if args.qdii_evaluation_all_runs else "latest"
+    report = reporting.evaluate_qdii(args.fund_code, dedupe=dedupe)
+    print(reporting.render_evaluation(report))
+    if args.qdii_evaluation_output:
+        paths = reporting.export_evaluation(report, args.qdii_evaluation_output)
+        for kind, path in paths.items():
+            print(f"[QDII] 已寫出 {kind}：{path}")
+    return 0
 
 
 def _print_qdii_summary(fund_code: str, estimate: dict) -> None:
@@ -117,3 +143,7 @@ def _print_qdii_summary(fund_code: str, estimate: dict) -> None:
     if estimate.get("warnings"):
         for warning in estimate["warnings"]:
             print(f"  ⚠ {warning}")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

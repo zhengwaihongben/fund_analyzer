@@ -337,3 +337,21 @@ G0–G6 的已知限制集中在此，來源是各批證據文件的「已知限
 - 文件同步：`docs/development/database_safety.md`、`docs/technical_specification/V2/04_database_schema.md`
   改為 schema 12；`specs/QDII_D1_holdings_spec.md`、`specs/DELIVERY_RULES.md` 與三份
   rulings 舊基線標為歷史並補新基線。
+
+## QDII-D4 — estimation accuracy evaluation (2026-11-30)
+
+- 新 `fa/analysis/nav_evaluation.py`：31 欄 `EvaluationSample`（frozen）、16 鍵誤差
+  統計、11 個分組維度、coverage 桶、模型版本比較、輸入快照重放（容差 1e-4）。
+- 新 `fa/application/evaluation.py`：唯讀載入 runs/results/inputs/official_nav，
+  `evaluate_estimates` 回 `EvaluationReport`，`write_evaluation_artifacts` 寫
+  Markdown／CSV(UTF-8-BOM)／JSON。
+- 新 `fa/reporting/evaluation_report.py`：固定九章（Sample accounting…Reading rules）。
+- CLI：`--qdii-evaluate`／`--qdii-evaluation-output`／`--qdii-evaluation-all-runs`，
+  在 `analyze_fund` 之前早退，補上 `python -m fa.cli` 的 `__main__`。
+- GUI：`fa/gui/evaluation_window.py` 唯讀表格視窗，`fa/gui/app.py` 註冊 `evaluation`。
+- 官方 NAV 只按精確 `nav_date` 配對，缺值列 `pending`；不使用 `nav_on_or_before`。
+- 凍結：`estimation_backtest.HISTORY_COLUMNS`（21 欄）與 `compute_metrics`（9 鍵）
+  未動，舊 CSV 的 `error` 仍是相對誤差。
+- 測試 +54：`test_nav_evaluation`（27）、`test_evaluation_service`（9）、
+  `test_evaluation_report`（8）、`test_evaluation_cli`（5）、`test_gui_evaluation`（5）。
+- 文件：`docs/development/qdii_d4_evaluation.md`、`docs/guides/usage.md`。

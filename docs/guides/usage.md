@@ -318,3 +318,70 @@ weight. Full design and schema: [qdii_d1_holdings.md](../development/qdii_d1_hol
   `rate-limited`、`no-tickers`），不發網路請求；暫時性失敗重試最多 3 次、總等待
   不超過 1.5 秒，耗盡時 `error_kind=retry-exhausted`，不會偽裝成 `last_known`。
   設計文件：[monitor_m2_market_data.md](../development/monitor_m2_market_data.md)。
+
+## QDII 估算準確度評估 (D4)
+
+一鍵評估已保存的 QDII 估算與官方 NAV 的差距（唯讀，不產生新估算、不寫資料庫）：
+
+```
+python -m fa.cli 000369 --qdii-evaluate
+python -m fa.cli 000369 --qdii-evaluate --qdii-evaluation-all-runs
+python -m fa.cli 000369 --qdii-evaluate --qdii-evaluation-output output\reports
+```
+
+- `--qdii-evaluate`：只讀評估，預設每個（基金, 目標日）只留最新一筆估算；
+  `--qdii-evaluation-all-runs` 關閉去重，逐筆列出。
+- `--qdii-evaluation-output DIR`：另寫 Markdown／CSV／JSON 三份產物；
+  只給旗標不給目錄時結果印在 stdout。
+- 官方 NAV 只按 `official_nav.nav_date` 精確配對；缺官方 NAV 的估算列為
+  `pending`（原因碼 `official-nav-missing`），不插補、不推估。
+- 誤差語義：`error = estimated_nav - official_nav`（NAV 絕對值），
+  `relative_error` 才除上官方 NAV；MAE 一律是 NAV 絕對誤差，MAPE 才是百分比。
+  引用 MAE 時必須同時給樣本數（n）。
+
+設計與判讀規則：[qdii_d4_evaluation.md](../development/qdii_d4_evaluation.md)。
+
+## 快照與事後評估（Monitor-M5）
+
+盤後監控每次抓取都會凍結一份快照，存進獨立快取庫
+`data/cache/monitor_snapshots.db`（`PRAGMA user_version=1`，已列入
+`.gitignore`）。快照庫與研究資料庫完全分離，不寫 `market_prices`、不寫
+`official_nav`，也不需要 migration；損毀或版本不符時整庫改名為
+`*.corrupt-<UTC>` 後重建，GUI/CLI 不會因此失敗。
+
+- 快照 ID：`mon-<基金>-<YYYYMMDDTHHMMSSZ>-<session_state>`，同一基金同一
+  觀測時刻只會有一列（重存是更新，不是新增）。
+- 「無效快照」（provider 失敗、覆蓋率 0 且沒有淨值貢獻）照樣寫入但標記
+  `is_valid=0`；若同一 ID 已有有效快照，寫入會被拒絕（`would-clobber-valid`），
+  避免壞資料覆蓋好資料。
+- 持倉記錄保存 36 個欄位（`HOLDING_FIELDS`），匯率時間來源固定為
+  `payload.fx_provider.fetched_at`，`holdings_snapshot_id` 由
+  `repository.snapshot_id_for(fund, quarter)` 推導，查不到時為 `None` 並標
+  `unknown`（不猜、不插補）。
+
+事後評估（唯讀，只讀官方 NAV 與快照庫）：
+
+```bash
+python -m fa.analysis.monitor_evaluation --fund-code 000369
+python -m fa.analysis.monitor_evaluation --fund-code 000369 --json
+python -m fa.analysis.monitor_evaluation --fund-code 000369 \
+    --store data/cache/monitor_snapshots.db --db data/database/fund_analyzer.db
+python -m fa.analysis.monitor_evaluation --fund-code 000369 --min-samples 1
+```
+
+- 誤差語義：`error = known_nav_contribution − actual_move × 100`（百分點）；
+  `actual_move` 由官方 NAV 配對 `base = 最後一個 < session_date 的淨值日`、
+  `next = 第一個 >= session_date 的淨值日` 算出。
+- 官方 NAV 未公佈 → `missing-next`（`nav-not-published`），沒有前一筆淨值 →
+  `missing-base`，一律留 `None`，**不以 0 或前一日淨值代替**。
+- 缺價（ticker 收盤價）→ `missing-prices` 並列出 `missing_tickers`，不重新
+  歸一化權重。
+- 報表永遠列出 `sample_n`／`missing_n` 與四個覆蓋率分桶；有效樣本低於
+  `min_samples`（預設 20）時 `predictive_claim_allowed=false`，並附上固定
+  聲明「不得宣稱」模型具備預測能力。`--min-samples` 只改門檻，不會隱藏小樣本
+  分組。
+- 產品庫一律以 `connect(path, read_only=True, allow_old_schema=True)` 開啟；
+  目前只有基金 `000369` 有官方 NAV，其他基金會得到 `snapshot_n=0` 與清楚的
+  警告，而不是假數字。
+
+設計文件：[monitor_m5_snapshot_evaluation.md](../development/monitor_m5_snapshot_evaluation.md)。

@@ -138,6 +138,7 @@ class FundAnalyzerGUI:
         self._history_rows = []
         self.windows.register("post_market", self._make_post_market_window)
         self.windows.register("bundle_verify", self._make_bundle_verify_window)
+        self.windows.register("evaluation", self._make_evaluation_window)
 
     # --------------------------------------------------------
     # UI 佈局
@@ -793,6 +794,22 @@ class FundAnalyzerGUI:
     def open_bundle_verify_window(self):
         self.windows.register("bundle_verify", self._make_bundle_verify_window)
         self.windows.open("bundle_verify")
+
+    def _make_evaluation_window(self, parent, **kwargs):
+        """QDII 估算準確度評估：唯讀檢視，不寫入任何資料。"""
+        from fa.gui.evaluation_window import EvaluationWindow
+
+        report = kwargs.get("report")
+        if report is None:
+            from fa.application import reporting
+
+            report = reporting.evaluate_qdii(self.code_var.get().strip() or None)
+        return EvaluationWindow(parent, report)
+
+    def open_evaluation_window(self):
+        """打開 QDII 估算準確度評估視窗（只讀）。"""
+        self.windows.register("evaluation", self._make_evaluation_window)
+        self.windows.open("evaluation")
 
     def _make_post_market_window(self, parent, *, fund_code, output_dir):
         from fa.gui.post_market import PostMarketWindow

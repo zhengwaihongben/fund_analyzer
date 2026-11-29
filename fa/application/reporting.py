@@ -198,6 +198,28 @@ def export_multi_comparison(
     return _write(text, name, COMPARISON_SUFFIX, target_dir)
 
 
+def evaluate_qdii(fund_code: str | None = None, *, dedupe: str = "latest",
+                  repository_path: str | Path | None = None):
+    """QDII 估算準確度評估（QDII-D4）：唯讀載入歷史估算並統計誤差。"""
+    from fa.application import evaluation
+
+    return evaluation.evaluate_estimates(
+        fund_code, db_path=repository_path, dedupe=dedupe)
+
+
+def render_evaluation(report) -> str:
+    from fa.reporting.evaluation_report import render
+
+    return render(report)
+
+
+def export_evaluation(report, save_dir: str | Path) -> dict:
+    """寫出 Markdown／CSV／JSON 三份評估產物。"""
+    from fa.application import evaluation
+
+    return evaluation.write_evaluation_artifacts(report, save_dir)
+
+
 def _write(text: str, run_id: str, suffix: str,
            target_dir: str | Path | None) -> Path:
     directory = Path(target_dir) if target_dir is not None else REPORTS_DIR
@@ -214,8 +236,10 @@ __all__ = [
     "REPORTS_DIR",
     "compare_backtest_runs",
     "compare_many_backtest_runs",
+    "evaluate_qdii",
     "export_backtest",
     "export_comparison",
+    "export_evaluation",
     "export_multi_comparison",
     "export_estimation",
     "history_backtests",
@@ -223,6 +247,7 @@ __all__ = [
     "performance_report",
     "render_backtest",
     "render_estimation",
+    "render_evaluation",
     "render_run_comparison",
     "render_multi_comparison_report",
 ]
