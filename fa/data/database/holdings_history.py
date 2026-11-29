@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Holdings revisions: the same quarter may be imported more than once.
 
 ``holdings_snapshots`` remains the per-quarter *head* (one row per fund and
@@ -8,9 +8,19 @@ never destroys the data an earlier estimate was based on.
 
 ``revision_id`` is a content hash: sha1 over ``fund|quarter|digest|fetched_at``
 where ``digest`` is sha256 of the canonical JSON of the normalised payload
-(keys sorted, weights rounded to ten decimals).  Re-importing identical content
-with the same ``fetched_at`` therefore yields the same id and adds no revision;
-``revision_no`` is scoped to ``(fund_code, quarter)``.
+(keys sorted, weights rounded to ten decimals).  The payload covers the
+disclosed portfolio (assets, holding_date, disclosure_date, disclosure type,
+source, fund, quarter) **and** the provenance fields that change how the
+numbers should be read: ``holdings_scope``, ``disclosure_evidence``,
+``source_url`` and ``source_record_id``.  Correcting any of those is therefore a
+new revision instead of a silent overwrite of the head (QD1-F3).  The exact
+field list is documented on :func:`canonical_payload`; the schema-v12 backfill
+(fa11 -> 12) builds its ``revision_no = 1`` rows with the same formula, so
+legacy and imported revisions hash consistently.
+
+Re-importing identical content with the same ``fetched_at`` therefore yields
+the same id and adds no revision; ``revision_no`` is scoped to
+``(fund_code, quarter)``.
 """
 from __future__ import annotations
 
@@ -68,11 +78,29 @@ def canonical_asset(asset: Asset) -> dict[str, Any]:
 
 def canonical_payload(*, fund_code: str, quarter: str, holding_date: date | None,
                       disclosure_date: date | None, disclosure_date_type: str,
-                      source: str, assets: Iterable[Asset]) -> str:
+                      source: str, assets: Iterable[Asset],
+                      holdings_scope: str = SCOPE_UNKNOWN,
+                      disclosure_evidence: str = "",
+                      source_url: str = "",
+                      source_record_id: str = "") -> str:
     """The exact byte payload ``revision_id`` hashes.
 
-    It contains only facts that describe the disclosed portfolio; volatile
-    metadata (created_at, fetched_at) is added separately by
+    Hash inputs (all of them, stable ordering):
+
+    - ``fund_code``, ``quarter``;
+    - ``holding_date``, ``disclosure_date`` (ISO-8601 or ``""``);
+    - ``disclosure_date_type`` (``observed`` / ``estimated`` / ``unknown``);
+    - ``source``, ``source_url``, ``source_record_id``;
+    - ``holdings_scope`` (``top10`` / ``partial`` / ``full_portfolio`` /
+      ``unknown_scope``);
+    - ``disclosure_evidence``;
+    - ``assets`` sorted by ``asset_id``: ``asset_id``, ``name``, ``ticker``,
+      ``identifier``, ``market``, ``currency``, ``asset_type``,
+      ``asset_type_source``, ``asset_type_confidence``, ``weight`` (rounded to
+      ten decimals).
+
+    Volatile metadata (created_at, fetched_at, available_at, raw payload file
+    path) is **not** part of the digest; ``fetched_at`` is appended by
     :func:`revision_id_for` so identical content re-imported later still maps to
     a new revision only when the caller supplies a new ``fetched_at``.
     """
@@ -85,6 +113,10 @@ def canonical_payload(*, fund_code: str, quarter: str, holding_date: date | None
         "disclosure_date": _iso(disclosure_date),
         "disclosure_date_type": str(disclosure_date_type),
         "source": str(source or ""),
+        "source_url": str(source_url or ""),
+        "source_record_id": str(source_record_id or ""),
+        "holdings_scope": str(holdings_scope or ""),
+        "disclosure_evidence": str(disclosure_evidence or ""),
         "assets": rows,
     }
     return json.dumps(payload, ensure_ascii=False, sort_keys=True,
@@ -93,12 +125,18 @@ def canonical_payload(*, fund_code: str, quarter: str, holding_date: date | None
 
 def content_digest(*, fund_code: str, quarter: str, holding_date: date | None,
                    disclosure_date: date | None, disclosure_date_type: str,
-                   source: str, assets: Iterable[Asset]) -> str:
+                   source: str, assets: Iterable[Asset],
+                   holdings_scope: str = SCOPE_UNKNOWN,
+                   disclosure_evidence: str = "",
+                   source_url: str = "",
+                   source_record_id: str = "") -> str:
     payload = canonical_payload(
         fund_code=fund_code, quarter=quarter, holding_date=holding_date,
         disclosure_date=disclosure_date,
         disclosure_date_type=disclosure_date_type, source=source,
-        assets=assets)
+        assets=assets, holdings_scope=holdings_scope,
+        disclosure_evidence=disclosure_evidence, source_url=source_url,
+        source_record_id=source_record_id)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -224,11 +262,11 @@ def revision_from_row(row: Any, assets: Iterable[Any] = ()) -> HoldingRevision:
         holdings_scope=value("holdings_scope", SCOPE_UNKNOWN),
         total_reported_weight=float(value("total_reported_weight") or 0.0),
         created_at=_parse_datetime(value("created_at")),
-        assets=[_asset_from_row(item) for item in assets],
+        assets=[asset_from_row(item) for item in assets],
     )
 
 
-def _asset_from_row(row: Any) -> Asset:
+def asset_from_row(row: Any) -> Asset:
     def value(key: str, default: Any = None) -> Any:
         try:
             return row[key]
@@ -246,6 +284,8 @@ def _asset_from_row(row: Any) -> Asset:
         identifier=value("identifier") or "",
         asset_type_source=value("asset_type_source") or "",
         asset_type_confidence=value("asset_type_confidence"),
+        provider_symbol=value("provider_symbol") or "",
+        mapping_status=value("mapping_status") or "",
     )
 
 
@@ -285,4 +325,5 @@ __all__ = [
     "content_digest",
     "revision_from_row",
     "revision_id_for",
+    "asset_from_row",
 ]

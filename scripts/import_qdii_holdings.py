@@ -30,6 +30,7 @@ sys.path.insert(0, str(ROOT))
 
 from fa.data.database.holdings_history import (  # noqa: E402
     DISCLOSURE_TYPES,
+    PROVIDER_YAHOO,
     SCOPE_UNKNOWN,
     SCOPES,
     TYPE_OBSERVED,
@@ -194,14 +195,18 @@ def main(argv: list[str] | None = None) -> int:
             fund_code=fund, quarter=quarter, holding_date=holding_date,
             disclosure_date=disclosure_date,
             disclosure_date_type=args.disclosure_type, source=args.source,
-            assets=assets)
+            assets=assets, holdings_scope=args.scope,
+            disclosure_evidence=args.disclosure_evidence,
+            source_url=args.source_url)
         raw_bytes = json.dumps(payload, ensure_ascii=False, sort_keys=True,
                                separators=(",", ":")).encode("utf-8")
         digest = content_digest(
             fund_code=fund, quarter=quarter, holding_date=holding_date,
             disclosure_date=disclosure_date,
             disclosure_date_type=args.disclosure_type,
-            source=args.source, assets=assets)
+            source=args.source, assets=assets, holdings_scope=args.scope,
+            disclosure_evidence=args.disclosure_evidence,
+            source_url=args.source_url)
         revision_id = revision_id_for(fund, quarter, digest, fetched)
         raw_hash = hashlib.sha256(raw_bytes).hexdigest()
         if args.dry_run:
@@ -226,6 +231,14 @@ def main(argv: list[str] | None = None) -> int:
         repository = Repository(database)
         try:
             revision_id = repository.save_snapshot_revision(revision)
+            # QD1-F4: every imported asset gets a yahoo mapping with its
+            # source/version so readers never have to guess the provider
+            # symbol (D8: mappings carry source + version).
+            for asset in assets:
+                repository.save_symbol_mapping(
+                    asset.asset_id, PROVIDER_YAHOO,
+                    provider_symbol=asset.ticker or asset.identifier,
+                    source="import", version="1", status="mapped")
             stored = [item for item in repository.load_snapshot_revisions(fund, quarter)
                       if item.revision_id == revision_id]
         finally:

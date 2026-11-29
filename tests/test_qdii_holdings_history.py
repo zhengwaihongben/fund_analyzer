@@ -21,11 +21,27 @@ def _asset(asset_id: str, weight: float) -> Asset:
 
 
 def _snapshot(*, disclosure: date = date(2025, 4, 21),
-              weight: float = 0.5, fetched_at=None) -> HoldingSnapshot:
+              weight: float = 0.5, fetched_at=None,
+              disclosure_date_type: str = "estimated",
+              disclosure_source: str = "",
+              disclosure_confidence=None,
+              disclosure_evidence: str = "",
+              holdings_scope: str = "top10",
+              source_url: str = "",
+              source_record_id: str = "",
+              raw_payload_hash: str = "",
+              available_at=None) -> HoldingSnapshot:
     return HoldingSnapshot(
         fund_code="000001", assets=[_asset("A1", weight)],
         quarter="2025Q1", holding_date=date(2025, 3, 31),
         disclosure_date=disclosure, source="probe", fetched_at=fetched_at,
+        disclosure_date_type=disclosure_date_type,
+        disclosure_source=disclosure_source,
+        disclosure_confidence=disclosure_confidence,
+        disclosure_evidence=disclosure_evidence,
+        holdings_scope=holdings_scope,
+        source_url=source_url, source_record_id=source_record_id,
+        raw_payload_hash=raw_payload_hash, available_at=available_at,
     )
 
 
@@ -83,6 +99,134 @@ class RevisionRepositoryTests(unittest.TestCase):
         snapshot = snapshot_from_assets(revision)
         self.assertEqual(snapshot.fund_code, "000001")
         self.assertEqual(len(snapshot.assets), 1)
+
+
+class HeadProvenanceTests(unittest.TestCase):
+    """QD1-F1: snapshot_as_of() must not drop the head's provenance."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self._tmp.name) / "x.db"
+        connect(self.path).close()
+        self.repository = Repository(self.path)
+
+    def tearDown(self) -> None:
+        self.repository.close()
+        self._tmp.cleanup()
+
+    def _round_trip(self, **kwargs) -> HoldingSnapshot:
+        self.repository.save_snapshot(_snapshot(**kwargs))
+        snapshot = self.repository.snapshot_as_of("000001", date(2026, 1, 1))
+        self.assertIsNotNone(snapshot)
+        return snapshot
+
+    def test_estimated_top10_round_trips_every_provenance_field(self) -> None:
+        fetched = datetime(2025, 5, 2, 8, 0, tzinfo=timezone.utc)
+        snapshot = self._round_trip(
+            disclosure_date_type="estimated",
+            disclosure_source="rule:quarter_end+21",
+            disclosure_confidence=0.3,
+            holdings_scope="top10", fetched_at=fetched,
+            source_url="https://example.test/q1",
+            source_record_id="rec-1",
+            raw_payload_hash="data/qdii_raw/000001/2025Q1.json",
+            available_at=datetime(2025, 5, 3, tzinfo=timezone.utc),
+        )
+        self.assertEqual(snapshot.disclosure_date_type, "estimated")
+        self.assertTrue(snapshot.disclosure_date_estimated)
+        self.assertEqual(snapshot.holdings_scope, "top10")
+        self.assertEqual(snapshot.disclosure_source, "rule:quarter_end+21")
+        self.assertEqual(snapshot.disclosure_confidence, 0.3)
+        self.assertEqual(snapshot.fetched_at, fetched)
+        self.assertEqual(snapshot.source_url, "https://example.test/q1")
+        self.assertEqual(snapshot.source_record_id, "rec-1")
+        self.assertEqual(snapshot.raw_payload_hash,
+                         "data/qdii_raw/000001/2025Q1.json")
+        self.assertEqual(snapshot.available_at,
+                         datetime(2025, 5, 3, tzinfo=timezone.utc))
+        self.assertEqual(snapshot.total_reported_weight, 0.5)
+
+    def test_observed_partial_round_trips_every_provenance_field(self) -> None:
+        fetched = datetime(2025, 5, 2, 9, 30, tzinfo=timezone.utc)
+        snapshot = self._round_trip(
+            disclosure_date_type="observed",
+            disclosure_source="eastmoney",
+            disclosure_evidence="sha256:abc",
+            holdings_scope="partial", fetched_at=fetched,
+        )
+        self.assertEqual(snapshot.disclosure_date_type, "observed")
+        self.assertFalse(snapshot.disclosure_date_estimated)
+        self.assertEqual(snapshot.holdings_scope, "partial")
+        self.assertEqual(snapshot.disclosure_source, "eastmoney")
+        self.assertEqual(snapshot.disclosure_evidence, "sha256:abc")
+        self.assertEqual(snapshot.fetched_at, fetched)
+
+
+class HeadOrderingTests(unittest.TestCase):
+    """QD1-F2/F3: the head only moves forward and matches its revision."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self._tmp.name) / "x.db"
+        connect(self.path).close()
+        self.repository = Repository(self.path)
+
+    def tearDown(self) -> None:
+        self.repository.close()
+        self._tmp.cleanup()
+
+    def test_reimporting_an_older_revision_does_not_move_the_head_back(self) -> None:
+        self.repository.save_snapshot(_snapshot(disclosure=date(2025, 5, 20)))
+        self.repository.save_snapshot(_snapshot(disclosure=date(2025, 4, 15),
+                                                weight=0.6))
+        revisions = self.repository.load_snapshot_revisions("000001")
+        self.assertEqual(len(revisions), 2)
+        head = self.repository.snapshot_as_of("000001", date(2026, 1, 1))
+        self.assertEqual(head.disclosure_date, date(2025, 5, 20))
+        current = self.repository.load_snapshot_revisions("000001")[-1]
+        self.assertGreater(current.revision_no, 1)
+
+    def test_replaying_the_older_revision_keeps_the_newer_head(self) -> None:
+        newer = self.repository.save_snapshot(_snapshot(disclosure=date(2025, 5, 20)))
+        older_snapshot = _snapshot(disclosure=date(2025, 4, 15), weight=0.6)
+        self.repository.save_snapshot(older_snapshot)
+        older = [item for item in self.repository.load_snapshot_revisions("000001")
+                 if item.disclosure_date == date(2025, 4, 15)][0]
+        # A replay of the stored (older) revision must be a no-op for the head.
+        self.repository.save_snapshot_revision(older)
+        head = self.repository.snapshot_as_of("000001", date(2026, 1, 1))
+        self.assertEqual(head.disclosure_date, date(2025, 5, 20))
+        self.assertEqual(head.fund_code, "000001")
+        self.assertEqual(len(self.repository.load_snapshot_revisions("000001")), 2)
+        self.assertTrue(newer)
+
+    def test_same_fetched_at_scope_correction_is_a_new_revision(self) -> None:
+        fetched = datetime(2025, 5, 2, tzinfo=timezone.utc)
+        self.repository.save_snapshot(_snapshot(
+            fetched_at=fetched, holdings_scope="top10"))
+        self.repository.save_snapshot(_snapshot(
+            fetched_at=fetched, holdings_scope="partial"))
+        revisions = self.repository.load_snapshot_revisions("000001")
+        self.assertEqual(len(revisions), 2)
+        self.assertNotEqual(revisions[0].revision_id, revisions[1].revision_id)
+        head = self.repository.snapshot_as_of("000001", date(2026, 1, 1))
+        self.assertEqual(head.holdings_scope, "partial")
+        self.assertEqual(head.holdings_scope, revisions[1].holdings_scope)
+
+    def test_scope_and_evidence_change_the_content_digest(self) -> None:
+        kwargs = dict(fund_code="000001", quarter="2025Q1",
+                      holding_date=date(2025, 3, 31),
+                      disclosure_date=date(2025, 4, 21),
+                      disclosure_date_type="estimated", source="probe",
+                      assets=[_asset("A1", 0.5)])
+        base = holdings_history.content_digest(**kwargs)
+        scoped = holdings_history.content_digest(
+            **kwargs, holdings_scope="partial")
+        evidenced = holdings_history.content_digest(
+            **kwargs, disclosure_evidence="sha256:abc")
+        self.assertNotEqual(base, scoped)
+        self.assertNotEqual(base, evidenced)
+        self.assertNotEqual(scoped, evidenced)
 
 
 class HashContractTests(unittest.TestCase):

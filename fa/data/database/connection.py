@@ -341,7 +341,8 @@ def _backfill_holdings_revisions(conn: sqlite3.Connection) -> None:
         digest = content_digest(
             fund_code=head["fund_code"], quarter=head["quarter"],
             holding_date=head["holding_date"], disclosure_date=head["disclosure_date"],
-            disclosure_date_type=dtype, source=head["source"] or "", assets=assets)
+            disclosure_date_type=dtype, source=head["source"] or "", assets=assets,
+            holdings_scope=scope)
         revision_id = revision_id_for(head["fund_code"], head["quarter"], digest)
         conn.execute(
             """

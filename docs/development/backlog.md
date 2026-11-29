@@ -231,3 +231,23 @@ G0–G6 的已知限制集中在此，來源是各批證據文件的「已知限
   `import_qdii_holdings`、`upgrade_database`（非 dry-run）、`ingest_market_data`、
   `backtest_report`（run）在目標是正式庫且沒有 `--allow-production` 時 exit 2。
   測試：`tests/test_production_db_guard.py`（18 tests，測試前後正式庫 SHA 不變）。
+
+## QDII-D1 修正：head 一致性與 mapping (2026-11-29)
+
+- QD1-F1：`Repository._snapshot_from_row` 改為從 `current_revision_id` 帶回
+  `disclosure_date_type`／`holdings_scope`／`disclosure_source`／`confidence`／
+  `evidence`／`fetched_at`／`available_at`／`raw_payload`；`snapshot_as_of` 以
+  `(holding_date, disclosure_date, revision_no, created_at)` 排序。新增
+  estimated/top10 與 observed/partial 的 head 往返測試。
+- QD1-F2：head 只前進。`_ensure_head`／`_advance_head` 以
+  `(disclosure_date, revision_no, created_at)` 字典序比較，重匯較舊 revision
+  只追加歷史；`save_snapshot_revision` 對已存在 id 直接 no-op。新增「先新後舊」
+  與「重播舊 revision」測試。
+- QD1-F3：`canonical_payload` 納入 `holdings_scope`、`disclosure_evidence`、
+  `source_url`、`source_record_id`；同 fetched_at 的 provenance 修正會產生新
+  revision，head 與 revision 不再不一致。migration 回填沿用同一公式。
+- QD1-F4：`scripts/import_qdii_holdings.py` 匯入時寫入 `asset_symbol_mappings`
+  （source `import`、version `1`、status `mapped`）；讀 revision 資產時 join
+  mapping 填入 `provider_symbol`／`mapping_status`。
+- 文件：`docs/development/qdii_d1_holdings.md` §3 更新 hash 輸入清單與 head
+  前進規則。

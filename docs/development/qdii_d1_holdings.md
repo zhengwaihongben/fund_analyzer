@@ -53,22 +53,42 @@ revision 帳本＋四態 PIT」，並補上匯入／稽核腳本與四層 covera
 
 `fa/data/database/holdings_history.py` 定義雜湊輸入：canonical payload 為
 `fund_code`、`quarter`、`holding_date`、`disclosure_date`、
-`disclosure_date_type`、`source` 與依 `asset_id` 排序的資產陣列（每筆含
-`asset_id`/`name`/`ticker`/`identifier`/`weight`/`asset_type`/`market`/`currency`），
+`disclosure_date_type`、`source`、`source_url`、`source_record_id`、
+`holdings_scope`、`disclosure_evidence` 與依 `asset_id` 排序的資產陣列（每筆含
+`asset_id`/`name`/`ticker`/`identifier`/`weight`/`asset_type`/
+`asset_type_source`/`asset_type_confidence`/`market`/`currency`），
 以 `json.dumps(..., sort_keys=True, ensure_ascii=False, separators=(",", ":"))`
 序列化後取 sha256（`content_digest`）。
+
+> QD1-F3：`holdings_scope`、`disclosure_evidence`、`source_url`、
+> `source_record_id` 自 2026-11-29 起納入 payload。同樣 `fetched_at` 下只修正
+> scope 或證據也會產生新 `revision_id`，不會再出現「head 的 scope 被改、但
+> revision 沒增加」的不一致。schema 12 之前的估算資料回填成 `revision_no = 1`
+> 時沿用同一公式（正式庫當時尚未執行 v12 migration，沒有既有 revision 列要
+> 遷移）。
 
 - `revision_id = sha1(f"{fund_code}|{quarter}|{digest}|{fetched_at or ''}")[:20]`；
 - `revision_no` 只在同一 `(fund_code, quarter)` 內遞增；
 - 同內容且同 `fetched_at` 重跑 → 同一 `revision_id`，不新增 revision；
-- 內容改變（例如權重 0.5 → 0.6）→ 追加 `revision_no = 2`，head 的
-  `current_revision_id` 指向最新一筆；
+- 內容改變（例如權重 0.5 → 0.6，或 scope `top10` → `partial`）→ 追加
+  `revision_no = 2`；
+- **head 只前進（QD1-F2）**：以 `(disclosure_date, revision_no, created_at)`
+  字典序比較，候選較新才更新 `holdings_snapshots.current_revision_id`；重匯較舊
+  的 revision 只追加歷史，不會把 head 退回事後看來更舊的揭露日；
 - `save_snapshot()` 仍回傳原本的 `snapshot_id`（同一季仍是一列 head）。
 
 `Repository` 提供 `save_snapshot_revision`、`load_snapshot_revisions`、
 `snapshot_revision_as_of`（參數 `day: datetime.date`，回傳
 `HoldingRevision | None`）與 mapping 的 `save_symbol_mapping`／
-`load_symbol_mapping`／`list_symbol_mappings`。
+`load_symbol_mapping`／`list_symbol_mappings`。`snapshot_as_of()` 讀 head 時
+會帶回目前 revision 的完整 provenance（type／scope／source／evidence／
+fetched_at／available_at／raw payload），不再落回預設值（QD1-F1）；revision
+資產讀取時 join `asset_symbol_mappings`，填入 `Asset.provider_symbol` 與
+`mapping_status`。
+
+匯入腳本（`scripts/import_qdii_holdings.py`）在 `--apply` 時為每個資產寫入
+`asset_symbol_mappings`：`mapping_source='import'`、`mapping_version='1'`、
+`mapping_status='mapped'`、`provider_symbol` 取 ticker（QD1-F4）。
 
 ## 4. 披露型別、provenance 與原始 payload（D3／D6）
 

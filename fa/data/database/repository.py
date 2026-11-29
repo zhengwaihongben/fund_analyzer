@@ -18,7 +18,9 @@ from typing import Any, Iterable
 from fa.config import PRICE_REVISION_TOLERANCE
 from fa.data.database.connection import DatabaseError, connect, dumps, loads
 from fa.data.database.holdings_history import (
+    PROVIDER_YAHOO,
     HoldingRevision,
+    asset_from_row,
     content_digest,
     revision_from_row,
     revision_id_for,
@@ -246,9 +248,9 @@ class Repository:
         with self._conn:
             # The head row must exist before the revision (revisions.snapshot_id
             # is a foreign key); the revision then fills current_revision_id.
-            self._write_head(snapshot, snapshot_id, None)
+            self._ensure_head(snapshot, snapshot_id)
             revision = self._record_revision(snapshot, snapshot_id)
-            self._write_head(snapshot, snapshot_id, revision.revision_id)
+            self._advance_head(snapshot, snapshot_id, revision)
             for asset in snapshot.assets:
                 self._conn.execute(
                     """
@@ -317,6 +319,72 @@ class Repository:
             ),
         )
 
+    def _head_row(self, snapshot_id: str):
+        """The head row plus the material needed to compare revision order."""
+        return self._conn.execute(
+            """
+            SELECT h.*, r.revision_no AS current_revision_no,
+                   r.created_at AS current_created_at
+              FROM holdings_snapshots h
+              LEFT JOIN holdings_snapshot_revisions r
+                     ON r.revision_id = h.current_revision_id
+             WHERE h.snapshot_id = ?
+            """,
+            (snapshot_id,),
+        ).fetchone()
+
+    def _ensure_head(self, snapshot: HoldingSnapshot, snapshot_id: str) -> None:
+        """Create the head row when it is missing; never overwrite it (F2)."""
+        self._conn.execute(
+            """
+            INSERT OR IGNORE INTO holdings_snapshots
+                (snapshot_id, fund_code, quarter, holding_date, disclosure_date,
+                 disclosure_date_estimated, disclosure_date_type, holdings_scope,
+                 current_revision_id, source, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                snapshot_id,
+                snapshot.fund_code,
+                snapshot.quarter or "",
+                snapshot.holding_date.isoformat(),
+                snapshot.disclosure_date.isoformat(),
+                1 if snapshot.disclosure_date_estimated else 0,
+                snapshot.disclosure_date_type,
+                snapshot.holdings_scope,
+                None,
+                snapshot.source,
+                datetime.now().isoformat(timespec="seconds"),
+            ),
+        )
+
+    def _advance_head(self, snapshot: HoldingSnapshot, snapshot_id: str,
+                      revision: HoldingRevision) -> bool:
+        """Point the head at ``revision`` only when it is newer (QD1-F2).
+
+        Ordering is ``(disclosure_date, revision_no, created_at)`` — the same
+        order a reader uses to answer "which version is current".  Re-importing
+        an older revision therefore appends to the history without moving the
+        head backwards.
+        """
+        existing = self._head_row(snapshot_id)
+        if existing is not None and existing["current_revision_id"]:
+            current_key = (
+                existing["disclosure_date"] or "",
+                int(existing["current_revision_no"] or 0),
+                existing["current_created_at"] or "",
+            )
+            candidate_key = (
+                revision.disclosure_date.isoformat() if revision.disclosure_date else "",
+                int(revision.revision_no or 0),
+                (revision.created_at.isoformat(timespec="seconds")
+                 if revision.created_at else ""),
+            )
+            if candidate_key <= current_key:
+                return False
+        self._write_head(snapshot, snapshot_id, revision.revision_id)
+        return True
+
     def _latest_revision(self, fund_code: str, quarter: str):
         return self._conn.execute(
             """
@@ -332,24 +400,34 @@ class Repository:
         """Append a revision when the content changed; reuse it otherwise.
 
         The same content with the same ``fetched_at`` hashes to the same id, so
-        a retried import is idempotent (D1).  A real change to any asset, date
-        or source produces the next ``revision_no`` for this (fund, quarter).
+        a retried import is idempotent (D1).  A real change to any asset, date,
+        scope or provenance field produces the next ``revision_no`` for this
+        (fund, quarter); the head is advanced separately via
+        :meth:`_advance_head`.
         """
         digest = content_digest(
             fund_code=snapshot.fund_code, quarter=snapshot.quarter or "",
             holding_date=snapshot.holding_date,
             disclosure_date=snapshot.disclosure_date,
             disclosure_date_type=snapshot.disclosure_date_type,
-            source=snapshot.source, assets=snapshot.assets)
+            source=snapshot.source, assets=snapshot.assets,
+            holdings_scope=snapshot.holdings_scope,
+            disclosure_evidence=snapshot.disclosure_evidence,
+            source_url=snapshot.source_url,
+            source_record_id=snapshot.source_record_id)
+        revision_id = revision_id_for(snapshot.fund_code, snapshot.quarter or "",
+                                      digest, snapshot.fetched_at)
+        existing = self._conn.execute(
+            "SELECT * FROM holdings_snapshot_revisions WHERE revision_id = ?",
+            (revision_id,)).fetchone()
+        if existing is not None:
+            return revision_from_row(existing)
         latest = self._latest_revision(snapshot.fund_code, snapshot.quarter or "")
-        if latest is not None and latest["raw_payload_hash"] == digest:
-            return revision_from_row(latest)
         revision_no = int(latest["revision_no"]) + 1 if latest else 1
         revision = HoldingRevision(
             fund_code=snapshot.fund_code,
             quarter=snapshot.quarter or "",
-            revision_id=revision_id_for(snapshot.fund_code, snapshot.quarter or "",
-                                       digest, snapshot.fetched_at),
+            revision_id=revision_id,
             revision_no=revision_no,
             holding_date=snapshot.holding_date,
             disclosure_date=snapshot.disclosure_date,
@@ -427,14 +505,19 @@ class Repository:
             )
 
     def save_snapshot_revision(self, revision: HoldingRevision) -> str:
-        """Store one revision (creating the head row when necessary)."""
+        """Store one revision (creating the head row when necessary).
+
+        A revision that is already present is a no-op for the head (QD1-F2): an
+        import that replays an older version must not move
+        ``current_revision_id`` backwards.
+        """
         if not revision.fund_code or not revision.quarter:
             raise DatabaseError("revision 需要 fund_code 與 quarter")
         snapshot_id = snapshot_id_for(revision.fund_code, revision.quarter)
         self.upsert_fund(revision.fund_code, source=revision.source)
         head = snapshot_from_assets(revision, snapshot_id)
         with self._conn:
-            self._write_head(head, snapshot_id, revision.revision_id)
+            self._ensure_head(head, snapshot_id)
             existing = self._conn.execute(
                 "SELECT 1 FROM holdings_snapshot_revisions WHERE revision_id = ?",
                 (revision.revision_id,)).fetchone()
@@ -443,6 +526,7 @@ class Repository:
             latest = self._latest_revision(revision.fund_code, revision.quarter)
             revision.revision_no = (int(latest["revision_no"]) + 1) if latest else 1
             self._insert_revision(snapshot_id, revision)
+            self._advance_head(head, snapshot_id, revision)
         return revision.revision_id
 
     def load_snapshot_revisions(self, fund_code: str,
@@ -455,11 +539,7 @@ class Repository:
         sql += " ORDER BY holding_date ASC, revision_no ASC"
         out: list[HoldingRevision] = []
         for row in self._conn.execute(sql, params).fetchall():
-            assets = self._conn.execute(
-                "SELECT * FROM holdings_revision_assets WHERE revision_id = ? "
-                "ORDER BY weight DESC, asset_id ASC",
-                (row["revision_id"],)).fetchall()
-            out.append(revision_from_row(row, assets))
+            out.append(revision_from_row(row, self._revision_assets(row["revision_id"])))
         return out
 
     def snapshot_revision_as_of(self, fund_code: str,
@@ -476,10 +556,7 @@ class Repository:
         ).fetchone()
         if row is None:
             return None
-        assets = self._conn.execute(
-            "SELECT * FROM holdings_revision_assets WHERE revision_id = ? "
-            "ORDER BY weight DESC, asset_id ASC", (row["revision_id"],)).fetchall()
-        return revision_from_row(row, assets)
+        return revision_from_row(row, self._revision_assets(row["revision_id"]))
 
     # -- asset symbol mappings -------------------------------------------------
     def save_symbol_mapping(self, asset_id: str, provider: str,
@@ -530,48 +607,89 @@ class Repository:
         """Newest snapshot disclosed on or before ``day`` (point-in-time)."""
         rows = self._conn.execute(
             """
-            SELECT * FROM holdings_snapshots
-            WHERE fund_code = ? AND disclosure_date <= ? AND holding_date <= ?
-            ORDER BY holding_date DESC, disclosure_date DESC
-            LIMIT 1
+            SELECT h.*, r.revision_no AS current_revision_no,
+                   r.created_at AS current_created_at
+              FROM holdings_snapshots h
+              LEFT JOIN holdings_snapshot_revisions r
+                     ON r.revision_id = h.current_revision_id
+             WHERE h.fund_code = ? AND h.disclosure_date <= ? AND h.holding_date <= ?
+             ORDER BY h.holding_date DESC, h.disclosure_date DESC,
+                      COALESCE(r.revision_no, 0) DESC,
+                      COALESCE(r.created_at, '') DESC
+             LIMIT 1
             """,
             (str(fund_code).strip(), day.isoformat(), day.isoformat()),
         ).fetchall()
         return self._snapshot_from_row(rows[0]) if rows else None
 
-    def _snapshot_from_row(self, row: sqlite3.Row) -> HoldingSnapshot:
-        assets: list[Asset] = []
-        for item in self._conn.execute(
+    def _head_assets(self, snapshot_id: str) -> list[Asset]:
+        rows = self._conn.execute(
             """
-            SELECT a.*, h.weight FROM holdings h
-            JOIN assets a ON a.asset_id = h.asset_id
-            WHERE h.snapshot_id = ?
-            ORDER BY h.weight DESC
+            SELECT a.*, h.weight, m.provider_symbol, m.mapping_status
+              FROM holdings h
+              JOIN assets a ON a.asset_id = h.asset_id
+              LEFT JOIN asset_symbol_mappings m
+                     ON m.asset_id = h.asset_id AND m.provider = ?
+             WHERE h.snapshot_id = ?
+             ORDER BY h.weight DESC
             """,
-            (row["snapshot_id"],),
-        ).fetchall():
-            assets.append(
-                Asset(
-                    asset_id=item["asset_id"],
-                    name=item["name"] or item["asset_id"],
-                    asset_type=AssetType.parse(item["asset_type"]),
-                    ticker=item["ticker"],
-                    market=item["market"],
-                    currency=item["currency"],
-                    weight=item["weight"],
-                    holding_date=_as_date(row["holding_date"]),
-                    source=row["source"] or "",
-                    exchange=item["exchange"],
-                )
-            )
+            (PROVIDER_YAHOO, snapshot_id),
+        ).fetchall()
+        return [asset_from_row(item) for item in rows]
+
+    def _revision_assets(self, revision_id: str) -> list[sqlite3.Row]:
+        return self._conn.execute(
+            """
+            SELECT ra.*, m.provider_symbol, m.mapping_status
+              FROM holdings_revision_assets ra
+              LEFT JOIN asset_symbol_mappings m
+                     ON m.asset_id = ra.asset_id AND m.provider = ?
+             WHERE ra.revision_id = ?
+             ORDER BY ra.weight DESC, ra.asset_id ASC
+            """,
+            (PROVIDER_YAHOO, revision_id),
+        ).fetchall()
+
+    def _snapshot_from_row(self, row: sqlite3.Row) -> HoldingSnapshot:
+        revision = None
+        if row["current_revision_id"]:
+            revision_row = self._conn.execute(
+                "SELECT * FROM holdings_snapshot_revisions WHERE revision_id = ?",
+                (row["current_revision_id"],)).fetchone()
+            if revision_row is not None:
+                revision = revision_from_row(
+                    revision_row,
+                    self._revision_assets(revision_row["revision_id"]))
+        assets = (list(revision.assets) if revision is not None
+                  else self._head_assets(row["snapshot_id"]))
+        estimated = (bool(revision.derived_estimated) if revision is not None
+                     else bool(row["disclosure_date_estimated"]))
         return HoldingSnapshot(
             fund_code=row["fund_code"],
             assets=assets,
             quarter=row["quarter"],
             holding_date=_as_date(row["holding_date"]),
             disclosure_date=_as_date(row["disclosure_date"]),
-            disclosure_date_estimated=bool(row["disclosure_date_estimated"]),
+            disclosure_date_estimated=estimated,
+            disclosure_date_type=(revision.disclosure_date_type if revision is not None
+                                  else row["disclosure_date_type"] or "unknown"),
+            disclosure_source=(revision.disclosure_source if revision is not None else ""),
+            disclosure_confidence=(revision.disclosure_confidence
+                                   if revision is not None else None),
+            disclosure_evidence=(revision.disclosure_evidence
+                                 if revision is not None else ""),
+            disclosure_checked_at=(revision.disclosure_checked_at
+                                   if revision is not None else None),
+            holdings_scope=(revision.holdings_scope if revision is not None
+                            else row["holdings_scope"] or "unknown_scope"),
+            total_reported_weight=(revision.total_reported_weight
+                                   if revision is not None else 0.0),
             source=row["source"] or "",
+            source_url=(revision.source_url if revision is not None else ""),
+            source_record_id=(revision.source_record_id if revision is not None else ""),
+            fetched_at=(revision.fetched_at if revision is not None else None),
+            available_at=(revision.available_at if revision is not None else None),
+            raw_payload_hash=(revision.raw_payload_path if revision is not None else ""),
         )
 
     # -- market prices ---------------------------------------------------------

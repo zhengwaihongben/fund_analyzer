@@ -74,6 +74,26 @@ class ImportTests(unittest.TestCase):
         finally:
             repository.close()
 
+    def test_apply_writes_symbol_mappings_with_source_and_version(self) -> None:
+        code, _, _ = self._run("--disclosure-type", "estimated", "--apply")
+        self.assertEqual(code, 0)
+        repository = Repository(self.database)
+        try:
+            mappings = repository.list_symbol_mappings("yahoo")
+            by_asset = {item["asset_id"]: item for item in mappings}
+            self.assertEqual(sorted(by_asset), ["AAPL", "MSFT"])
+            for asset_id in ("AAPL", "MSFT"):
+                self.assertEqual(by_asset[asset_id]["provider_symbol"], asset_id)
+                self.assertEqual(by_asset[asset_id]["mapping_source"], "import")
+                self.assertEqual(by_asset[asset_id]["mapping_version"], "1")
+                self.assertEqual(by_asset[asset_id]["mapping_status"], "mapped")
+            revision = repository.load_snapshot_revisions("017436", "2026Q3")[0]
+            for asset in revision.assets:
+                self.assertEqual(asset.provider_symbol, asset.asset_id)
+                self.assertEqual(asset.mapping_status, "mapped")
+        finally:
+            repository.close()
+
     def test_dry_run_writes_nothing(self) -> None:
         code, out, _ = self._run("--disclosure-type", "estimated", "--dry-run")
         self.assertEqual(code, 0)
