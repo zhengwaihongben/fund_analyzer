@@ -7,12 +7,14 @@ One calculator per supported asset class, all returning the same
 ===========  ==========================================================
 Equity       ``P1 / P0 - 1`` on adjusted close (raw close only as fallback)
 ETF          equity maths + exchange/currency identification
+Equity ETF   same maths as ETF (QDII-D5-02)
 Bond ETF     ``TR1 / TR0 - 1``; a raw price is rejected, not understated
 Cash         fixed-rate compounding over calendar days, then FX to CNY
 ===========  ==========================================================
 
-``AssetType.UNKNOWN`` is preserved and *excluded*: it is reported as
-``unsupported-asset`` rather than guessed into one of the classes above.
+Every other asset class is *identified but not valued*: it keeps its weight and
+comes back as ``unsupported-asset`` with the reason from
+:mod:`fa.models.asset_policy` (QDII-D5-11).  Nothing is guessed into a class.
 """
 from __future__ import annotations
 
@@ -31,14 +33,17 @@ from fa.analysis.returns.base import (
 from fa.analysis.returns.bond_etf import BondEtfReturnCalculator
 from fa.analysis.returns.cash import CashReturnCalculator, cash_return
 from fa.analysis.returns.equity import EquityReturnCalculator
+from fa.analysis.returns.equity_etf import EquityEtfReturnCalculator
 from fa.analysis.returns.etf import EtfReturnCalculator
 from fa.analysis.returns.fx import compute_fx_return, describe_fx
 from fa.models.asset import Asset, AssetType
+from fa.models.asset_policy import policy_for
 from fa.models.market_data import FxSeries, PriceSeries
 from fa.models.return_result import AssetReturnResult, ReturnStatus
 
 _CALCULATORS: dict[AssetType, ReturnCalculator] = {
     AssetType.EQUITY: EquityReturnCalculator(),
+    AssetType.EQUITY_ETF: EquityEtfReturnCalculator(),
     AssetType.ETF: EtfReturnCalculator(),
     AssetType.BOND_ETF: BondEtfReturnCalculator(),
     AssetType.CASH: CashReturnCalculator(),
@@ -80,12 +85,18 @@ def calculate_asset(
             warning = "因資產類型無法確認而未估值"
         else:
             warning = f"未知資產類型 {asset.asset_type.value}，保留但不估值"
+        policy = policy_for(asset.asset_type)
         return AssetReturnResult(
             asset_id=asset.asset_id,
             status=ReturnStatus.UNSUPPORTED_ASSET,
             weight=asset.weight,
             currency=asset.currency,
             warnings=[warning],
+            extra={
+                "asset_type": asset.asset_type.value,
+                "asset_policy": policy.valuation_model,
+                "deferred_reason": policy.deferred_reason,
+            },
         )
     result = calculator.calculate(
         asset,
@@ -104,6 +115,7 @@ def calculate_asset(
 __all__ = [
     "BondEtfReturnCalculator",
     "CashReturnCalculator",
+    "EquityEtfReturnCalculator",
     "EquityReturnCalculator",
     "EtfReturnCalculator",
     "FxOutcome",

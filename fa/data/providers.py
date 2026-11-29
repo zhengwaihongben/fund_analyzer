@@ -150,6 +150,19 @@ def providers_for(kind: str, *, market: str | None = None,
     return tuple(out)
 
 
+def price_asset_types() -> frozenset[str]:
+    """Asset-type values at least one price provider declares (D5-10).
+
+    Derived from :data:`PROVIDER_CAPABILITIES` so the registry stays the single
+    source; a type without a price provider is never "priced $x".
+    """
+    served: set[str] = set()
+    for item in PROVIDER_CAPABILITIES:
+        if item.kind == KIND_PRICE:
+            served.update(item.asset_types)
+    return frozenset(served)
+
+
 def source_priority(kind: str, *, market: str | None = None) -> tuple[str, ...]:
     """Provider preference order for ``kind`` (D-B: only yahoo today)."""
     return providers_for(kind, market=market)
@@ -158,5 +171,6 @@ def source_priority(kind: str, *, market: str | None = None) -> tuple[str, ...]:
 __all__ = [
     "KIND_FX", "KIND_INTRADAY", "KIND_PRICE", "KINDS",
     "PROVIDER_CAPABILITIES", "ProviderCapability", "UnsupportedProvider",
-    "capabilities", "providers_for", "require_capability", "source_priority",
+    "capabilities", "price_asset_types", "providers_for", "require_capability",
+    "source_priority",
 ]

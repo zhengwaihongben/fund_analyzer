@@ -148,14 +148,16 @@ class QualityVocabularyTests(unittest.TestCase):
 
     def test_blocking_reason_vocabulary_is_closed_and_labelled(self) -> None:
         codes = QUALITY_BLOCKING_REASONS
-        self.assertEqual(len(codes), 19)
-        self.assertEqual(len(set(codes)), 19)
+        # D5-09 added mapping-asset-type-deferred to the closed vocabulary.
+        self.assertEqual(len(codes), 20)
+        self.assertEqual(len(set(codes)), 20)
         self.assertEqual(codes[0], "no-usable-holdings")
         self.assertEqual(codes[-1], "uncovered-weight")
         self.assertEqual(set(QUALITY_BLOCKING_LABELS), set(codes))
         self.assertIn("valuation-coverage-below-floor", codes)
         self.assertIn("valuation-coverage-low", codes)
         self.assertIn("price-stale", codes)
+        self.assertIn("mapping-asset-type-deferred", codes)
         for code in codes:
             with self.subTest(code=code):
                 self.assertTrue(QUALITY_BLOCKING_LABELS[code])

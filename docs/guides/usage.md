@@ -385,3 +385,15 @@ python -m fa.analysis.monitor_evaluation --fund-code 000369 --min-samples 1
   警告，而不是假數字。
 
 設計文件：[monitor_m5_snapshot_evaluation.md](../development/monitor_m5_snapshot_evaluation.md)。
+
+## 資產類別政策（QDII-D5）
+
+估算只對「已建模」的資產類別估值：`equity`、`equity_etf`、`etf`、`bond_etf`、`cash`。
+其餘類別（`money_market`、`bond`、`fund`、`derivative`、`other`、`unknown`）
+**保留權重但不估值**，品質報告以 `mapping-asset-type-deferred`（已識別但未建模）
+與 `mapping-asset-type-unknown`（類別未確認）分開列出，不再混進 `mapping-unresolved`。
+政策表在 `fa/models/asset_policy.py`，細節見 `docs/development/qdii_d5_asset_classes.md`。
+
+- 現金利率來源若是未知字串，會標成 `unverified` 並保留原利率；未提供利率時用
+  `CASH_ASSUMPTION_RATE`（0.0）並在 warning 標明假設值。
+- 「貨幣市場 ETF」依 ETF 處理，不歸類為 `money_market`。

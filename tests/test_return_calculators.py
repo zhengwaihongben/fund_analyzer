@@ -320,8 +320,8 @@ class RegistryTests(unittest.TestCase):
     def test_supported_types(self) -> None:
         self.assertEqual(
             supported_asset_types(),
-            frozenset({AssetType.EQUITY, AssetType.ETF, AssetType.BOND_ETF,
-                       AssetType.CASH}),
+            frozenset({AssetType.EQUITY, AssetType.EQUITY_ETF, AssetType.ETF,
+                       AssetType.BOND_ETF, AssetType.CASH}),
         )
 
     def test_unknown_has_no_calculator(self) -> None:

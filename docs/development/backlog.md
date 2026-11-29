@@ -355,3 +355,22 @@ G0–G6 的已知限制集中在此，來源是各批證據文件的「已知限
 - 測試 +54：`test_nav_evaluation`（27）、`test_evaluation_service`（9）、
   `test_evaluation_report`（8）、`test_evaluation_cli`（5）、`test_gui_evaluation`（5）。
 - 文件：`docs/development/qdii_d4_evaluation.md`、`docs/guides/usage.md`。
+
+## QDII-D5 — asset class policy (2026-11-30)
+
+- 新 `fa/models/asset_policy.py`：11 列政策表（`AssetClassPolicy`）、5 個估值模型、
+  7 個延後原因；`coverage_eligible_types()` 與 `SUPPORTED_ASSET_TYPES` 對齊。
+- 新 `fa/analysis/returns/equity_etf.py`：股票 ETF 走調整收盤價比率，與 ETF 共用公式。
+- `money_market`／`bond`／`fund`／`derivative`／`other`／`unknown` 走 `deferred`：
+  `calculate_asset` 回 `unsupported-asset`，保留權重，`extra` 帶
+  `asset_type`／`asset_policy`／`deferred_reason`，並在估算 warning 說明。
+- 品質層三分解：`mapping-asset-type-deferred`（已識別未建模）、
+  `mapping-asset-type-unknown`、`mapping-unresolved`；deferred/unknown 不進 blocking。
+- `fa/data/asset_classifier.py`：新增十個 `MONEY_MARKET_MARKERS`，移除裸「货币／貨幣」，
+  貨幣市場 ETF 仍判 ETF；不從名稱猜 bond／fund／derivative。
+- 現金：未知利率來源標 `unverified` 並保留原利率；`CASH_ASSUMPTION_RATE`（0.0）不動。
+- `fa/data/providers.py::price_asset_types()`：price capability 聯集（equity／equity_etf／
+  etf／bond_etf），deferred 類別無 price provider。
+- 測試 +51：`test_asset_policy`（17）、`test_asset_classifier`（13）、
+  `test_returns_equity_etf`（10）、`test_quality_asset_types`（11）。
+- 文件：`docs/development/qdii_d5_asset_classes.md`、`docs/guides/usage.md`。

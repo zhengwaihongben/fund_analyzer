@@ -25,7 +25,13 @@ from fa.models.asset import Asset, AssetType, normalise_currency
 from fa.models.market_data import FxSeries, PriceSeries
 from fa.models.return_result import AssetReturnResult, ReturnStatus
 
+#: Sources that are known and may be used as-is (``assumption`` is generated
+#: below, not declared by a caller).
 RATE_SOURCES = ("policy_rate", "market_rate", "manual", "assumption")
+
+#: A declared source outside RATE_SOURCES is kept but marked, never rewritten
+#: to "manual" (QDII-D5-04).
+UNVERIFIED_RATE_SOURCE = "unverified"
 
 
 def cash_return(annual_rate: float, days: int) -> float:
@@ -67,8 +73,16 @@ class CashReturnCalculator:
             warnings.append(
                 f"現金缺少利率來源，改用假設年利率 {rate * 100:.2f}%（assumption）"
             )
-        elif source not in RATE_SOURCES:
-            source = "manual" if source else "manual"
+        elif source and source not in RATE_SOURCES:
+            # QDII-D5-04: 未知來源不得被靜默合法化；保留原始利率，但標記為
+            # unverified，讓品質層與使用者看得到「這個利率沒有被驗證」。
+            warnings.append(
+                f"現金利率來源 {asset.interest_rate_source!r} 不在已知清單"
+                f"（{'、'.join(name for name in RATE_SOURCES if name != 'assumption')}），"
+                f"標記為 unverified 並保留原始利率")
+            source = UNVERIFIED_RATE_SOURCE
+        elif not source:
+            source = "manual"
         rate = float(rate)
 
         days = (target_date - base_date).days
@@ -115,4 +129,9 @@ class CashReturnCalculator:
         )
 
 
-__all__ = ["CashReturnCalculator", "cash_return", "RATE_SOURCES"]
+__all__ = [
+    "CashReturnCalculator",
+    "cash_return",
+    "RATE_SOURCES",
+    "UNVERIFIED_RATE_SOURCE",
+]

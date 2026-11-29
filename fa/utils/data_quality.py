@@ -123,6 +123,12 @@ BLOCKING_DISCLOSURE_ESTIMATED = "disclosure-date-estimated"
 BLOCKING_DISCLOSURE_UNKNOWN = "disclosure-date-unknown"
 BLOCKING_MAPPING_UNRESOLVED = "mapping-unresolved"
 BLOCKING_ASSET_TYPE_UNKNOWN = "mapping-asset-type-unknown"
+#: 已識別、但政策表明定不建模的類型（QDII-D5-09）。與 unknown 分開：前者是
+#: 「知道它是什麼，但沒有估值模型」，後者是「還不知道它是什麼」。
+BLOCKING_ASSET_TYPE_DEFERRED = "mapping-asset-type-deferred"
+#: 政策表中不進 coverage 的類型（unknown 另行計數）。
+DEFERRED_ASSET_TYPES: tuple[str, ...] = (
+    "money_market", "bond", "fund", "derivative", "other")
 BLOCKING_PRICE_STALE = "price-stale"
 BLOCKING_FX_STALE = "fx-stale"
 BLOCKING_BASE_NAV_STALE = "base-nav-stale"
@@ -141,6 +147,7 @@ WARN_BLOCKING_REASONS: tuple[str, ...] = (
     BLOCKING_PRICE_STALE, BLOCKING_FX_STALE, BLOCKING_SCOPE_PARTIAL,
     BLOCKING_DISCLOSURE_ESTIMATED, BLOCKING_DISCLOSURE_UNKNOWN,
     BLOCKING_MAPPING_UNRESOLVED, BLOCKING_ASSET_TYPE_UNKNOWN,
+    BLOCKING_ASSET_TYPE_DEFERRED,
     BLOCKING_BASE_NAV_STALE, BLOCKING_PROVIDER_DEGRADED, BLOCKING_ASSUMED_FX,
     BLOCKING_CALENDAR_FALLBACK, BLOCKING_UNCOVERED_WEIGHT,
 )
@@ -161,6 +168,7 @@ QUALITY_BLOCKING_LABELS: dict[str, str] = {
     BLOCKING_DISCLOSURE_UNKNOWN: "披露日可信度未知",
     BLOCKING_MAPPING_UNRESOLVED: "部分資產無法對應（ticker／幣別／市場）",
     BLOCKING_ASSET_TYPE_UNKNOWN: "部分資產類型未確認",
+    BLOCKING_ASSET_TYPE_DEFERRED: "部分資產類型已識別但未建模（保留權重、不估值）",
     BLOCKING_PRICE_STALE: "部分價格為過期報價",
     BLOCKING_FX_STALE: "部分匯率為過期報價",
     BLOCKING_BASE_NAV_STALE: "基準 NAV 不是目標日前最後一個交易日",

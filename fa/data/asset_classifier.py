@@ -34,8 +34,19 @@ ETF_MARKERS = ("ETF", "交易所交易基金", "交易型开放式", "交易型�
 #: Name fragments that identify a bond ETF (checked before :data:`ETF_MARKERS`).
 BOND_ETF_MARKERS = ("债券ETF", "債券ETF", "国债ETF", "國債ETF", "公司债ETF", "公司債ETF")
 
-#: Name fragments that identify cash / money-market holdings.
-CASH_MARKERS = ("现金", "現金", "货币", "貨幣", "存款", "银行间", "銀行間")
+#: Name fragments that identify a money-market instrument (checked after the ETF
+#: markers, before :data:`CASH_MARKERS`).  QDII-D5 keeps them out of coverage:
+#: a money-market fund has an NAV, not a price, and the provider registry has no
+#: NAV capability.
+MONEY_MARKET_MARKERS = (
+    "货币市场", "貨幣市場", "货币基金", "貨幣基金", "现金管理", "現金管理",
+    "同业存单", "同業存單", "存款证", "存款證",
+)
+
+#: Name fragments that identify cash / deposits.  The bare words 「货币」「貨幣」
+#: are deliberately absent (QDII-D5-05): they also appear inside money-market
+#: product names, so matching them would turn a fund into cash.
+CASH_MARKERS = ("现金", "現金", "存款", "银行间", "銀行間", "货币资金", "貨幣資金")
 
 #: Some sources (Eastmoney among them) write a foreign listing as ``"ROP SW"``
 #: instead of ``"ROP.SW"``.  The space is an exchange separator, not part of the
@@ -86,6 +97,8 @@ def classify_asset_type(
         return AssetType.BOND_ETF, "name-bond-etf"
     if any(marker.lower() in lower for marker in ETF_MARKERS):
         return AssetType.ETF, "name-etf"
+    if any(marker in label for marker in MONEY_MARKET_MARKERS):
+        return AssetType.MONEY_MARKET, "name-money-market"
     if any(marker in label for marker in CASH_MARKERS):
         return AssetType.CASH, "name-cash"
 
@@ -155,6 +168,7 @@ __all__ = [
     "CASH_MARKERS",
     "ETF_MARKERS",
     "MANUAL_TYPE_OVERRIDES",
+    "MONEY_MARKET_MARKERS",
     "build_assets",
     "classify_asset_type",
 ]

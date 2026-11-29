@@ -48,6 +48,8 @@ from fa.data.nav import fetch_nav, load_nav_csv
 from fa.data.qdii_holdings import fetch_qdii_holdings, select_point_in_time
 from fa.data.qdii_market import fetch_holding_prices
 from fa.data.provider_health import provider_health
+from fa.models.asset import AssetType
+from fa.models.asset_policy import policy_for
 from fa.data.providers import KIND_FX, KIND_PRICE
 from fa.data.quality_policy import assess_qdii_quality
 from fa.models.asset import Asset, normalise_currency
@@ -388,6 +390,21 @@ def estimate_qdii_nav(fund_code: str, save_dir: Path, cfg: dict | None = None,
     if excluded:
         warnings_list.append(
             f"{len(excluded)} 隻持倉缺少可用價格、匯率或幣種，已排除在覆蓋率之外")
+    deferred = [
+        result for result in results
+        if getattr(result, "status", None) is not None
+        and result.status.value == "unsupported-asset"
+        and (result.extra or {}).get("asset_type")
+        not in (None, "", AssetType.UNKNOWN.value)
+    ]
+    if deferred:
+        reasons = sorted({
+            str((result.extra or {}).get("deferred_reason") or "no-valuation-model")
+            for result in deferred
+        })
+        warnings_list.append(
+            f"{len(deferred)} 隻持倉的資產類型已識別但未建模"
+            f"（{'、'.join(reasons)}），保留權重、不估值")
     if summary.uncovered_weight > 0.001:
         warnings_list.append(
             f"未覆蓋 {summary.uncovered_weight * 100:.1f}% 的資產按 0% 回報處理"
@@ -598,6 +615,10 @@ def _inputs_snapshot(*, fund_code: str, cfg: dict, base_date: date,
             "ticker": result.asset_id,
             "name": (asset.name if asset else None),
             "asset_type": (asset.asset_type.value if asset else "unknown"),
+            "asset_policy": (
+                policy_for(asset.asset_type).valuation_model if asset else ""),
+            "deferred_reason": (
+                policy_for(asset.asset_type).deferred_reason if asset else ""),
             "classification": (asset.extra.get("classification") if asset else ""),
             "weight": result.weight,
             "currency": currency,

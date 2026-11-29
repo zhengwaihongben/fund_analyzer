@@ -32,9 +32,11 @@ from fa.data.quality_checks import (
     series_freshness,
 )
 from fa.models.return_result import USABLE_STALE_STATUSES, ReturnStatus
+from fa.models.asset_policy import deferred_reason
 from fa.utils.calendars import get_calendar
 from fa.utils.data_quality import (
     BLOCKING_ASSUMED_FX,
+    BLOCKING_ASSET_TYPE_DEFERRED,
     BLOCKING_ASSET_TYPE_UNKNOWN,
     BLOCKING_BASE_NAV_STALE,
     BLOCKING_CALENDAR_FALLBACK,
@@ -56,6 +58,7 @@ from fa.utils.data_quality import (
     DIMENSION_FAIL,
     DIMENSION_OK,
     DIMENSION_WARN,
+    DEFERRED_ASSET_TYPES,
     QUALITY_BLOCKING_REASONS,
     QUALITY_LOW_FX_COVERAGE,
     QUALITY_LOW_HOLDINGS_COVERAGE,
@@ -95,10 +98,11 @@ PIT_ESTIMATED = "estimated-disclosure"
 PIT_UNSAFE = "unsafe"
 _KNOWN_PIT = (PIT_SAFE, PIT_ESTIMATED, PIT_UNSAFE)
 
-#: 完全無法對應的狀態：權重保留在原資產上，不會被重新分配。
+#: 真正的對應失敗：權重保留在原資產上，不會被重新分配。 ``unsupported-asset``
+#: **不在**此集合（QDII-D5-09）：已識別但未建模的類型是政策結果，不是 mapping
+#: 失敗，應以 ``mapping-asset-type-deferred``／``-unknown`` 分開回報。
 UNRESOLVED_STATUSES = frozenset(
     {
-        ReturnStatus.UNSUPPORTED_ASSET,
         ReturnStatus.MISSING_CURRENCY,
         ReturnStatus.CURRENCY_MISMATCH,
     }
@@ -205,6 +209,10 @@ def _asset_type(item: Any) -> str:
     raw = _field(item, "asset_type")
     if not raw:
         raw = _extra(item).get("asset_type")
+    # ``AssetType`` 在 3.10 的 str() 是 "AssetType.BOND"，必須先取 .value，
+    # 否則政策表與品質層看到的是兩個不同的字串（D5-09）。
+    if not isinstance(raw, str):
+        raw = getattr(raw, "value", raw)
     return str(raw or "").strip().lower()
 
 
@@ -454,24 +462,38 @@ def assess_qdii_quality(
     dimensions.append(QualityDimension("fx", fx_status, fx_cov, fx_detail))
 
     # mapping ---------------------------------------------------------------
-    unknown_type = sum(
-        1 for item, ok in zip(items, usable)
-        if ok and _asset_type(item) in ("", "unknown"))
+    # 三分解（D5-09）：未對應（真正的 mapping 失敗）／已識別但未建模／
+    # 資產類型未確認。三者互斥，且後兩者不重新分配權重。
+    unknown_type = sum(1 for item in items if _asset_type(item) in ("", "unknown"))
+    deferred_reason_counts: dict[str, int] = {}
+    for item in items:
+        kind = _asset_type(item)
+        if kind in ("", "unknown") or kind not in DEFERRED_ASSET_TYPES:
+            continue
+        reason = deferred_reason(kind) or "no-valuation-model"
+        deferred_reason_counts[reason] = deferred_reason_counts.get(reason, 0) + 1
+    deferred_type = sum(deferred_reason_counts.values())
     mapping_codes: list[str] = []
     if unresolved_w > 0:
         mapping_status = DIMENSION_WARN
         mapping_codes.append(BLOCKING_MAPPING_UNRESOLVED)
-    elif unknown_type > 0:
+    elif deferred_type > 0 or unknown_type > 0:
         mapping_status = DIMENSION_WARN
-        mapping_codes.append(BLOCKING_ASSET_TYPE_UNKNOWN)
     else:
         mapping_status = DIMENSION_OK
+    if deferred_type > 0:
+        mapping_codes.append(BLOCKING_ASSET_TYPE_DEFERRED)
     if unknown_type > 0:
         mapping_codes.append(BLOCKING_ASSET_TYPE_UNKNOWN)
     mapping_detail = (
         f"未對應權重 {unresolved_w * 100:.1f}%（保留權重，不重新分配）")
     if unknown_type:
         mapping_detail += f"；資產類型未確認 {unknown_type} 筆"
+    if deferred_type:
+        reasons = "、".join(
+            f"{reason} {count} 筆"
+            for reason, count in sorted(deferred_reason_counts.items()))
+        mapping_detail += f"；已知類型未建模 {deferred_type} 筆（{reasons}）"
     codes.update(mapping_codes)
     dimensions.append(QualityDimension(
         "mapping", mapping_status, _ratio(disclosed - unresolved_w, disclosed),

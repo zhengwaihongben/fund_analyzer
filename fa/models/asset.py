@@ -72,9 +72,10 @@ PRICED_ASSET_TYPES = frozenset(
     {AssetType.EQUITY, AssetType.EQUITY_ETF, AssetType.ETF, AssetType.BOND_ETF}
 )
 
-#: Asset types the estimator is allowed to include in a portfolio return.
-#: ``equity_etf`` is the only addition in QDII-D1; bond/fund/derivative stay
-#: unknown to the estimator (they are classified and reported, not priced).
+#: Types the estimator may value (QDII-D1/D5).  Must equal
+#: ``fa.models.asset_policy.coverage_eligible_types()``; ``equity_etf`` is the
+#: only D1 addition, and bond / fund / money_market / derivative / other stay
+#: out of coverage (see ``fa.models.asset_policy`` for the reason codes).
 SUPPORTED_ASSET_TYPES = frozenset(
     {AssetType.EQUITY, AssetType.EQUITY_ETF, AssetType.ETF, AssetType.BOND_ETF,
      AssetType.CASH}

@@ -17,7 +17,7 @@ from typing import Any
 from fa.analysis.returns.base import ReturnCalculatorError, priced_return
 from fa.models.asset import Asset, AssetType
 from fa.models.market_data import FxSeries, PriceSeries
-from fa.models.return_result import AssetReturnResult
+from fa.models.return_result import AssetReturnResult, ReturnStatus
 
 
 class BondEtfReturnCalculator:
@@ -37,7 +37,7 @@ class BondEtfReturnCalculator:
     ) -> AssetReturnResult:
         if not isinstance(asset, Asset):
             raise ReturnCalculatorError("calculate() 需要 Asset 物件")
-        return priced_return(
+        result = priced_return(
             asset,
             base_date=base_date,
             target_date=target_date,
@@ -47,6 +47,11 @@ class BondEtfReturnCalculator:
             allow_raw_close=False,
             require_total_return=True,
         )
+        # QDII-D5-03: keep the reason machine-readable so the quality layer and
+        # the snapshot can say *why* a bond ETF was not valued.
+        if result.status is ReturnStatus.UNSUPPORTED_ASSET:
+            result.extra.setdefault("reason_code", "total-return-required")
+        return result
 
 
 __all__ = ["BondEtfReturnCalculator"]
