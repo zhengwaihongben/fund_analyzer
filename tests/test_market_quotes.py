@@ -50,6 +50,7 @@ class ThresholdTests(unittest.TestCase):
         self.assertEqual(FRESHNESS_THRESHOLDS["REGULAR_SESSION"], 120)
         self.assertEqual(FRESHNESS_THRESHOLDS["PRE_MARKET"], 900)
         self.assertEqual(FRESHNESS_THRESHOLDS["POST_MARKET"], 300)
+        self.assertEqual(FRESHNESS_THRESHOLDS["EARLY_CLOSE"], 300)
         self.assertEqual(FRESHNESS_THRESHOLDS["CLOSED"], 86400)
         self.assertEqual(FRESHNESS_THRESHOLDS["HOLIDAY"], 86400)
         self.assertEqual(QUOTE_SPREAD_WARNING_SECONDS, 900)
@@ -136,6 +137,38 @@ class ClassifyTests(unittest.TestCase):
         )
         self.assertEqual(result.quality_status, "last_known")
 
+    def test_an_early_close_quote_is_fresh_inside_the_post_market_threshold(self):
+        session = self._session(2026, 11, 27, 18, 10)
+        result = classify_quote(
+            quote(market_timestamp=utc(2026, 11, 27, 18, 5, 1)),
+            session=session,
+            now=utc(2026, 11, 27, 18, 10),
+        )
+        self.assertEqual(session.session_state.value, "EARLY_CLOSE")
+        self.assertEqual(result.quality_status, "fresh")
+        self.assertEqual(result.quote_age_seconds, 299)
+
+    def test_an_early_close_quote_past_three_hundred_seconds_is_stale(self):
+        session = self._session(2026, 11, 27, 18, 10)
+        result = classify_quote(
+            quote(market_timestamp=utc(2026, 11, 27, 18, 4, 59)),
+            session=session,
+            now=utc(2026, 11, 27, 18, 10),
+        )
+        self.assertEqual(session.session_state.value, "EARLY_CLOSE")
+        self.assertEqual(result.quality_status, "stale")
+        self.assertEqual(result.quote_age_seconds, 301)
+
+    def test_an_early_close_quote_is_never_last_known(self):
+        session = self._session(2026, 11, 27, 18, 10)
+        result = classify_quote(
+            quote(market_timestamp=utc(2026, 11, 27, 18, 9, 59)),
+            session=session,
+            now=utc(2026, 11, 27, 18, 10),
+        )
+        self.assertEqual(result.quality_status, "fresh")
+        self.assertNotEqual(result.quality_status, "last_known")
+
     def test_a_future_timestamp_is_invalid(self):
         session = self._session(2026, 11, 27, 15, 0)
         result = classify_quote(
@@ -171,6 +204,13 @@ class ReferencePriceTests(unittest.TestCase):
 
     def test_post_market_uses_todays_regular_close(self):
         reference = reference_price(resolve_session(utc(2026, 11, 27, 21, 0)))
+        self.assertEqual(reference.price_date, dt.date(2026, 11, 27))
+        self.assertEqual(reference.reference_type, "today_regular_close")
+        self.assertFalse(reference.is_last_known)
+
+    def test_an_early_close_uses_that_days_one_pm_regular_close(self):
+        reference = reference_price(resolve_session(utc(2026, 11, 27, 18, 30)))
+        self.assertEqual(reference.session_date, dt.date(2026, 11, 27))
         self.assertEqual(reference.price_date, dt.date(2026, 11, 27))
         self.assertEqual(reference.reference_type, "today_regular_close")
         self.assertFalse(reference.is_last_known)

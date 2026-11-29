@@ -3,6 +3,7 @@
 import dataclasses
 import datetime as dt
 import unittest
+from zoneinfo import ZoneInfo
 
 from fa.market.session import (
     DEFAULT_REFRESH_SECONDS,
@@ -97,9 +98,20 @@ class SessionStateTests(unittest.TestCase):
         self.assertIs(session.session_state, SessionState.REGULAR_SESSION)
         self.assertTrue(session.is_early_close)
 
-    def test_an_early_close_day_switches_to_post_market_right_after_thirteen(self):
+    def test_an_early_close_day_switches_to_early_close_right_after_thirteen(self):
         session = resolve_session(utc(2026, 11, 27, 18, 0, 1))
+        self.assertIs(session.session_state, SessionState.EARLY_CLOSE)
+
+    def test_an_early_close_day_is_still_early_close_just_before_sixteen(self):
+        session = resolve_session(utc(2026, 11, 27, 20, 59, 59))
+        self.assertIs(session.session_state, SessionState.EARLY_CLOSE)
+        self.assertEqual(session.session_open_at, utc(2026, 11, 27, 18, 0))
+        self.assertEqual(session.session_close_at, utc(2026, 11, 27, 21, 0))
+
+    def test_an_early_close_day_becomes_post_market_at_sixteen(self):
+        session = resolve_session(utc(2026, 11, 27, 21, 0))
         self.assertIs(session.session_state, SessionState.POST_MARKET)
+        self.assertTrue(session.is_early_close)
 
     def test_a_year_outside_the_verified_calendar_is_unknown(self):
         session = resolve_session(utc(2027, 1, 4, 15, 0))
@@ -111,6 +123,49 @@ class SessionStateTests(unittest.TestCase):
         session = resolve_session(utc(2026, 11, 27, 15, 0))
         self.assertIn("USCalendar(2023-2026)", session.calendar_source)
         self.assertIn("us_early_closes(2023-2026)", session.calendar_source)
+
+
+class EarlyCloseWindowTests(unittest.TestCase):
+    """Captain ruling A1: EARLY_CLOSE covers [13:00, 16:00) on a half day."""
+
+    def test_the_half_day_quartet(self):
+        cases = [
+            (utc(2026, 11, 27, 17, 59, 59), SessionState.REGULAR_SESSION),
+            (utc(2026, 11, 27, 18, 0), SessionState.EARLY_CLOSE),
+            (utc(2026, 11, 27, 20, 59, 59), SessionState.EARLY_CLOSE),
+            (utc(2026, 11, 27, 21, 0), SessionState.POST_MARKET),
+        ]
+        for instant, expected in cases:
+            with self.subTest(instant=instant):
+                session = resolve_session(instant)
+                self.assertIs(session.session_state, expected)
+                self.assertEqual(session.refresh_interval_seconds,
+                                 DEFAULT_REFRESH_SECONDS if expected is not SessionState.CLOSED
+                                 else IDLE_REFRESH_SECONDS)
+
+    def test_a_normal_day_keeps_the_same_quartet_regular_until_sixteen(self):
+        cases = [
+            (utc(2026, 11, 25, 17, 59, 59), SessionState.REGULAR_SESSION),
+            (utc(2026, 11, 25, 18, 0), SessionState.REGULAR_SESSION),
+            (utc(2026, 11, 25, 20, 59, 59), SessionState.REGULAR_SESSION),
+            (utc(2026, 11, 25, 21, 0), SessionState.POST_MARKET),
+        ]
+        for instant, expected in cases:
+            with self.subTest(instant=instant):
+                session = resolve_session(instant)
+                self.assertIs(session.session_state, expected)
+                self.assertFalse(session.is_early_close)
+
+    def test_every_early_close_day_reaches_the_early_close_window(self):
+        calendar = get_calendar("US")
+        for day in us_early_closes:
+            with self.subTest(day=day):
+                close_utc = dt.datetime.combine(
+                    day, dt.time(13, 0), tzinfo=ZoneInfo(EXCHANGE_TIMEZONE)
+                ).astimezone(UTC)
+                session = resolve_session(close_utc)
+                self.assertIs(session.session_state, SessionState.EARLY_CLOSE)
+                self.assertTrue(calendar.is_trading_day(day))
 
 
 class CalendarCoverageTests(unittest.TestCase):

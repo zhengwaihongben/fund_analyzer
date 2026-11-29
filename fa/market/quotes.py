@@ -21,7 +21,7 @@ QUALITY_STATUSES = ("fresh", "stale", "missing", "invalid", "last_known")
 FRESHNESS_THRESHOLDS: dict[str, int] = {
     "PRE_MARKET": 900,
     "REGULAR_SESSION": 120,
-    "EARLY_CLOSE": 120,
+    "EARLY_CLOSE": 300,
     "POST_MARKET": 300,
     "CLOSED": 86400,
     "HOLIDAY": 86400,
@@ -175,14 +175,16 @@ def reference_price(session: MarketSession, *, calendar=None) -> ReferencePrice:
     day = session.session_date
     state = session.session_state
 
-    if state in (SessionState.PRE_MARKET, SessionState.REGULAR_SESSION, SessionState.EARLY_CLOSE):
+    if state in (SessionState.PRE_MARKET, SessionState.REGULAR_SESSION):
         return ReferencePrice(
             session_date=day,
             price_date=calendar.previous_trading_day(day),
             reference_type="previous_regular_close",
             is_last_known=False,
         )
-    if state is SessionState.POST_MARKET:
+    if state in (SessionState.EARLY_CLOSE, SessionState.POST_MARKET):
+        # A1: after 13:00 on a half day the reference is that same day's
+        # regular close (13:00), just like the 16:00 close on a normal day.
         return ReferencePrice(
             session_date=day,
             price_date=day,

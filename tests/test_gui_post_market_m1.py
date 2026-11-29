@@ -140,6 +140,13 @@ class PostMarketWindowM1Tests(unittest.TestCase):
         self.assertIn("日曆只到 2023–2026", text)
         self.assertIn("未收錄此年份", text)
 
+    def test_an_early_close_labels_the_one_pm_close_and_keeps_sixty_seconds(self):
+        self.window._update_ui(_payload(state="EARLY_CLOSE", refresh=60))
+        text = self.window.lbl_session.cget("text")
+        self.assertIn("Session：EARLY_CLOSE", text)
+        self.assertIn("早收後（13:00 收市）", text)
+        self.assertEqual(self.window._refresh_interval_ms, 60000)
+
     def test_the_refresh_cadence_comes_from_the_session_payload(self):
         self.window._update_ui(_payload(state="CLOSED", refresh=300))
         self.assertEqual(self.window._refresh_interval_ms, 300000)

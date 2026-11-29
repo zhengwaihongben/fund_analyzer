@@ -229,6 +229,8 @@ class PostMarketWindow(tk.Toplevel):
             line += f"｜日曆只到 {years}，未收錄此年份（最後已知資料，非即時）"
         elif state in ("CLOSED", "HOLIDAY"):
             line += "｜休市（最後已知資料，非即時）"
+        elif state == "EARLY_CLOSE":
+            line += "｜早收後（13:00 收市）"
         return line
 
     def _update_ui(self, data):

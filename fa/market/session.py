@@ -141,8 +141,11 @@ def _state_window(
 ) -> tuple[datetime | None, datetime | None]:
     if state is SessionState.PRE_MARKET:
         return _utc_instant(day, PRE_MARKET_START, tz), _utc_instant(day, REGULAR_OPEN, tz)
-    if state in (SessionState.REGULAR_SESSION, SessionState.EARLY_CLOSE):
+    if state is SessionState.REGULAR_SESSION:
         return _utc_instant(day, REGULAR_OPEN, tz), _utc_instant(day, close_at, tz)
+    if state is SessionState.EARLY_CLOSE:
+        # The state covers the post-early-close window [13:00, 16:00) itself.
+        return _utc_instant(day, close_at, tz), _utc_instant(day, REGULAR_CLOSE, tz)
     if state is SessionState.POST_MARKET:
         return _utc_instant(day, close_at, tz), _utc_instant(day, POST_MARKET_END, tz)
     return None, None
@@ -219,13 +222,15 @@ def resolve_session(
         state = SessionState.CLOSED
     elif wall < REGULAR_OPEN:
         state = SessionState.PRE_MARKET
-    elif is_early and wall == close_at:
-        # The half-day close instant itself is EARLY_CLOSE (acceptance §9/§10
-        # checks 2026-11-27 18:00Z); the morning is a REGULAR_SESSION and
-        # 13:00:01 onward is POST_MARKET.
-        state = SessionState.EARLY_CLOSE
     elif wall < close_at:
         state = SessionState.REGULAR_SESSION
+    elif is_early and wall < REGULAR_CLOSE:
+        # Captain ruling A1 (2026-11-29): on a half day EARLY_CLOSE covers
+        # [13:00, 16:00) — "the early close happened, the normal close has not
+        # arrived yet".  The morning stays REGULAR_SESSION and 16:00 onward is
+        # POST_MARKET, so both the 13:00 acceptance instant and the post-close
+        # quotes keep their documented session state.
+        state = SessionState.EARLY_CLOSE
     elif wall < POST_MARKET_END:
         state = SessionState.POST_MARKET
     else:

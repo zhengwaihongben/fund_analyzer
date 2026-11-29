@@ -31,6 +31,12 @@ The 「盘后监控」 window resolves the US session from `America/New_York`
 quality. It refreshes every 60 s while a session is live and backs off to 300 s
 when the market is closed, a holiday, or the calendar year is unknown.
 
+On a half day (`us_early_closes`, 2023–2026) the 09:30–13:00 morning is a
+`REGULAR_SESSION`; `EARLY_CLOSE` then covers **13:00–16:00** (still 60 s refresh,
+300 s freshness threshold) and 16:00–20:00 is `POST_MARKET`. The status bar says
+「早收後（13:00 收市）」, and the reference price is that day's 13:00 regular
+close — the same rule as a 16:00 close on a normal day.
+
 The headline is the **covered average** (`estimate_return`, mirrored as
 `covered_average_return`): the mean pre/post-market move of the holdings that
 actually have a quote. The UI labels it 「已覆蓋持倉平均，非基金預估漲幅」 — it is

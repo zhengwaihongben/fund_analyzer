@@ -133,6 +133,17 @@ class PayloadTests(_MonitorCase):
         self.assertNotIn("平盤", joined)
         self.assertNotIn("平盘", joined)
 
+    def test_an_early_close_afternoon_is_early_close_and_refreshes_fast(self):
+        now = utc(2026, 11, 27, 18, 30)
+        self.bars = [_bar("NVDA", end=utc(2026, 11, 27, 18, 29), close=110.0)]
+        self.closes = {"NVDA": (dt.date(2026, 11, 27), 100.0)}
+        data = self.build(now)
+        self.assertEqual(data["session"]["session_state"], "EARLY_CLOSE")
+        self.assertEqual(data["session"]["refresh_interval_seconds"], 60)
+        self.assertEqual(data["holdings"][0]["quality_status"], "fresh")
+        self.assertNotEqual(data["holdings"][0]["quality_status"], "last_known")
+        self.assertEqual(data["holdings"][0]["reference_date"], dt.date(2026, 11, 27))
+
     def test_a_calendar_year_outside_the_table_is_flagged(self):
         now = utc(2027, 1, 4, 15, 0)
         self.bars = [_bar("NVDA", end=utc(2027, 1, 4, 14, 59), close=110.0)]

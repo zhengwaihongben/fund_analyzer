@@ -251,3 +251,17 @@ G0–G6 的已知限制集中在此，來源是各批證據文件的「已知限
   mapping 填入 `provider_symbol`／`mapping_status`。
 - 文件：`docs/development/qdii_d1_holdings.md` §3 更新 hash 輸入清單與 head
   前進規則。
+
+## Monitor-M1 修正：EARLY_CLOSE 涵蓋 13:00–16:00 (2026-11-29)
+
+- captain 追加裁決 A1：早收日 09:30–13:00 維持 `REGULAR_SESSION`；13:00–16:00 為
+  `EARLY_CLOSE`；16:00–20:00 為 `POST_MARKET`。原本「只有 13:00 整點是
+  EARLY_CLOSE、之後即 POST_MARKET」不符合裁決。
+- `EARLY_CLOSE` 新鮮度門檻改為 300s（與 POST_MARKET 相同），
+  `refresh_interval_seconds` 維持 60s（盤後交易仍活躍，不退避）。
+- `EARLY_CLOSE` 的 reference price 改為當日 13:00 regular close
+  （`today_regular_close`，不再取前一交易日）。
+- GUI 狀態列在 `EARLY_CLOSE` 顯示「早收後（13:00 收市）」。
+- 測試：早收日與正常日的 12:59:59／13:00／15:59:59／16:00 四個邊界、
+  EARLY_CLOSE 299s/301s fresh/stale、不得 last_known、reference 當日收市、
+  monitor 的 EARLY_CLOSE refresh=60、GUI 文案。
