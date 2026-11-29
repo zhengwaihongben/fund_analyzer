@@ -149,7 +149,8 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 0
 
-    repository = Repository(args.db)
+    repository = Repository(
+        args.db, allow_production=getattr(args, "allow_production", False))
     try:
         if args.command == "run":
             payload = json.loads(args.spec.read_text(encoding="utf-8"))

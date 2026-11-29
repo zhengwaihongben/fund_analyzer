@@ -97,3 +97,45 @@ python scripts\audit_qdii_holdings.py --database data\database\fund_analyzer.db 
 - `require_writable` 無旗標拒絕、有旗標允許、複本允許；
 - 六個寫入腳本在沒有 `--allow-production` 時對正式庫 exit 2；
 - 測試前後正式庫 SHA-256 不變（`tearDownClass` 檢查）。
+
+## 第二次事故（2026-11-30）：`Repository(path)` 會觸發遷移
+
+`Repository(path)` 內部呼叫 `connect(path)`（`read_only=False`），而
+`connect()` 會在 `0 < stored_version < SCHEMA_VERSION` 時先備份、再執行
+`initialise()` 套用 migration。正式庫當時是 schema 11、程式是 12，所以任何
+「只是探測一下」的 `Repository(path)` 都會把正式庫升成 schema 12——這正是
+2026-11-30 第二次誤寫的成因（當下已用備份位元組還原，恢復 schema 11）。
+
+修法（t67）：`connect()` 與 `Repository()` 都在開檔前呼叫
+`guard.require_open()`，目標是正式庫且未帶 `allow_production=True` 時直接拋
+`ProductionDatabaseError`（別名 `ProductionDatabaseGuardError`），連檔案都不開。
+正式庫的**讀取**不受影響，因為 `read_only=True` 不會進入這段守門。
+
+正確的唯讀開法（不會遷移、OS 層唯讀）：
+
+```python
+from fa.data.database import Repository, connect
+
+conn = connect("data/database/fund_analyzer.db", read_only=True, allow_old_schema=True)
+repository = Repository(conn=conn)      # 不要用 Repository(path)
+```
+
+`allow_old_schema=True` 是必要的：否則 schema 11 < 12 會拋
+`DatabaseUpgradeRequired`（唯讀檢視本來就不該自動升級）。
+
+## 為什麼不再用 `Repository(path)` 探測
+
+- `Repository(path)` 預設 `read_only=False`，會走 migration 路徑；
+- 探測／測試／演練請一律用 `%TEMP%` 或 `data/database/tmp/` 的**複本**；
+- 應用層真正要寫正式庫的入口（CLI pipeline、GUI 估算、資料更新、回補、
+  `ingest_market_data` / `import_qdii_holdings` / `backtest_report run` /
+  `upgrade_database`）都已在呼叫點明確傳 `allow_production=True`（腳本則由
+  `--allow-production` 旗標傳遞），沒有環境變數後門。
+
+## 測試（t67 之後）
+
+`tests/test_production_db_guard.py` 不再依賴真檔存在：模組在 `%TEMP%` 造一個
+**假正式庫**並 monkeypatch `guard.PRODUCTION_DATABASE`，新增案例包括
+`Repository(production)` 拒絕且檔案 SHA 不變、`connect(production)` 拒絕、
+`connect(..., read_only=True, allow_old_schema=True)` 可開且 `PRAGMA query_only=1`、
+`Repository(production, allow_production=True)` 可寫、非正式路徑行為不變。

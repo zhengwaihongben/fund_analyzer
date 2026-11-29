@@ -12,6 +12,14 @@ from fa.data.database.connection import (
     initialise,
     schema_version,
 )
+from fa.data.database.guard import (
+    PRODUCTION_DATABASE,
+    ProductionDatabaseError,
+    ProductionDatabaseGuardError,
+    is_production_database,
+    require_open,
+    require_writable,
+)
 from fa.data.database.repository import DuplicateRunError, Repository, snapshot_id_for
 from fa.data.database.schema import MIGRATIONS, SCHEMA_VERSION
 
@@ -29,4 +37,10 @@ __all__ = [
     "snapshot_id_for",
     "MIGRATIONS",
     "SCHEMA_VERSION",
+    "PRODUCTION_DATABASE",
+    "ProductionDatabaseError",
+    "ProductionDatabaseGuardError",
+    "is_production_database",
+    "require_open",
+    "require_writable",
 ]

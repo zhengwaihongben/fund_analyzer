@@ -294,7 +294,7 @@ def _target(path: str | Path | None) -> Path:
 @contextmanager
 def _repository(path: str | Path | None,
                 read_only: bool = False) -> Iterator[Repository]:
-    repository = Repository(_target(path), read_only=read_only)
+    repository = Repository(_target(path), read_only=read_only, allow_production=True)
     try:
         yield repository
     finally:

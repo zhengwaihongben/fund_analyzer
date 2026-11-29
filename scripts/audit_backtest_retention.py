@@ -181,7 +181,7 @@ def main() -> int:
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
     parser.add_argument("--report", type=Path, default=REPORT)
     args = parser.parse_args()
-    connection = connect(args.db)
+    connection = connect(args.db, read_only=True, allow_old_schema=True)
     try:
         lines, ok = build(connection, args.db)
     finally:

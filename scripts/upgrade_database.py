@@ -89,7 +89,8 @@ def main(argv: list[str] | None = None) -> int:
         backup_dir = Path(args.backup_dir) if args.backup_dir else None
         report = upgrade_database(plan.path, to_version=target, confirm=True,
                                   backup_dir=backup_dir,
-                                  keep_backups=args.keep_backups)
+                                  keep_backups=args.keep_backups,
+                                  allow_production=args.allow_production)
     except UpgradeNotConfirmed as exc:
         print(str(exc))
         return 2

@@ -116,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"錯誤：{exc}", file=sys.stderr)
         return 2
     args.database.parent.mkdir(parents=True, exist_ok=True)
-    repository = Repository(args.database)
+    repository = Repository(args.database, allow_production=args.allow_production)
     requested = list(dict.fromkeys([*tickers, *benchmarks]))
     try:
         print(f"window: {start} … {end}")

@@ -165,7 +165,7 @@ class LiveEstimateTests(ServiceTestCase):
         created = []
 
         class TrackingRepository:
-            def __init__(self, path):
+            def __init__(self, path, **_kwargs):
                 self._inner = Repository(path)
                 self.closed = False
                 created.append(self)

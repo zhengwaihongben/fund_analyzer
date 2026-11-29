@@ -208,7 +208,8 @@ def prune_backups(backup_dir: Path, stem: str, *,
 def upgrade_database(path: str | Path, *, to_version: int | None = None,
                      confirm: bool = False,
                      backup_dir: str | Path | None = None,
-                     keep_backups: int = 3) -> UpgradeReport:
+                     keep_backups: int = 3,
+                     allow_production: bool = False) -> UpgradeReport:
     """Apply pending migrations after a backup; never rewrites stored rows."""
     resolved = _db_path(path)
     if to_version is not None and int(to_version) != SCHEMA_VERSION:
@@ -229,7 +230,7 @@ def upgrade_database(path: str | Path, *, to_version: int | None = None,
             "升級會寫入資料庫；請加 --yes（或 confirm=True）確認")
     backup = _backup(resolved, Path(backup_dir) if backup_dir else None)
     before_counts = _counts_read_only(resolved)
-    conn = connect(resolved)
+    conn = connect(resolved, allow_production=allow_production)
     try:
         applied = schema_version(conn)
         after_counts = _table_counts(conn)

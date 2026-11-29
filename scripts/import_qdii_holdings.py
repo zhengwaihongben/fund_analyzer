@@ -228,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
             total_reported_weight=sum(asset.weight for asset in assets),
             assets=assets, created_at=fetched,
         )
-        repository = Repository(database)
+        repository = Repository(database, allow_production=args.allow_production)
         try:
             revision_id = repository.save_snapshot_revision(revision)
             # QD1-F4: every imported asset gets a yahoo mapping with its

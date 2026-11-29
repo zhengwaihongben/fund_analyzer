@@ -29,6 +29,10 @@ class ProductionDatabaseError(RuntimeError):
     """The target is the production database but the caller did not opt in."""
 
 
+#: Alias requested by the t67 guard contract (same exception type).
+ProductionDatabaseGuardError = ProductionDatabaseError
+
+
 def _normalise(path: str | os.PathLike[str]) -> str:
     candidate = Path(path).expanduser()
     try:
@@ -76,6 +80,28 @@ def require_writable(
     )
 
 
+def require_open(
+    path: str | os.PathLike[str] | None,
+    *,
+    allow_production: bool,
+    tool: str,
+) -> None:
+    """Refuse a read-write open of the production database (t67).
+
+    ``connect()`` applies pending migrations on a read-write connection, so an
+    accidental ``Repository(path)`` against production silently rewrites the
+    schema.  Callers that really mean it pass ``allow_production=True``.
+    """
+    if allow_production or not is_production_database(path):
+        return
+    detected = Path(path).expanduser() if path is not None else PRODUCTION_DATABASE
+    raise ProductionDatabaseError(
+        f"{tool}：偵測到目標是正式資料庫 {detected}（={PRODUCTION_DATABASE}）；"
+        "讀取請改用 read_only=True 搭配 allow_old_schema=True，"
+        "確要寫入請加上 --allow-production（Repository(..., allow_production=True)）"
+    )
+
+
 def production_sha256() -> str:
     """SHA-256 of the production database file (for guard tests and reports)."""
     import hashlib
@@ -91,7 +117,9 @@ __all__ = [
     "PRODUCTION_DATABASE",
     "PRODUCTION_ROOT",
     "ProductionDatabaseError",
+    "ProductionDatabaseGuardError",
     "is_production_database",
     "production_sha256",
+    "require_open",
     "require_writable",
 ]

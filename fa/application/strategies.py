@@ -223,7 +223,7 @@ def _decode(strategy_id: str, spec_json: Any) -> StrategySpec:
 @contextmanager
 def _repository(repository_path: str | Path | None,
                 read_only: bool = False) -> Iterator[Repository]:
-    repository = Repository(repository_path, read_only=read_only)
+    repository = Repository(repository_path, read_only=read_only, allow_production=True)
     try:
         yield repository
     finally:

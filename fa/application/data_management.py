@@ -559,7 +559,7 @@ def run_update(
     messages: list[str] = []
     prices: PriceUpdateOutcome | None = None
     fx: FxUpdateOutcome | None = None
-    repository = Repository(path)
+    repository = Repository(path, allow_production=True)
     try:
         for segment in plan.segments:
             if segment.scope == "price":
@@ -636,7 +636,7 @@ def run_update(
     }
     log_error: str | None = None
     try:
-        repository = Repository(path)
+        repository = Repository(path, allow_production=True)
         try:
             repository.save_data_update_run(record)
         finally:
@@ -664,7 +664,7 @@ def list_update_runs(
 ) -> tuple[dict[str, Any], ...]:
     """Recent update records, newest first."""
     path = _require_repository_path(repository_path)
-    repository = Repository(path)
+    repository = Repository(path, allow_production=True)
     try:
         return tuple(repository.list_data_update_runs(limit=limit))
     finally:

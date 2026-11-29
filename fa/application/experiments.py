@@ -256,7 +256,7 @@ def _canonical(payload: Any) -> str:
 def _repository(path: str | Path | None,
                 read_only: bool = False) -> Iterator[Repository]:
     target = Path(path) if path is not None else DEFAULT_DATABASE
-    repository = Repository(target, read_only=read_only)
+    repository = Repository(target, read_only=read_only, allow_production=True)
     try:
         yield repository
     finally:

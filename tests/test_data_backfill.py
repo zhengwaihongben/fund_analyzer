@@ -105,7 +105,7 @@ class PlanTests(unittest.TestCase):
 class _FakeRepository:
     instances: list["_FakeRepository"] = []
 
-    def __init__(self, path):
+    def __init__(self, path, **_kwargs):
         self.path = path
         self.closed = False
         _FakeRepository.instances.append(self)

@@ -1,14 +1,16 @@
 # -*- coding: utf-8 -*-
-"""Production-database write protection (incident 2026-11-29 follow-up).
+"""Production-database write protection (incident follow-ups 2026-11-29/30).
 
-These tests must never write ``data/database/fund_analyzer.db``: every script
-test points at the production path only to prove the guard refuses *before* any
-write happens, and the production SHA-256 is compared before and after the
-whole class.
+The tests never touch the real ``data/database/fund_analyzer.db``: a *fake*
+production database is built in ``%TEMP%`` and
+``guard.PRODUCTION_DATABASE`` is monkeypatched for the whole module, so the
+guard logic is exercised on a disposable file (t67).  ``ScriptGuardTests``
+still compares the SHA-256 before and after its class to prove nothing wrote it.
 """
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import os
 import sys
@@ -18,7 +20,9 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-PRODUCTION = ROOT / "data" / "database" / "fund_analyzer.db"
+REAL_PRODUCTION = ROOT / "data" / "database" / "fund_analyzer.db"
+#: Replaced by :func:`setUpModule` with a disposable fake.
+PRODUCTION = REAL_PRODUCTION
 
 
 def _load(module_name: str, filename: str):
@@ -30,7 +34,36 @@ def _load(module_name: str, filename: str):
     return module
 
 
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+from fa.data.database import Repository, connect  # noqa: E402
 from fa.data.database import guard as guard_module  # noqa: E402
+
+_FAKE_DIR: tempfile.TemporaryDirectory[str] | None = None
+_PATCH: mock._patch | None = None
+
+
+def setUpModule() -> None:
+    global PRODUCTION, _FAKE_DIR, _PATCH
+    _FAKE_DIR = tempfile.TemporaryDirectory()
+    PRODUCTION = Path(_FAKE_DIR.name) / "fund_analyzer.db"
+    conn = connect(PRODUCTION)  # initialise a complete schema before patching
+    conn.close()
+    _PATCH = mock.patch.object(guard_module, "PRODUCTION_DATABASE", PRODUCTION)
+    _PATCH.start()
+
+
+def tearDownModule() -> None:
+    if _PATCH is not None:
+        _PATCH.stop()
+    if _FAKE_DIR is not None:
+        _FAKE_DIR.cleanup()
 
 
 class NormalisationTests(unittest.TestCase):
@@ -80,6 +113,60 @@ class RequireWritableTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             copy = Path(tmp) / "copy.db"
             guard_module.require_writable(copy, allow_production=False, tool="probe")
+
+    def test_require_open_points_at_the_read_only_recipe(self) -> None:
+        with self.assertRaises(guard_module.ProductionDatabaseError) as caught:
+            guard_module.require_open(PRODUCTION, allow_production=False, tool="connect")
+        message = str(caught.exception)
+        self.assertIn("read_only=True", message)
+        self.assertIn("allow_old_schema=True", message)
+        self.assertIn("--allow-production", message)
+
+
+class RepositoryGuardTests(unittest.TestCase):
+    """``Repository(path)`` and ``connect(path)`` must refuse production."""
+
+    def test_repository_refuses_the_production_file(self) -> None:
+        before = _sha256(PRODUCTION)
+        with self.assertRaises(guard_module.ProductionDatabaseError) as caught:
+            Repository(PRODUCTION)
+        message = str(caught.exception)
+        self.assertIn(str(PRODUCTION), message)
+        self.assertIn("--allow-production", message)
+        self.assertIn("read_only=True", message)
+        self.assertEqual(_sha256(PRODUCTION), before)
+
+    def test_connect_refuses_the_production_file(self) -> None:
+        with self.assertRaises(guard_module.ProductionDatabaseError):
+            connect(PRODUCTION)
+
+    def test_read_only_connection_is_allowed(self) -> None:
+        conn = connect(PRODUCTION, read_only=True, allow_old_schema=True)
+        try:
+            self.assertEqual(conn.execute("PRAGMA query_only").fetchone()[0], 1)
+            self.assertIsNotNone(conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone())
+        finally:
+            conn.close()
+
+    def test_an_explicit_allow_production_opens_for_writing(self) -> None:
+        repository = Repository(PRODUCTION, allow_production=True)
+        try:
+            repository.save_prices("AAPL", [("2026-11-27", 100.0)])
+            rows = repository.connection.execute(
+                "SELECT price_date FROM market_prices WHERE ticker = 'AAPL'").fetchall()
+        finally:
+            repository.close()
+        self.assertEqual([row[0] for row in rows], ["2026-11-27"])
+
+    def test_a_copy_still_opens_without_the_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "copy.db"
+            repository = Repository(copy)
+            try:
+                repository.save_prices("MSFT", [("2026-11-27", 400.0)])
+            finally:
+                repository.close()
+            self.assertTrue(copy.exists())
 
 
 class ScriptGuardTests(unittest.TestCase):

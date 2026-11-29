@@ -588,7 +588,7 @@ def inspect_data_coverage(
     starts: list[date] = []
     ends: list[date] = []
     fx_cache: dict[str, tuple[date | None, date | None]] = {}
-    repository = Repository(repository_path)
+    repository = Repository(repository_path, allow_production=True)
     try:
         for instrument in spec.universe:
             price_start, price_end = repository.price_date_range(

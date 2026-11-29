@@ -27,7 +27,7 @@ def _open_repository(cfg: dict):
     try:
         from fa.data.database import Repository
 
-        return Repository(cfg.get("db_path"))
+        return Repository(cfg.get("db_path"), allow_production=True)
     except Exception as exc:  # noqa: BLE001 - 資料庫不可用時退回純檔案流程
         log.warning(f"資料庫不可用，改用純檔案模式: {exc}")
         return None

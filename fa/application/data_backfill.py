@@ -381,7 +381,7 @@ def run_backfill(
         errors.extend(skipped)
         ok = False
 
-    repository = Repository(path)
+    repository = Repository(path, allow_production=True)
     try:
         if plan.tickers:
             try:

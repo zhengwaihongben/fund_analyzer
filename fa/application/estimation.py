@@ -110,7 +110,7 @@ def run_estimate(
     """執行一次實際估算並確認是否真的寫入 SQLite。"""
     estimator = estimator or estimate_qdii_nav
     save_dir = Path(save_dir)
-    repository = Repository(Path(db_path) if db_path else DEFAULT_DATABASE)
+    repository = Repository(Path(db_path) if db_path else DEFAULT_DATABASE, allow_production=True)
     try:
         if strict_pit:
             record = estimator(fund_code, save_dir, as_of=as_of,
@@ -166,7 +166,7 @@ def load_estimate(
     run_id = str(run_id).strip()
     if not run_id:
         raise ValueError("run_id 不可為空")
-    repository = Repository(Path(db_path) if db_path else DEFAULT_DATABASE)
+    repository = Repository(Path(db_path) if db_path else DEFAULT_DATABASE, allow_production=True)
     try:
         summary = repository.load_estimation(run_id)
         if summary is None:
@@ -208,7 +208,7 @@ def list_estimates(
     db_path: Path | str | None = None,
 ) -> list[dict[str, Any]]:
     """歷史估值清單；排序與篩選完全交給 Repository。"""
-    repository = Repository(Path(db_path) if db_path else DEFAULT_DATABASE)
+    repository = Repository(Path(db_path) if db_path else DEFAULT_DATABASE, allow_production=True)
     try:
         try:
             size = int(limit)

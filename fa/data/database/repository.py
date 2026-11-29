@@ -256,8 +256,22 @@ class Repository:
 
     def __init__(self, path: str | Path | None = None,
                  conn: sqlite3.Connection | None = None, *,
-                 read_only: bool = False):
-        self._conn = conn if conn is not None else connect(path, read_only=read_only)
+                 read_only: bool = False,
+                 allow_production: bool = False):
+        """Open (or wrap) a database.
+
+        A read-write open of the production database is refused unless
+        ``allow_production=True`` is passed: ``connect()`` applies pending
+        migrations, so ``Repository(path)`` aimed at production rewrites the
+        schema by accident (second incident, 2026-11-30).  Read production with
+        ``connect(path, read_only=True, allow_old_schema=True)`` and wrap that
+        connection instead.
+        """
+        if conn is None:
+            self._conn = connect(
+                path, read_only=read_only, allow_production=allow_production)
+        else:
+            self._conn = conn
         self._owns_conn = conn is None
         self._read_only = conn is not None or read_only
 

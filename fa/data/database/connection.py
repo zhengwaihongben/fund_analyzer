@@ -19,6 +19,7 @@ from typing import Callable, Iterable
 from urllib.parse import quote
 
 from fa.config import PROJECT_ROOT
+from fa.data.database.guard import require_open
 from fa.data.database.schema import (
     MIGRATION_COLUMNS,
     MIGRATIONS,
@@ -58,7 +59,8 @@ def default_db_path() -> Path:
 
 
 def connect(path: str | Path | None = None, *, read_only: bool = False,
-            allow_old_schema: bool = False) -> sqlite3.Connection:
+            allow_old_schema: bool = False,
+            allow_production: bool = False) -> sqlite3.Connection:
     """Open the database, returning a ready connection.
 
     ``read_only=True`` opens the file with ``mode=ro`` (SQLite URI), so the
@@ -67,10 +69,16 @@ def connect(path: str | Path | None = None, *, read_only: bool = False,
     wants to inspect.  An outdated file raises
     :class:`DatabaseUpgradeRequired` instead of being upgraded behind the user's
     back.  ``PRAGMA query_only`` is kept as a second line of defence.
+
+    A read-write connection to the production database is refused unless the
+    caller passes ``allow_production=True`` (t67; see
+    :mod:`fa.data.database.guard`).
     """
     if read_only and not path:
         raise DatabaseError("唯讀連線需要明確的資料庫路徑")
     db_path = Path(path) if path else default_db_path()
+    if not read_only:
+        require_open(db_path, allow_production=allow_production, tool="connect")
     if read_only and not db_path.exists():
         raise DatabaseError(f"找不到資料庫：{db_path}")
     if not read_only:
