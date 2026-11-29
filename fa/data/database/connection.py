@@ -153,6 +153,20 @@ def _sidecar(db_path: Path, suffix: str) -> Path:
     return Path(str(db_path) + suffix)
 
 
+def _size_or_zero(path: Path) -> int:
+    """File size in bytes, or 0 when the file is absent.
+
+    ``exists()`` followed by ``stat()`` is a TOCTOU race: another process (or the
+    test runner's parallel workers) can remove a ``-wal`` between the two calls.
+    Measuring directly and tolerating ``FileNotFoundError`` keeps the semantics
+    ("no -wal means no uncheckpointed rows") without ever raising.
+    """
+    try:
+        return path.stat().st_size
+    except FileNotFoundError:
+        return 0
+
+
 def _connect_read_only(db_path: Path) -> sqlite3.Connection:
     """Open ``db_path`` read-only without ever writing it.
 
@@ -164,7 +178,7 @@ def _connect_read_only(db_path: Path) -> sqlite3.Connection:
     """
     wal = _sidecar(db_path, "-wal")
     shm = _sidecar(db_path, "-shm")
-    wal_size = wal.stat().st_size if wal.exists() else 0
+    wal_size = _size_or_zero(wal)
     if wal_size > 0:
         if not shm.exists():
             raise ReadOnlyWALUnavailable(

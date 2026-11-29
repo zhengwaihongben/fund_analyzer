@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from fa.data.database.connection import (
     ReadOnlyWALUnavailable,
@@ -119,6 +120,36 @@ class OpenWalTests(_WalCase):
         conn.close()
         self.assertEqual(_digest(self.path), before)
         self.assertEqual(_digest(_sidecar(self.path, "-wal")), wal_before)
+
+
+class VanishingWalTests(_WalCase):
+    """TOCTOU: another process can remove ``-wal`` between exists() and stat()."""
+
+    def test_a_wal_that_disappears_before_stat_is_treated_as_empty(self) -> None:
+        wal = _sidecar(self.path, "-wal")
+        self.assertGreater(wal.stat().st_size, 0)
+        original_stat = Path.stat
+        original_exists = Path.exists
+
+        def vanishing_stat(path: Path, *args, **kwargs):
+            if path == wal:
+                raise FileNotFoundError(2, "No such file or directory", str(path))
+            return original_stat(path, *args, **kwargs)
+
+        def exists_just_before(path: Path) -> bool:
+            # exists() already answered True; the file vanishes before stat().
+            if path == wal:
+                return True
+            return original_exists(path)
+
+        with mock.patch.object(Path, "stat", vanishing_stat), \
+                mock.patch.object(Path, "exists", exists_just_before):
+            conn = connect(self.path, read_only=True)
+            try:
+                rows = conn.execute("SELECT COUNT(*) FROM wal_probe").fetchone()[0]
+            finally:
+                conn.close()
+        self.assertEqual(rows, 2)
 
 
 if __name__ == "__main__":  # pragma: no cover
