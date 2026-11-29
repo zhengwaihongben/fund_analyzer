@@ -4,6 +4,10 @@
 A viewer must never migrate; an operator decides when a file moves to a newer
 schema.  This module exposes the plan (read-only) and an upgrade that requires
 confirmation, takes a backup and proves that stored rows were not rewritten.
+
+P5 adds two operational safeguards: the backup is reported with its size, and
+older upgrade backups are pruned to a bounded number of timestamp groups so the
+temporary footprint cannot grow without limit.
 """
 from __future__ import annotations
 
@@ -20,11 +24,13 @@ from fa.data.database.connection import connect, schema_version
 from fa.data.database.schema import MIGRATIONS, SCHEMA_VERSION
 
 __all__ = [
+    "Backup",
     "UpgradeError",
     "UpgradeNotConfirmed",
     "UpgradePlan",
     "UpgradeReport",
     "plan_upgrade",
+    "prune_backups",
     "upgrade_database",
 ]
 
@@ -33,6 +39,10 @@ _TABLE_PATTERN = re.compile(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z
 
 #: Tables whose row count legitimately changes during a migration.
 _BOOKKEEPING = frozenset({"schema_version"})
+
+#: ``<db>.bak-YYYYMMDDTHHMMSSZ`` plus the optional ``-wal``/``-shm`` sidecars.
+_STAMP_PATTERN = re.compile(r"\d{8}T\d{6}Z")
+_SIDECAR_SUFFIXES = ("-wal", "-shm")
 
 
 class UpgradeError(RuntimeError):
@@ -57,12 +67,23 @@ class UpgradePlan:
 
 
 @dataclass(frozen=True)
+class Backup:
+    """One upgrade backup: the database file plus any sidecars it carried."""
+
+    database: Path
+    files: tuple[Path, ...]
+    size_bytes: int
+
+
+@dataclass(frozen=True)
 class UpgradeReport:
     plan: UpgradePlan
     before_sha256: str
     after_sha256: str
     backup_path: Path | None
     row_counts: Mapping[str, int]
+    backup_size_bytes: int = 0
+    removed_backups: tuple[Path, ...] = ()
 
 
 def _sha256(path: Path) -> str:
@@ -111,22 +132,82 @@ def plan_upgrade(path: str | Path) -> UpgradePlan:
                        tables=tuple(tables))
 
 
-def _backup(resolved: Path, backup_dir: Path | None) -> Path:
+def _backup(resolved: Path, backup_dir: Path | None) -> Backup:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     target_dir = Path(backup_dir) if backup_dir else resolved.parent
     target_dir.mkdir(parents=True, exist_ok=True)
     target = target_dir / f"{resolved.name}.bak-{stamp}"
     shutil.copy2(resolved, target)
-    for suffix in ("-wal", "-shm"):
+    files = [target]
+    for suffix in _SIDECAR_SUFFIXES:
         side = Path(str(resolved) + suffix)
         if side.exists():
-            shutil.copy2(side, Path(str(target) + suffix))
-    return target
+            copied = Path(str(target) + suffix)
+            shutil.copy2(side, copied)
+            files.append(copied)
+    return Backup(database=target, files=tuple(files),
+                  size_bytes=sum(path.stat().st_size for path in files))
+
+
+def _backup_stamp(path: Path, stem: str) -> str | None:
+    """The timestamp of an upgrade-backup file, or ``None`` for any other name."""
+    name = path.name
+    for suffix in _SIDECAR_SUFFIXES:
+        if name.endswith(suffix):
+            name = name[: -len(suffix)]
+            break
+    prefix = f"{stem}.bak-"
+    if not name.startswith(prefix):
+        return None
+    stamp = name[len(prefix):]
+    return stamp if _STAMP_PATTERN.fullmatch(stamp) else None
+
+
+def prune_backups(backup_dir: Path, stem: str, *,
+                  keep: int = 3, protect: Path | None = None) -> tuple[Path, ...]:
+    """Delete the oldest upgrade-backup groups, keeping the newest ``keep``.
+
+    Only ``<stem>.bak-<UTC>`` files and their ``-wal``/``-shm`` sidecars are
+    considered; every other file in the directory is left untouched.  Files are
+    grouped by timestamp so a database and its sidecars are kept or removed
+    together.  ``protect`` (the fresh backup) is never deleted.  ``keep <= 0``
+    disables pruning and returns ``()``.
+    """
+    if keep <= 0:
+        return ()
+    directory = Path(backup_dir)
+    if not directory.is_dir():
+        return ()
+    groups: dict[str, list[Path]] = {}
+    for entry in sorted(directory.iterdir()):
+        if not entry.is_file():
+            continue
+        stamp = _backup_stamp(entry, stem)
+        if stamp is None:
+            continue
+        groups.setdefault(stamp, []).append(entry)
+    if not groups:
+        return ()
+    ordered = sorted(groups, reverse=True)
+    kept = set(ordered[:keep])
+    if protect is not None:
+        stamp = _backup_stamp(Path(protect), stem)
+        if stamp in groups:
+            kept.add(stamp)
+    removed: list[Path] = []
+    for stamp in ordered:
+        if stamp in kept:
+            continue
+        for path in groups[stamp]:
+            path.unlink()
+            removed.append(path)
+    return tuple(removed)
 
 
 def upgrade_database(path: str | Path, *, to_version: int | None = None,
                      confirm: bool = False,
-                     backup_dir: str | Path | None = None) -> UpgradeReport:
+                     backup_dir: str | Path | None = None,
+                     keep_backups: int = 3) -> UpgradeReport:
     """Apply pending migrations after a backup; never rewrites stored rows."""
     resolved = _db_path(path)
     if to_version is not None and int(to_version) != SCHEMA_VERSION:
@@ -160,9 +241,15 @@ def upgrade_database(path: str | Path, *, to_version: int | None = None,
         if after_counts.get(name) != count:
             raise UpgradeError(
                 f"升級改動了既有資料表 {name}（{count} → {after_counts.get(name)}）")
+    # Only after the upgrade and the row-count proof succeeded: prune older
+    # timestamp groups.  Exception paths never delete a backup.
+    removed = prune_backups(backup.database.parent, resolved.name,
+                            keep=keep_backups, protect=backup.database)
     return UpgradeReport(plan=plan, before_sha256=before,
-                         after_sha256=_sha256(resolved), backup_path=backup,
-                         row_counts=after_counts)
+                         after_sha256=_sha256(resolved), backup_path=backup.database,
+                         row_counts=after_counts,
+                         backup_size_bytes=backup.size_bytes,
+                         removed_backups=removed)
 
 
 def _counts_read_only(path: Path) -> dict[str, int]:

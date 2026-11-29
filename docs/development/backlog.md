@@ -39,6 +39,10 @@ it instead of rediscovering it.
 - Coverage is line coverage measured by the stdlib tracer, not branch coverage;
   GUI tests are excluded from the measurement (Tk teardown aborts the traced
   interpreter).
+- GUI coverage is a second tier: `scripts/gui_coverage.py` runs one child process
+  per `tests/test_gui*.py` module (aggregate 60 %, per module 30 %, ≥328 tests)
+  and writes `docs/development/gui_coverage.md`. It runs in the release gate only;
+  every batch delivery just needs the GUI subset green.
 - `fa/backtesting/{engine,data_access}.py` and `fa/data/price_pipeline.py` sit
   just under 90 % but are in the informational EXTRA set, not the CORE gate.
 
@@ -126,3 +130,16 @@ G0–G6 的已知限制集中在此，來源是各批證據文件的「已知限
 - A4 data_snapshot：`fa/reporting/data_reference.py` 以 canonical JSON bytes 計算 `market_prices`／`fx_rates` 的 `rows`/`sha256` 與 series digest；不含原始價量。
 - A5 驗證入口：`scripts/verify_research_bundle.py`（exit 0／1／2、`--json`、`--strict`、`--database`）與 GUI「驗證研究包」；舊包向後相容（warnings + `data_snapshot` skipped）。
 - 測試：`test_research_bundle` 21、`test_verify_research_bundle` 7、`test_gui_bundle_verify` 3；文件同步含 `usage.md`、`07_g6_research_delivery.md` 與本檔。
+
+## P5 — tech-debt batch (2026-11-29)
+
+- B9：SVG 與 Tk Canvas 共用 `fa/reporting/chart_geometry.py` 的 view-model（座標、顏色、標記），
+  兩邊不再各自算幾何；`tests/test_chart_geometry.py` 與 `tests/test_gui_chart_parity.py` 鎖住一致性。
+- B10：GUI 覆蓋率第二層 gate `scripts/gui_coverage.py`（每個 GUI 測試模組一個子程序，
+  60 %／30 %／≥328 tests），報告 `docs/development/gui_coverage.md`；與 `coverage_core.py` 的
+  CORE 90 % gate 互補，只在 release gate 執行。
+- B13：升級備份回報檔案數與大小，成功後預設只留最近 3 份（`--keep-backups`，0 = 不清理）。
+- B14：缺 `-shm` 的唯讀 WAL 拒絕訊息改成三步復原指引；`troubleshooting.md` 新增同名章節，
+  `usage.md` 補唯讀複本說明；行為不變（仍拒絕、不自動 checkpoint）。
+- P4.1（P4 複審 low）：測試與 `.git` 解耦（無 `.git` 的樹也能全綠）、`verify_research_bundle`
+  數量行改前綴 `檔案數：`、`export_results_csv` 先載入實驗再檢查覆寫。

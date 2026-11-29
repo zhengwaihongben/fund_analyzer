@@ -83,7 +83,7 @@ def _print_text(result: research_reports.BundleVerification,
     print(f"kind：{result.kind}　source_id：{result.source_id}")
     print(f"schema_version：{result.schema_version}")
     print(f"git_commit：{result.git_commit or 'unknown'}")
-    print(f"檔案：{result.files}")
+    print(f"檔案數：{result.files}")
     for line in _file_lines(payload):
         print(line)
     print(f"驗證：OK（{result.files} 個檔案，雜湊全部相符）")

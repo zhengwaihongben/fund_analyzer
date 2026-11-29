@@ -41,6 +41,19 @@ set FA_REQUEST_TIMEOUT=15
 python fund_analyzer.py 017436 -v
 ```
 
+## A read-only copy fails with an uncheckpointed WAL
+
+A viewer opens the database with `mode=ro` so it never writes the file. When
+another program left an uncheckpointed `-wal` but the `-shm` shared-memory file
+is missing, the viewer refuses to open instead of falling back to
+`immutable=1`, which would silently show the last checkpointed snapshot and hide
+committed rows. The error message names the file; recover in this order:
+
+1. Close every writer (the GUI, any CLI run, background scripts) and retry.
+2. Or checkpoint explicitly — the upgrade script also backs up the sidecars:
+   `python scripts/upgrade_database.py --database "PATH" --yes`.
+3. When copying the database, copy `.db`, `-wal` and `-shm` together.
+
 ## `ModuleNotFoundError: No module named 'fund_analyzer'`
 
 Run from the folder that contains `fund_analyzer.py`, or set the shortcut's

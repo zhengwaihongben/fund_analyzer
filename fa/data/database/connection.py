@@ -123,9 +123,14 @@ def _connect_read_only(db_path: Path) -> sqlite3.Connection:
     if wal_size > 0:
         if not shm.exists():
             raise ReadOnlyWALUnavailable(
-                "資料庫有未 checkpoint 的 WAL，但找不到 -shm；"
-                "唯讀檢視無法安全讀取最新資料。請先關閉寫入者或執行 "
-                f"python scripts/upgrade_database.py --database \"{db_path}\" --yes")
+                f"資料庫有未 checkpoint 的 WAL（{wal_size} bytes），但找不到 -shm；\n"
+                "唯讀檢視無法安全讀取最新資料，也不會自動 checkpoint 或改用 immutable=1\n"
+                "（那會靜默回退到最後 checkpoint）。請依序處理：\n"
+                "(1) 關閉所有寫入者（GUI、CLI、背景腳本）後重試；\n"
+                "(2) 或執行 python scripts/upgrade_database.py "
+                f"--database \"{db_path}\" --yes\n"
+                "    （會 checkpoint 並備份 -wal/-shm）；\n"
+                "(3) 複製資料庫時請連同 -wal 與 -shm 一起複製。")
         try:
             return sqlite3.connect(_read_only_uri(db_path), uri=True)
         except sqlite3.OperationalError as exc:

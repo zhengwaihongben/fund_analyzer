@@ -164,11 +164,15 @@ OK
 
 ## 8. 已知限制
 
-1. SVG 與 Tk Canvas 不共用繪圖程式；標記與顏色一致，但座標不逐像素相同，
-   版面變更時兩邊要一起改。
+1. SVG 與 Tk Canvas 不共用繪圖程式；P5 起兩邊改共用
+   `fa/reporting/chart_geometry.py` 的 view-model（標記、顏色、幾何位置一致），
+   只剩 SVG 固定版面的縮放差異。
 2. 有未 checkpoint WAL 且缺 `-shm` 時，所有唯讀檢視一律拒絕；使用者要先關閉
    寫入者或執行升級腳本（腳本會連 `-wal` 一起備份）。
 3. 升級備份（含 `-wal`／`-shm`）會讓暫存用量接近兩倍，且不自動清理。
+   P5 起升級會回報備份檔案數與大小，並預設只保留最近 3 份（`--keep-backups`
+   可調，`0` = 不清理）；拒絕訊息與指南見
+   `docs/guides/troubleshooting.md` 的同名章節。
 4. 研究包不含原始價量資料；要重現結果需要同一個資料庫與相同的
    `data_fingerprint`。
 5. `verify_bundle` 沒有產品內建 UI，目前是函式與測試入口；若需要 GUI 驗證畫面，

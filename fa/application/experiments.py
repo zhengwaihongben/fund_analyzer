@@ -1073,11 +1073,13 @@ def export_results_csv(
 ) -> Path:
     """Write the variant-level CSV from the stored runs (read-only)."""
     target = results_csv_path(experiment_id, target_dir=target_dir)
+    # Load first: an unknown experiment must report "run not found" even when
+    # a stale CSV already sits at the target path.
+    results = experiment_results(
+        experiment_id, repository_path=repository_path, read_only=True)
     if target.exists() and not overwrite:
         raise FileExistsError(
             f"CSV 已存在：{target}；如需覆寫請傳 overwrite=True")
-    results = experiment_results(
-        experiment_id, repository_path=repository_path, read_only=True)
     return write_csv(target, results_to_csv(results))
 
 

@@ -83,6 +83,15 @@ class OpenWalTests(_WalCase):
         self.assertEqual(_digest(copy), before)
         self.assertFalse(_sidecar(copy, "-shm").exists())
 
+    def test_the_refusal_lists_the_recovery_steps(self) -> None:
+        copy = self._copy_without_shm()
+        with self.assertRaises(ReadOnlyWALUnavailable) as caught:
+            connect(copy, read_only=True)
+        message = str(caught.exception)
+        self.assertIn("關閉所有寫入者", message)
+        self.assertIn("複製資料庫時請連同 -wal 與 -shm", message)
+        self.assertIn("immutable=1", message)
+
     def test_an_empty_wal_is_read_normally(self) -> None:
         self.writer.close()                      # checkpoint into the main file
         wal = _sidecar(self.path, "-wal")

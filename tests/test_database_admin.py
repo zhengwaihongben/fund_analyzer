@@ -184,6 +184,76 @@ class ScriptTests(_Fixture):
         self.assertEqual(database_admin.plan_upgrade(self.path).current, SCHEMA_VERSION)
 
 
+class BackupRetentionTests(_Fixture):
+    """P5: upgrade backups report their size and are pruned to ``keep`` groups."""
+
+    def _write_group(self, directory: Path, stamp: str, *,
+                     sidecar: bool = False) -> list[Path]:
+        directory.mkdir(parents=True, exist_ok=True)
+        files = []
+        for suffix in [""] + (["-wal"] if sidecar else []):
+            path = directory / f"upgrade.db.bak-{stamp}{suffix}"
+            path.write_bytes(f"old backup {stamp}{suffix}".encode("utf-8"))
+            files.append(path)
+        return files
+
+    def test_prune_keeps_the_newest_three_groups(self) -> None:
+        directory = Path(self._tmp.name) / "backups"
+        stamps = [f"2026010{index}T000000Z" for index in range(1, 6)]
+        for stamp in stamps:
+            self._write_group(directory, stamp, sidecar=(stamp == stamps[-1]))
+        removed = database_admin.prune_backups(directory, "upgrade.db", keep=3)
+        self.assertEqual(len(removed), 2)
+        remaining = sorted(path.name for path in directory.iterdir())
+        self.assertEqual(remaining, [
+            f"upgrade.db.bak-{stamp}" for stamp in stamps[-3:]
+        ] + [f"upgrade.db.bak-{stamps[-1]}-wal"])
+
+    def test_prune_protects_the_fresh_backup(self) -> None:
+        directory = Path(self._tmp.name) / "backups"
+        stamps = [f"2026010{index}T000000Z" for index in range(1, 6)]
+        for stamp in stamps:
+            self._write_group(directory, stamp)
+        protected = directory / f"upgrade.db.bak-{stamps[0]}"
+        removed = database_admin.prune_backups(directory, "upgrade.db", keep=1,
+                                               protect=protected)
+        self.assertEqual(len(removed), 3)
+        remaining = sorted(path.name for path in directory.iterdir())
+        self.assertEqual(remaining, [f"upgrade.db.bak-{stamps[0]}",
+                                     f"upgrade.db.bak-{stamps[-1]}"])
+
+    def test_prune_zero_keeps_everything(self) -> None:
+        directory = Path(self._tmp.name) / "backups"
+        stamps = [f"2026010{index}T000000Z" for index in range(1, 6)]
+        for stamp in stamps:
+            self._write_group(directory, stamp)
+        self.assertEqual(database_admin.prune_backups(directory, "upgrade.db", keep=0),
+                         ())
+        self.assertEqual(len(list(directory.iterdir())), 5)
+
+    def test_an_upgrade_reports_the_backup_size_and_prunes_old_backups(self) -> None:
+        directory = Path(self._tmp.name) / "backups"
+        directory.mkdir()
+        old = [directory / f"upgrade.db.bak-2025010{index}T000000Z"
+               for index in range(1, 4)]
+        for path in old:
+            path.write_bytes(b"old backup")
+        report = database_admin.upgrade_database(
+            self.path, confirm=True, backup_dir=directory, keep_backups=1)
+        self.assertIsNotNone(report.backup_path)
+        backup_files = [report.backup_path] + [
+            Path(str(report.backup_path) + suffix)
+            for suffix in ("-wal", "-shm")
+            if Path(str(report.backup_path) + suffix).exists()
+        ]
+        self.assertEqual(report.backup_size_bytes,
+                         sum(path.stat().st_size for path in backup_files))
+        self.assertGreater(report.backup_size_bytes, 0)
+        self.assertEqual(len(report.removed_backups), 3)
+        self.assertTrue(report.backup_path.exists())
+        self.assertFalse(any(path.exists() for path in old))
+
+
 @unittest.skipUnless(SEVEN.exists(), "需要 schema 7 備份")
 class SchemaSevenTests(_Fixture):
     source = SEVEN

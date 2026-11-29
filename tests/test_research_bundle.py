@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -134,7 +135,11 @@ class ManifestTests(_Case):
         self.export()
         stored = research_bundle.read_manifest(self.directory)
         verified = research_bundle.verify_bundle(self.directory)
-        self.assertEqual(verified, stored)
+        # verify_bundle adds environment warnings when it can (e.g. an
+        # "unknown" git_commit outside a checkout); the stored manifest has
+        # none. Everything else must round-trip unchanged, with or without a
+        # .git directory (P4 review ②).
+        self.assertEqual(replace(verified, warnings=()), replace(stored, warnings=()))
 
     def test_a_validation_bundle_uses_walk_forward_charts(self) -> None:
         self.export(kind="validation")

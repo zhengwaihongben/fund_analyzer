@@ -8,6 +8,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from fa.application import experiments as service
 from fa.reporting import experiment_csv as module
@@ -123,10 +124,23 @@ class WriteTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "experiment-1_results.csv"
             target.write_text("old", encoding="utf-8")
-            with self.assertRaises(FileExistsError) as error:
-                service.export_results_csv(
-                    "experiment-1", target_dir=tmp)
+            with mock.patch.object(service, "experiment_results", return_value=[]):
+                with self.assertRaises(FileExistsError) as error:
+                    service.export_results_csv(
+                        "experiment-1", target_dir=tmp)
             self.assertIn("如需覆寫請傳 overwrite=True", str(error.exception))
+
+    def test_a_missing_experiment_wins_over_an_existing_csv(self) -> None:
+        """P4 review ④: an unknown run must be reported before the overwrite check."""
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "experiment-1_results.csv"
+            target.write_text("old", encoding="utf-8")
+            missing = service.ExperimentNotFound("找不到實驗: experiment-1")
+            with mock.patch.object(
+                    service, "experiment_results", side_effect=missing):
+                with self.assertRaises(service.ExperimentNotFound):
+                    service.export_results_csv(
+                        "experiment-1", target_dir=tmp)
 
 
 if __name__ == "__main__":

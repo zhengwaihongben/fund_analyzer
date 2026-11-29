@@ -3,9 +3,12 @@
 
     python scripts/upgrade_database.py --database PATH [--to 11]
                                        [--dry-run] [--yes] [--backup-dir DIR]
+                                       [--keep-backups N]
 
 Without ``--yes`` (and without ``--dry-run``) the script only reports the plan
 and exits 2; ``--dry-run`` prints the plan and exits 0 without touching the file.
+The backup line reports the backup size, and older upgrade backups are pruned to
+the newest ``--keep-backups`` timestamp groups (default 3; 0 = no pruning).
 """
 from __future__ import annotations
 
@@ -31,6 +34,8 @@ def _parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true", help="只印出計畫，不寫入")
     parser.add_argument("--yes", action="store_true", help="確認寫入（會先備份）")
     parser.add_argument("--backup-dir", default=None, help="備份目錄（預設與資料庫同層）")
+    parser.add_argument("--keep-backups", type=int, default=3,
+                        help="保留最近 N 份備份（預設 3；0 = 不清理）")
     return parser.parse_args(argv)
 
 
@@ -41,6 +46,11 @@ def _print_plan(plan) -> None:
     print(f"待套用 migration：{pending}")
     tables = "、".join(plan.tables) or "（無新增資料表）"
     print(f"新增資料表：{tables}")
+
+
+def _backup_sidecar_count(backup: Path) -> int:
+    return 1 + sum(1 for suffix in ("-wal", "-shm")
+                   if Path(str(backup) + suffix).exists())
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -63,15 +73,23 @@ def main(argv: list[str] | None = None) -> int:
         if not args.yes:
             print("尚未升級：請加 --yes 確認（會先建立備份）。")
             return 2
+        backup_dir = Path(args.backup_dir) if args.backup_dir else None
         report = upgrade_database(plan.path, to_version=target, confirm=True,
-                                  backup_dir=args.backup_dir)
+                                  backup_dir=backup_dir,
+                                  keep_backups=args.keep_backups)
     except UpgradeNotConfirmed as exc:
         print(str(exc))
         return 2
     except UpgradeError as exc:
         print(f"升級失敗：{exc}")
         return 1
-    print(f"備份：{report.backup_path}")
+    assert report.backup_path is not None  # the write path always takes one
+    megabytes = report.backup_size_bytes / (1024 * 1024)
+    print(f"備份：{report.backup_path.resolve()}"
+          f"（{_backup_sidecar_count(report.backup_path)} 個檔案，{megabytes:.1f} MB）")
+    if report.removed_backups:
+        print(f"已清理 {len(report.removed_backups)} 份較舊備份"
+              f"（保留最近 {args.keep_backups} 份）")
     print(f"before sha256：{report.before_sha256}")
     print(f"after  sha256：{report.after_sha256}")
     print(f"新 schema：{plan_upgrade(plan.path).current}")

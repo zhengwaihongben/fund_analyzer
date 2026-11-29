@@ -198,7 +198,9 @@ def main() -> int:
         f"- Tests run: {result.testsRun}, failures: {len(result.failures)}, "
         f"errors: {len(result.errors)}",
         f"- GUI tests excluded from the measurement: {', '.join(skip) or 'none'} "
-        "(Tk teardown aborts the interpreter under `sys.settrace`)",
+        "(Tk teardown aborts the interpreter under `sys.settrace`); the second tier "
+        "`scripts/gui_coverage.py` measures `fa/gui/*` in one process per GUI test "
+        "module.",
         f"- Threshold: {args.threshold:.0%}",
         "",
         "| Module | Executable lines | Executed | Coverage |",

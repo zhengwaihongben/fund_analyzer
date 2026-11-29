@@ -53,6 +53,12 @@ python fund_analyzer.py 000369 --qdii-backtest
 Strategy backtests, stored-report rendering and data maintenance have their own
 scripts — see [Strategy backtesting](#strategy-backtesting).
 
+Read-only tools open the database with SQLite `mode=ro` and never checkpoint it.
+A copy that keeps a non-empty `-wal` but drops `-shm` is refused rather than
+opened in `immutable=1` mode (which would hide committed rows); copy `.db`,
+`-wal` and `-shm` together, or close every writer and retry — see
+[the troubleshooting note](troubleshooting.md#a-read-only-copy-fails-with-an-uncheckpointed-wal).
+
 ## Multi-run comparison and experiment CSVs (P4)
 
 - **GUI** — 報告與歷史 → 回測歷史：選 2 筆按「比較選取回測」開啟既有比較視窗；

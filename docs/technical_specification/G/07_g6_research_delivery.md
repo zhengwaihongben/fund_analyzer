@@ -93,21 +93,26 @@ P3 起舊包（沒有 `environment`／`data_snapshot`）仍可讀取，但 `veri
 
 * `plan_upgrade(path)`：唯讀開啟（允許舊 schema），回傳 `UpgradePlan`
   （目前版本、目標版本、待套用遷移、會建立的資料表），不寫入任何東西。
-* `upgrade_database(path, *, to_version=None, confirm=False, backup_dir=None)`：
+* `upgrade_database(path, *, to_version=None, confirm=False, backup_dir=None,
+  keep_backups=3)`：
   - `confirm=False` → `UpgradeNotConfirmed`；
   - `to_version` 只接受 `None` 或目前 `SCHEMA_VERSION`（11）；其他值一律
     `UpgradeError("目前只支援升級到最新 schema 11")`，不會偷偷升到別處
     —— 底層 `connect()` 一次套用全部註冊遷移，做不到「停在 9」；
   - 等於目前 → `already latest` 報告，不備份；
   - 先複製 `<db>.bak-<UTC>`（含 `-wal`、`-shm`）並記錄前後 SHA-256；
-  - 套用後重新統計資料列數，既有資料表（`schema_version` 除外）的列數必須不變。
+  - 套用後重新統計資料列數，既有資料表（`schema_version` 除外）的列數必須不變；
+  - 套用並通過列數比對後，`prune_backups()` 按 `<db>.bak-<UTC>` 時間戳分組，
+    只保留最近 `keep_backups` 組（預設 3；`0` = 不清理），報告會帶備份大小與
+    清理清單；任何失敗路徑都不會刪除備份；
   - 備份是檔案層複製，不是 SQLite 一致快照：升級前必須關閉 GUI 與所有寫入者；
     改用具名 `backup` API（Python `sqlite3.Connection.backup`，底層 `sqlite3_backup_*`）列為未來工作。
-* `scripts/upgrade_database.py --database PATH [--to 11] [--dry-run] [--yes] [--backup-dir DIR]`：
+* `scripts/upgrade_database.py --database PATH [--to 11] [--dry-run] [--yes] [--backup-dir DIR] [--keep-backups N]`：
   - `--to` 只接受 11（help 文字已寫明），其他值離開碼 1 並印出上述錯誤；
   - 未加 `--yes` 且非 `--dry-run` → 印出計畫，離開碼 2；
   - `--dry-run` → 印出計畫，離開碼 0，資料庫不動；
-  - 成功 → 印出舊/新版本、備份路徑、前後 SHA-256 與資料列數。
+  - 成功 → 印出舊/新版本、備份路徑與大小（檔案數、MB）、前後 SHA-256 與資料列數；
+    清理舊備份時另印「已清理 N 份較舊備份（保留最近 N 份）」。
 
 ## 7. GUI（G6-4）
 
@@ -122,8 +127,8 @@ P3 起舊包（沒有 `environment`／`data_snapshot`）仍可讀取，但 `veri
 |---|---|---|
 | `tests/test_research_svg.py` | 9 | 四種圖的失敗/缺值標記、跳脫、determinism、缺口斷線 |
 | `tests/test_research_bundle.py` | 15 | manifest 格式、雜湊、竄改/刪除/新增、非數字 schema_version、force、zip、不寫 DB |
-| `tests/test_readonly_wal.py` | 5 | 有 WAL 有 `-shm`、有 WAL 無 `-shm`、0 byte WAL、寫入被拒、來源雜湊不變 |
-| `tests/test_database_admin.py` | 13 | 規劃、未確認、dry-run、備份、列數、幂等、非最新目標拒絕、最新目標接受、腳本離開碼 |
+| `tests/test_readonly_wal.py` | 6 | 有 WAL 有 `-shm`、有 WAL 無 `-shm`（含復原步驟訊息）、0 byte WAL、寫入被拒、來源雜湊不變 |
+| `tests/test_database_admin.py` | 17 | 規劃、未確認、dry-run、備份、列數、幂等、非最新目標拒絕、最新目標接受、腳本離開碼、備份保留與清理 |
 | `tests/test_gui_research_bundle.py` | 4 | 按鈕存在、worker 呼叫、路徑顯示、錯誤格式 |
 
 ## 9. 驗收（G6-A01…A12）
@@ -145,11 +150,15 @@ P3 起舊包（沒有 `environment`／`data_snapshot`）仍可讀取，但 `veri
 
 ## 10. 已知限制
 
-1. SVG 以固定版面繪製，與 Tk Canvas 的像素座標不同；同一結果在兩處的視覺語意
-   （顏色、標記、缺值呈現）一致，但不會逐像素相同。
+1. SVG 以固定版面繪製，與 Tk Canvas 的像素座標不同；P5 起兩邊共用
+   `fa/reporting/chart_geometry.py` 的 view-model，同一結果的標記、顏色與幾何
+   位置一致（SVG 仍按固定版面縮放），版面變更只需改一處。
 2. 有未 checkpoint WAL 且缺 `-shm` 時，唯讀一律拒絕；使用者需先關閉寫入者或
-   執行升級腳本（腳本會一併備份 `-wal`）。
-3. 升級備份會讓資料庫暫存用量接近兩倍；備份不自動清理。
+   執行升級腳本（腳本會一併備份 `-wal`）。P5 起拒絕訊息直接列出三步復原方式，
+   另見 `docs/guides/troubleshooting.md` 的「A read-only copy fails with an
+   uncheckpointed WAL」與 `docs/guides/usage.md` 的唯讀複本說明。
+3. 升級備份會讓資料庫暫存用量接近兩倍；P5 起備份會回報檔案數與大小，並在升級
+   成功後預設只保留最近 3 份（`--keep-backups` 可調，`0` = 不清理）。
 4. 研究包不包含原始價量資料；重現需要同一個資料庫與 `data_fingerprint`。
    P3 起 manifest 另記 `data_snapshot`（表／序列 digest），可直接用
    `scripts/verify_research_bundle.py --database` 核對同一資料切片。
