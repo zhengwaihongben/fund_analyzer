@@ -1,0 +1,166 @@
+# -*- coding: utf-8 -*-
+"""US session resolver tests (Monitor-M1 §3.4)."""
+import dataclasses
+import datetime as dt
+import unittest
+
+from fa.market.session import (
+    DEFAULT_REFRESH_SECONDS,
+    EARLY_CLOSE_AT,
+    EXCHANGE_TIMEZONE,
+    IDLE_REFRESH_SECONDS,
+    MARKET_US,
+    POST_MARKET_END,
+    PRE_MARKET_START,
+    REGULAR_CLOSE,
+    REGULAR_OPEN,
+    MarketSession,
+    SessionState,
+    calendar_coverage_for,
+    resolve_session,
+    us_early_closes,
+)
+from fa.utils.calendars import get_calendar
+
+UTC = dt.timezone.utc
+
+
+def utc(*args) -> dt.datetime:
+    return dt.datetime(*args, tzinfo=UTC)
+
+
+class SessionWindowTests(unittest.TestCase):
+    def test_the_exchange_windows_are_the_ones_from_the_spec(self):
+        self.assertEqual(PRE_MARKET_START, dt.time(4, 0))
+        self.assertEqual(REGULAR_OPEN, dt.time(9, 30))
+        self.assertEqual(REGULAR_CLOSE, dt.time(16, 0))
+        self.assertEqual(EARLY_CLOSE_AT, dt.time(13, 0))
+        self.assertEqual(POST_MARKET_END, dt.time(20, 0))
+        self.assertEqual(EXCHANGE_TIMEZONE, "America/New_York")
+        self.assertEqual(MARKET_US, "US")
+
+    def test_a_naive_instant_is_rejected(self):
+        with self.assertRaises(ValueError) as raised:
+            resolve_session(dt.datetime(2026, 11, 27, 15, 0))
+        self.assertIn("需要帶時區的時間", str(raised.exception))
+
+    def test_another_market_is_rejected(self):
+        with self.assertRaises(ValueError) as raised:
+            resolve_session(utc(2026, 11, 27, 15, 0), market="HK")
+        self.assertIn("只支援美股", str(raised.exception))
+
+
+class SessionStateTests(unittest.TestCase):
+    def test_pre_market_before_the_open(self):
+        session = resolve_session(utc(2026, 11, 27, 9, 0))
+        self.assertIs(session.session_state, SessionState.PRE_MARKET)
+        self.assertEqual(session.refresh_interval_seconds, DEFAULT_REFRESH_SECONDS)
+
+    def test_pre_market_one_minute_before_the_open(self):
+        session = resolve_session(utc(2026, 11, 27, 14, 29))
+        self.assertIs(session.session_state, SessionState.PRE_MARKET)
+
+    def test_regular_session_starts_exactly_at_the_open(self):
+        session = resolve_session(utc(2026, 11, 25, 14, 30))
+        self.assertIs(session.session_state, SessionState.REGULAR_SESSION)
+        self.assertIsNotNone(session.session_open_at)
+        self.assertIsNotNone(session.session_close_at)
+
+    def test_post_market_after_the_regular_close(self):
+        session = resolve_session(utc(2026, 11, 25, 21, 0))
+        self.assertIs(session.session_state, SessionState.POST_MARKET)
+        self.assertFalse(session.is_early_close)
+
+    def test_post_market_last_minute(self):
+        session = resolve_session(utc(2026, 11, 25, 21, 59))
+        self.assertIs(session.session_state, SessionState.POST_MARKET)
+
+    def test_closed_after_the_post_market_window(self):
+        session = resolve_session(utc(2026, 12, 1, 1, 0))
+        self.assertIs(session.session_state, SessionState.CLOSED)
+        self.assertEqual(session.refresh_interval_seconds, IDLE_REFRESH_SECONDS)
+        self.assertGreaterEqual(session.refresh_interval_seconds, 300)
+
+    def test_a_holiday_is_reported_as_holiday_not_closed(self):
+        session = resolve_session(utc(2026, 11, 26, 16, 0))
+        self.assertIs(session.session_state, SessionState.HOLIDAY)
+        self.assertTrue(session.is_holiday)
+        self.assertEqual(session.refresh_interval_seconds, IDLE_REFRESH_SECONDS)
+
+    def test_an_early_close_day_is_early_close_at_thirteen_hundred(self):
+        session = resolve_session(utc(2026, 11, 27, 18, 0))
+        self.assertIs(session.session_state, SessionState.EARLY_CLOSE)
+        self.assertTrue(session.is_early_close)
+
+    def test_an_early_close_day_trades_as_a_regular_session_until_thirteen(self):
+        session = resolve_session(utc(2026, 11, 27, 17, 59))
+        self.assertIs(session.session_state, SessionState.REGULAR_SESSION)
+        self.assertTrue(session.is_early_close)
+
+    def test_an_early_close_day_switches_to_post_market_right_after_thirteen(self):
+        session = resolve_session(utc(2026, 11, 27, 18, 0, 1))
+        self.assertIs(session.session_state, SessionState.POST_MARKET)
+
+    def test_a_year_outside_the_verified_calendar_is_unknown(self):
+        session = resolve_session(utc(2027, 1, 4, 15, 0))
+        self.assertIs(session.session_state, SessionState.UNKNOWN)
+        self.assertIn("unsupported-year:2027", session.calendar_source)
+        self.assertEqual(session.refresh_interval_seconds, IDLE_REFRESH_SECONDS)
+
+    def test_the_calendar_source_names_the_verified_range(self):
+        session = resolve_session(utc(2026, 11, 27, 15, 0))
+        self.assertIn("USCalendar(2023-2026)", session.calendar_source)
+        self.assertIn("us_early_closes(2023-2026)", session.calendar_source)
+
+
+class CalendarCoverageTests(unittest.TestCase):
+    def test_a_2026_day_is_covered(self):
+        coverage = calendar_coverage_for(dt.date(2026, 11, 27))
+        self.assertTrue(coverage.covered)
+
+    def test_a_2027_day_is_not_covered(self):
+        coverage = calendar_coverage_for(dt.date(2027, 1, 4))
+        self.assertFalse(coverage.covered)
+        self.assertIn(2027, coverage.unsupported_years)
+
+
+class MarketSessionShapeTests(unittest.TestCase):
+    def test_the_session_exposes_eleven_fields(self):
+        self.assertEqual(len(dataclasses.fields(MarketSession)), 11)
+        session = resolve_session(utc(2026, 11, 25, 15, 0))
+        self.assertIsInstance(session, MarketSession)
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            session.market = "HK"  # type: ignore[misc]
+
+    def test_to_dict_serialises_utc_iso_instants(self):
+        session = resolve_session(utc(2026, 11, 25, 15, 0), now=utc(2026, 11, 25, 15, 1))
+        payload = session.to_dict()
+        self.assertEqual(payload["session_state"], "REGULAR_SESSION")
+        self.assertEqual(payload["market"], "US")
+        self.assertEqual(payload["session_date"], "2026-11-25")
+        self.assertEqual(payload["resolved_at"], "2026-11-25T15:01:00+00:00")
+        self.assertTrue(payload["session_open_at"].endswith("+00:00"))
+        self.assertEqual(payload["refresh_interval_seconds"], DEFAULT_REFRESH_SECONDS)
+
+    def test_now_only_fills_resolved_at(self):
+        session = resolve_session(utc(2026, 11, 25, 15, 0), now=utc(2026, 11, 25, 18, 30))
+        self.assertEqual(session.resolved_at, utc(2026, 11, 25, 18, 30))
+        self.assertIs(session.session_state, SessionState.REGULAR_SESSION)
+
+
+class EarlyCloseTableTests(unittest.TestCase):
+    def test_every_entry_carries_the_early_close_time(self):
+        self.assertTrue(us_early_closes)
+        for day, close_at in us_early_closes.items():
+            self.assertEqual(close_at, dt.time(13, 0), day)
+            self.assertIn(day.year, (2023, 2024, 2025, 2026), day)
+            self.assertTrue(get_calendar("US").is_trading_day(day), day)
+
+    def test_the_four_years_are_all_present(self):
+        years = {day.year for day in us_early_closes}
+        self.assertEqual(years, {2023, 2024, 2025, 2026})
+        self.assertEqual(len(us_early_closes), 11)
+
+
+if __name__ == "__main__":  # pragma: no cover - manual runs
+    unittest.main()

@@ -31,7 +31,7 @@ def _bridge_blocker(reporter, fund_code, save_dir):
     return {"fund_code": fund_code}
 
 
-def _post_market_blocker(fund_code, save_dir, result_queue):
+def _post_market_blocker(fund_code, save_dir, result_queue, **_):
     _RELEASES.setdefault(fund_code, threading.Event()).wait(5.0)
     result_queue.put(("ok", {}))
 

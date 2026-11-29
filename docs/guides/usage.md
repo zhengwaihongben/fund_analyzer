@@ -18,10 +18,30 @@ python fund_analyzer_gui.py
    uncheck it to reuse a cache younger than 7 days.
 4. Click **「開始分析」** (AUM is fetched automatically).
 5. From there: **「打开综合报告」** for the combined HTML report,
-   **「盘后监控」** for the 60-second post-market monitor, **「QDII 淨值估算」**
-   for the handover estimate, or double-click any result file.
+   **「盘后监控」** for the session-aware post-market monitor,
+   **「QDII 淨值估算」** for the handover estimate, or double-click any result file.
 
 The other tabs are described in [GUI overview](#gui-overview).
+
+## Post-market monitor (Monitor-M1)
+
+The 「盘后监控」 window resolves the US session from `America/New_York`
+(`PRE_MARKET` / `REGULAR_SESSION` / `POST_MARKET` / `CLOSED` / `HOLIDAY` /
+`EARLY_CLOSE` / `UNKNOWN`) and shows each holding's quote time, age, session and
+quality. It refreshes every 60 s while a session is live and backs off to 300 s
+when the market is closed, a holiday, or the calendar year is unknown.
+
+The headline is the **covered average** (`estimate_return`, mirrored as
+`covered_average_return`): the mean pre/post-market move of the holdings that
+actually have a quote. The UI labels it 「已覆蓋持倉平均，非基金預估漲幅」 — it is
+*not* the fund's forecast return. `known_nav_contribution` is that average
+weighted by the covered weight, and `uncovered_weight` is the share of the
+portfolio without a usable quote.
+
+On CLOSED/HOLIDAY/UNKNOWN days the window only shows last-known data and says so
+(「最後已知資料，非即時」); an unknown calendar year (e.g. 2027) never displays a
+flat 0%. A provider failure shows `provider error: <type>`, the last successful
+update time, and keeps the previous snapshot instead of inventing numbers.
 
 ## Command line
 

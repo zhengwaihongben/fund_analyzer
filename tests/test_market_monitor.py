@@ -1,0 +1,219 @@
+# -*- coding: utf-8 -*-
+"""Market monitor payload tests (Monitor-M1 §5.5)."""
+import datetime as dt
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import pandas as pd
+
+from fa.analysis import market_monitor
+from fa.market.quotes import IntradayBar
+
+UTC = dt.timezone.utc
+FUND = "017436"
+
+
+def utc(*args) -> dt.datetime:
+    return dt.datetime(*args, tzinfo=UTC)
+
+
+def _bar(ticker, *, end, close, session="REGULAR_SESSION"):
+    ticker = ticker.upper()
+    return IntradayBar(
+        ticker=ticker,
+        provider_symbol=ticker,
+        start=end - dt.timedelta(minutes=1),
+        end=end,
+        open=close,
+        high=close,
+        low=close,
+        close=close,
+        volume=1000,
+        session_state=session,
+        quote_type="minute_bar",
+        provider="yfinance",
+    )
+
+
+class _MonitorCase(unittest.TestCase):
+    rows = [
+        ("NVDA", "NVIDIA", 50.0),
+        ("MSFT", "Microsoft", 50.0),
+    ]
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.save_dir = Path(self._tmp.name)
+        frame = pd.DataFrame(
+            [
+                {"StockCode": code, "Stock": name, "Weight": weight,
+                 "QuarterLabel": "2026Q3"}
+                for code, name, weight in self.rows
+            ]
+        )
+        frame.to_csv(self.save_dir / f"{FUND}_holdings_clean.csv",
+                     index=False, encoding="utf-8-sig")
+        self.bars = []
+        self.closes = {}
+        patches = [
+            mock.patch.object(market_monitor, "fetch_intraday_bars",
+                              side_effect=self._bars),
+            mock.patch.object(market_monitor, "fetch_daily_closes",
+                              side_effect=lambda tickers, **kwargs: dict(self.closes)),
+            mock.patch.object(market_monitor, "_nq_futures_return", return_value=1.0),
+            mock.patch.object(market_monitor, "_yesterday_official_return", return_value=0.5),
+        ]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addCleanup(self._tmp.cleanup)
+
+    def _bars(self, tickers, **kwargs):
+        return tuple(self.bars)
+
+    def build(self, now, **kwargs):
+        return market_monitor.build_market_monitor(FUND, self.save_dir, now=now, **kwargs)
+
+
+class PayloadTests(_MonitorCase):
+    def test_a_fresh_regular_session_reports_covered_average_and_contribution(self):
+        now = utc(2026, 11, 25, 15, 0)
+        self.bars = [
+            _bar("NVDA", end=utc(2026, 11, 25, 14, 59), close=110.0),
+            _bar("MSFT", end=utc(2026, 11, 25, 14, 59), close=99.5),
+        ]
+        self.closes = {
+            "NVDA": (dt.date(2026, 11, 24), 100.0),
+            "MSFT": (dt.date(2026, 11, 24), 100.0),
+        }
+        data = self.build(now)
+        self.assertEqual(data["status"], "success")
+        self.assertEqual(data["session"]["session_state"], "REGULAR_SESSION")
+        self.assertEqual(data["overall_quality"], "fresh")
+        self.assertAlmostEqual(data["estimate_return"], 4.75, places=4)
+        self.assertEqual(data["estimate_return"], data["covered_average_return"])
+        self.assertAlmostEqual(data["known_nav_contribution"], 4.75, places=4)
+        self.assertEqual(data["known_nav_contribution"], data["covered_weighted_return"])
+        self.assertAlmostEqual(data["coverage_ratio"], 1.0, places=4)
+        self.assertAlmostEqual(data["uncovered_weight"], 0.0, places=4)
+        self.assertEqual(data["snapshot"]["quote_count"], 2)
+        self.assertIn(market_monitor.COVERED_AVERAGE_DISCLAIMER, data["messages"])
+        first = data["holdings"][0]
+        self.assertEqual(first["quote_time"], utc(2026, 11, 25, 14, 59))
+        self.assertEqual(first["quote_age_seconds"], 60)
+        self.assertEqual(first["quality_status"], "fresh")
+        self.assertEqual(first["reference_date"], dt.date(2026, 11, 24))
+
+    def test_a_partial_quote_set_lowers_coverage_and_says_so(self):
+        now = utc(2026, 11, 25, 15, 0)
+        self.bars = [_bar("NVDA", end=utc(2026, 11, 25, 14, 59), close=110.0)]
+        self.closes = {"NVDA": (dt.date(2026, 11, 24), 100.0)}
+        data = self.build(now)
+        self.assertAlmostEqual(data["coverage_ratio"], 0.5, places=4)
+        self.assertAlmostEqual(data["uncovered_weight"], 0.5, places=4)
+        self.assertAlmostEqual(data["estimate_return"], 10.0, places=4)
+        self.assertAlmostEqual(data["known_nav_contribution"], 5.0, places=4)
+        self.assertTrue(any("僅" in message for message in data["messages"]))
+        missing = [item for item in data["holdings"] if item["quote_time"] is None][0]
+        self.assertEqual(missing["quality_status"], "missing")
+        self.assertEqual(missing["status"], "数据缺失")
+
+    def test_a_closed_session_is_last_known_and_never_flat(self):
+        now = utc(2026, 12, 1, 1, 0)
+        self.bars = [_bar("NVDA", end=utc(2026, 11, 30, 20, 59), close=110.0)]
+        self.closes = {"NVDA": (dt.date(2026, 11, 28), 100.0)}
+        data = self.build(now)
+        self.assertEqual(data["session"]["session_state"], "CLOSED")
+        self.assertEqual(data["overall_quality"], "last_known")
+        self.assertEqual(data["holdings"][0]["quality_status"], "last_known")
+        self.assertTrue(any("休市" in message for message in data["messages"]))
+        joined = " ".join(data["messages"])
+        self.assertNotIn("平盤", joined)
+        self.assertNotIn("平盘", joined)
+
+    def test_a_calendar_year_outside_the_table_is_flagged(self):
+        now = utc(2027, 1, 4, 15, 0)
+        self.bars = [_bar("NVDA", end=utc(2027, 1, 4, 14, 59), close=110.0)]
+        self.closes = {"NVDA": (dt.date(2026, 12, 31), 100.0)}
+        data = self.build(now)
+        self.assertEqual(data["session"]["session_state"], "UNKNOWN")
+        self.assertEqual(data["overall_quality"], "last_known")
+        self.assertTrue(any("calendar_coverage_unknown" in message
+                            for message in data["messages"]))
+        self.assertEqual(data["holdings"][0]["reference_type"], "last_completed_close")
+
+    def test_a_provider_failure_is_reported_without_fake_numbers(self):
+        now = utc(2026, 11, 25, 15, 0)
+        self.bars = []
+        with mock.patch.object(
+            market_monitor,
+            "provider_status",
+            return_value={
+                "provider": "yfinance",
+                "ok": False,
+                "error": "TimeoutError",
+                "last_success_at": "2026-11-25T14:00:00+00:00",
+                "quote_count": 0,
+            },
+        ):
+            data = self.build(now)
+        self.assertEqual(data["status"], "error")
+        self.assertFalse(data["provider"]["ok"])
+        self.assertIsNone(data["estimate_return"])
+        self.assertIsNone(data["covered_average_return"])
+        self.assertIsNone(data["known_nav_contribution"])
+        joined = " ".join(data["messages"])
+        self.assertIn("provider 失敗", joined)
+        self.assertIn("yfinance", joined)
+        self.assertIn("上次成功更新", joined)
+
+    def test_a_close_newer_than_the_reference_date_is_not_used(self):
+        now = utc(2026, 11, 25, 15, 0)
+        self.bars = [_bar("NVDA", end=utc(2026, 11, 25, 14, 59), close=110.0)]
+        self.closes = {"NVDA": (dt.date(2026, 11, 25), 108.0)}
+        data = self.build(now)
+        self.assertIsNone(data["holdings"][0]["reference_price"])
+        self.assertIsNone(data["holdings"][0]["regular_price"])
+
+    def test_the_legacy_keys_keep_the_old_meaning(self):
+        now = utc(2026, 11, 25, 15, 0)
+        self.bars = [
+            _bar("NVDA", end=utc(2026, 11, 25, 14, 59), close=110.0),
+            _bar("MSFT", end=utc(2026, 11, 25, 14, 59), close=99.5),
+        ]
+        self.closes = {
+            "NVDA": (dt.date(2026, 11, 24), 100.0),
+            "MSFT": (dt.date(2026, 11, 24), 100.0),
+        }
+        data = self.build(now)
+        for key in (
+            "estimate_return",
+            "covered_weighted_return",
+            "coverage_ratio",
+            "yesterday_official_return",
+            "nq_futures_return",
+            "holdings",
+        ):
+            self.assertIn(key, data)
+        self.assertAlmostEqual(data["covered_weighted_return"], 4.75, places=4)
+        self.assertEqual(data["yesterday_official_return"], 0.5)
+        self.assertEqual(data["nq_futures_return"], 1.0)
+        self.assertIn("ticker", data["holdings"][0])
+        self.assertIn("name", data["holdings"][0])
+        self.assertIn("weight", data["holdings"][0])
+
+    def test_missing_holdings_data_is_an_explicit_error(self):
+        (self.save_dir / f"{FUND}_holdings_clean.csv").unlink()
+        data = self.build(utc(2026, 11, 25, 15, 0))
+        self.assertEqual(data["status"], "error")
+        self.assertTrue(any("持仓" in message for message in data["messages"]))
+
+    def test_a_naive_now_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.build(dt.datetime(2026, 11, 25, 15, 0))
+
+
+if __name__ == "__main__":  # pragma: no cover - manual runs
+    unittest.main()

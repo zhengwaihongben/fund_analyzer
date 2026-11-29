@@ -65,8 +65,13 @@ def _yf_run(payload: dict, timeout: int = 90) -> dict:
 
 
 def _yf_download_df(tickers, period="1y", interval="1d",
-                    prepost=False, group_by="column"):
-    """yf.download 的隔離版本。返回 DataFrame 或 None。"""
+                    prepost=False, group_by="column", *,
+                    keep_index_tz: bool = False):
+    """yf.download 的隔離版本。返回 DataFrame 或 None。
+
+    ``keep_index_tz`` 預設 ``False``，維持既有呼叫端拿 naive index 的行為；
+    盤前／盤後報價需要真正的 UTC 時間戳時傳 ``True``（index 保留 UTC）。
+    """
     res = _yf_run({
         "action": "download",
         "tickers": tickers if isinstance(tickers, list) else [tickers],
@@ -86,11 +91,14 @@ def _yf_download_df(tickers, period="1y", interval="1d",
     else:
         columns = cols
     df = pd.DataFrame(res["data"], index=index, columns=columns)
-    df.index = pd.to_datetime(df.index).tz_localize(None)
+    if keep_index_tz:
+        df.index = pd.to_datetime(df.index, utc=True)
+    else:
+        df.index = pd.to_datetime(df.index).tz_localize(None)
     return df
 
 
-def _yf_ticker_history(ticker, period="5d"):
+def _yf_ticker_history(ticker, period="5d", *, keep_index_tz: bool = False):
     """yf.Ticker(t).history() 的隔離版本。返回 DataFrame 或 None。"""
     res = _yf_run({"action": "history", "ticker": ticker, "period": period})
     if "error" in res or res.get("empty", True):
@@ -101,5 +109,8 @@ def _yf_ticker_history(ticker, period="5d"):
         index=pd.to_datetime(res["index"]),
         columns=res["columns"],
     )
-    df.index = pd.to_datetime(df.index).tz_localize(None)
+    if keep_index_tz:
+        df.index = pd.to_datetime(df.index, utc=True)
+    else:
+        df.index = pd.to_datetime(df.index).tz_localize(None)
     return df

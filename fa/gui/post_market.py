@@ -1,16 +1,28 @@
-"""Post-market monitor window (QDII time-zone blind spot)."""
+# -*- coding: utf-8 -*-
+"""Post-market monitor window (QDII time-zone blind spot).
+
+Monitor-M1: the status bar reports the US session state from
+:mod:`fa.market.session`, the table shows each holding's quote time, age, session
+and quality, and the headline is labelled as the **covered holdings average**,
+never as a fund-level forecast.  The worker/queue/close lifecycle is unchanged.
+"""
 from __future__ import annotations
 
+import datetime
 import queue
 import threading
 
 import tkinter as tk
 from tkinter import ttk
+from zoneinfo import ZoneInfo
 
 from fa.analysis.post_market import fetch_post_market_estimate
 from fa.utils.logging_setup import get_logger
 
 log = get_logger(__name__)
+
+_ET = ZoneInfo("America/New_York")
+_IDLE_SESSIONS = ("CLOSED", "HOLIDAY", "UNKNOWN")
 
 
 def _bounded_timeout(timeout: float = 2.0) -> float:
@@ -24,29 +36,52 @@ def _bounded_timeout(timeout: float = 2.0) -> float:
     return min(max(value, 0.0), 2.0)
 
 
-def _fetch_post_market_task(fund_code, save_dir, result_queue):
+def _fetch_post_market_task(fund_code, save_dir, result_queue, *, now=None):
     """Background fetch.  Module level: it must reference no window object."""
     try:
-        data = fetch_post_market_estimate(fund_code, save_dir)
+        data = fetch_post_market_estimate(fund_code, save_dir, now=now)
         result_queue.put(("ok", data))
     except Exception as exc:  # noqa: BLE001 - 交給主線程顯示
         log.exception("盤後監控更新失敗")
         result_queue.put(("error", exc))
 
 
+def _et_text(instant: datetime.datetime | None) -> str:
+    if instant is None:
+        return "--"
+    if instant.tzinfo is None:
+        instant = instant.replace(tzinfo=datetime.timezone.utc)
+    return instant.astimezone(_ET).strftime("%Y-%m-%d %H:%M:%S %Z")
+
+
+def _calendar_years(source: str | None) -> str:
+    """Extract ``2023–2026`` from ``...USCalendar(2023-2026)+...``."""
+    text = str(source or "")
+    marker = "USCalendar("
+    start = text.find(marker)
+    if start < 0:
+        return "未知"
+    end = text.find(")", start)
+    span = text[start + len(marker):end]
+    return span.replace("-", "–") if span else "未知"
+
+
 class PostMarketWindow(tk.Toplevel):
-    def __init__(self, master, fund_code, save_dir, on_close=None):
+    def __init__(self, master, fund_code, save_dir, on_close=None, clock=None):
         super().__init__(master)
         self.title(f"盘后/盘前监控 - {fund_code}")
-        self.geometry("800x600")
+        self.geometry("1100x620")
         self.fund_code = fund_code
         self.save_dir = save_dir
         self._on_close_callback = on_close
+        self._clock = clock or (lambda: datetime.datetime.now(datetime.timezone.utc))
 
         self.is_running = True
         self._fetching = False
         self._closed = False
         self.result_queue = queue.Queue()
+        self._last_payload = None
+        self._refresh_interval_ms = 60000
 
         # 生命週期：close() 之後不再排任何 after() 定時器
         self._fetch_thread = None
@@ -64,39 +99,54 @@ class PostMarketWindow(tk.Toplevel):
         # 顶部信息区
         top_frame = ttk.Frame(self, padding=10)
         top_frame.pack(fill="x")
-        
-        self.lbl_estimate = ttk.Label(top_frame, text="计算中...", font=("Arial", 24, "bold"))
-        self.lbl_estimate.pack(pady=5)
-        
+
+        self.lbl_session = ttk.Label(top_frame, text="", font=("Arial", 9),
+                                     foreground="#555555")
+        self.lbl_session.pack(anchor="w", pady=(0, 4))
+
+        self.lbl_estimate = ttk.Label(top_frame, text="计算中...", font=("Arial", 22, "bold"))
+        self.lbl_estimate.pack(pady=4)
+
         self.lbl_detail = ttk.Label(top_frame, text="", font=("Arial", 11))
         self.lbl_detail.pack(pady=2)
-        
+
         self.lbl_time = ttk.Label(top_frame, text="", foreground="#888888", font=("Arial", 9))
         self.lbl_time.pack(pady=2)
 
         # 表格区
-        columns = ("ticker", "name", "weight", "regular", "post", "change")
+        columns = ("ticker", "name", "weight", "regular", "post", "change",
+                   "quote_time", "age", "session", "status")
         self.tree = ttk.Treeview(self, columns=columns, show="headings", height=12)
         self.tree.heading("ticker", text="代码")
         self.tree.heading("name", text="名称")
         self.tree.heading("weight", text="权重(%)")
-        self.tree.heading("regular", text="昨收/现价")
-        self.tree.heading("post", text="盘后/盘前价")
-        self.tree.heading("change", text="涨跌幅(%)")
-        
+        self.tree.heading("regular", text="参考收市")
+        self.tree.heading("post", text="最新报价")
+        self.tree.heading("change", text="涨跌(%)")
+        self.tree.heading("quote_time", text="报价时间(美东)")
+        self.tree.heading("age", text="Age")
+        self.tree.heading("session", text="工作阶段")
+        self.tree.heading("status", text="状态")
+
         self.tree.column("ticker", width=80, anchor="center")
-        self.tree.column("name", width=150, anchor="w")
-        self.tree.column("weight", width=80, anchor="e")
-        self.tree.column("regular", width=100, anchor="e")
-        self.tree.column("post", width=100, anchor="e")
-        self.tree.column("change", width=100, anchor="e")
-        
+        self.tree.column("name", width=140, anchor="w")
+        self.tree.column("weight", width=70, anchor="e")
+        self.tree.column("regular", width=90, anchor="e")
+        self.tree.column("post", width=90, anchor="e")
+        self.tree.column("change", width=80, anchor="e")
+        self.tree.column("quote_time", width=150, anchor="center")
+        self.tree.column("age", width=70, anchor="e")
+        self.tree.column("session", width=130, anchor="center")
+        self.tree.column("status", width=90, anchor="center")
+
         self.tree.pack(fill="both", expand=True, padx=10, pady=10)
-        
+
         # 颜色标签
-        self.tree.tag_configure('positive', foreground='#e53935') # 红色
-        self.tree.tag_configure('negative', foreground='#43a047') # 绿色
-        self.tree.tag_configure('missing', foreground='#999999')  # 灰色
+        self.tree.tag_configure('positive', foreground='#e53935')  # 红色
+        self.tree.tag_configure('negative', foreground='#43a047')  # 绿色
+        self.tree.tag_configure('stale', foreground='#f39c12')     # 橙色
+        self.tree.tag_configure('missing', foreground='#999999')   # 灰色
+        self.tree.tag_configure('last_known', foreground='#607d8b')  # 藍灰
 
     def refresh_data(self):
         """啟動一次後台拉取；下一輪在上一輪完成後才排隊，避免任務堆疊。"""
@@ -107,6 +157,7 @@ class PostMarketWindow(tk.Toplevel):
         self._fetch_thread = threading.Thread(
             target=_fetch_post_market_task,
             args=(self.fund_code, self.save_dir, self.result_queue),
+            kwargs={"now": self._clock()},
             daemon=True,
             name="post-market-worker",
         )
@@ -122,30 +173,90 @@ class PostMarketWindow(tk.Toplevel):
                 self._fetching = False
                 if status == "ok":
                     self._update_ui(payload)
+                    interval = 60
+                    session = payload.get("session") or {}
+                    try:
+                        interval = int(session.get("refresh_interval_seconds") or 60)
+                    except (TypeError, ValueError):
+                        interval = 60
+                    self._refresh_interval_ms = max(1, interval) * 1000
                 else:
                     log.warning("盤後監控刷新失敗: %s", payload)
+                    self._show_provider_failure(payload)
                 # 只有這一輪真正結束後才排下一輪，避免多個線程同時拉取
-                self._refresh_id = self.after(60000, self.refresh_data)
+                self._refresh_id = self.after(self._refresh_interval_ms, self.refresh_data)
         except queue.Empty:
             pass
         self._poll_id = self.after(1000, self._poll_result_queue)
 
+    def _show_provider_failure(self, error):
+        """Keep the previous snapshot and surface the limitation (D6)."""
+        kind = type(error).__name__
+        last = ""
+        if self._last_payload is not None:
+            provider = self._last_payload.get("provider") or {}
+            if provider.get("last_success_at"):
+                last = f"｜上次成功更新：{provider['last_success_at']}"
+        self.lbl_session.configure(
+            text=f"provider error: {kind}{last}｜保留上一筆資料（非即時）",
+            foreground="#b71c1c",
+        )
+
+    def _session_line(self, data) -> str:
+        session = data.get("session") or {}
+        snapshot = data.get("snapshot") or {}
+        provider = data.get("provider") or {}
+        state = session.get("session_state") or "UNKNOWN"
+        years = _calendar_years(session.get("calendar_source"))
+        current = self._clock()
+        first, last = (snapshot.get("time_range") or [None, None])[:2]
+        span = "--"
+        if first is not None and last is not None:
+            span = f"{_et_text(first)[11:16]}–{_et_text(last)[11:16]}"
+        fetched_at = snapshot.get("fetched_at")
+        provider_ok = "ok" if provider.get("ok") else "error"
+        provider_error = provider.get("error")
+        quality = "last_known" if state in _IDLE_SESSIONS else data.get("overall_quality", "--")
+        line = (
+            f"Market：US｜Session：{state}｜美東：{_et_text(current)}"
+            f"｜snapshot：{span}｜fetched_at：{_et_text(fetched_at)}"
+            f"｜provider：{provider.get('provider', 'yfinance')}（{provider_ok}）"
+            f"｜品質：{quality}｜日曆：{years}"
+        )
+        if provider_error:
+            line += f"｜provider error：{provider_error}"
+        if state == "UNKNOWN":
+            line += f"｜日曆只到 {years}，未收錄此年份（最後已知資料，非即時）"
+        elif state in ("CLOSED", "HOLIDAY"):
+            line += "｜休市（最後已知資料，非即時）"
+        return line
+
     def _update_ui(self, data):
         if self._closed or not self.is_running:
             return
-            
-        # 更新顶部大字
-        if data.get("estimate_return") is not None:
-            est = data["estimate_return"]
-            # 如果是 0.00%，可能是休市状态
-            if abs(est) < 0.01:
-                self.lbl_estimate.configure(text=f"平盘 (或处于休市阶段)", foreground="#333333")
-            else:
-                color = "#e53935" if est > 0 else "#43a047" if est < 0 else "#333333"
-                self.lbl_estimate.configure(text=f"当前盘前/盘后预估: {est:+.2f}%", foreground=color)
+        self._last_payload = data
+
+        # 刷新節奏由 session 決定（CLOSED/HOLIDAY/UNKNOWN 退避），不可寫死 60 秒。
+        interval = 60
+        session = data.get("session") or {}
+        try:
+            interval = int(session.get("refresh_interval_seconds") or 60)
+        except (TypeError, ValueError):
+            interval = 60
+        self._refresh_interval_ms = max(1, interval) * 1000
+
+        # 更新顶部大字：已覆蓋持倉平均（非基金預估漲幅）
+        est = data.get("estimate_return")
+        if est is not None:
+            color = "#e53935" if est > 0 else "#43a047" if est < 0 else "#333333"
+            self.lbl_estimate.configure(
+                text=f"已覆蓋持倉平均：{est:+.2f}%（非基金預估漲幅）",
+                foreground=color,
+            )
         else:
-            self.lbl_estimate.configure(text="无法预估", foreground="#888888")
-            
+            self.lbl_estimate.configure(text="無有效報價（非基金預估漲幅）",
+                                        foreground="#888888")
+
         # 昨日实际与期货参考
         yest = data.get("yesterday_official_return")
         nq = data.get("nq_futures_return")
@@ -156,49 +267,71 @@ class PostMarketWindow(tk.Toplevel):
         # 當成整檔基金的漲跌（Coverage Ratio + 對淨值的實際貢獻）
         cov = data.get("coverage_ratio")
         contrib = data.get("covered_weighted_return")
-        
+
         detail = f"昨日实际净值: {yest_str}  |  纳指期货: {nq_str}"
         if cov is not None:
             detail += f"  |  持仓覆盖: {cov*100:.1f}%"
         if contrib is not None:
             detail += f"  |  已覆盖部分对净值贡献: {contrib:+.2f}%"
-        
-        # 状态信息拼接
-        import datetime
-        now = datetime.datetime.now()
-        # 粗略判断美股盘前/盘后时间（北京时间）：
-        # 冬令时：盘前 17:00-22:30，盘后 05:00-09:00
-        # 夏令时：盘前 16:00-21:30，盘后 04:00-08:00
-        # 简单起见，这里给个通用提示
-        if 9 <= now.hour < 16:
-            detail += "  |  ℹ️ 当前美股处于休市，数据基于昨日盘后/昨收，将于北京时间16:00盘前更新"
-        elif data.get("message"):
-            detail += f"  |  {data['message']}"
-            
+            detail += f"  |  对净值贡献：{contrib:+.2f}%"
+
+        messages = data.get("messages") or []
+        if messages:
+            detail += f"  |  {messages[0]}"
         self.lbl_detail.configure(text=detail)
-        
-        now_str = now.strftime("%Y-%m-%d %H:%M:%S")
-        self.lbl_time.configure(text=f"最后更新: {now_str} (每60秒自动刷新)")
+
+        now_str = _et_text(self._clock())
+        self.lbl_time.configure(
+            text=f"最后更新: {now_str} (每 {self._refresh_interval_ms // 1000} 秒自动刷新)"
+        )
+        self.lbl_session.configure(text=self._session_line(data),
+                                   foreground="#b71c1c" if (
+                                       (data.get("provider") or {}).get("error")
+                                   ) else "#555555")
 
         # 更新表格
         for item in self.tree.get_children():
             self.tree.delete(item)
-            
-        for h in data.get("holdings", []):
-            change_val = h["change_pct"]
+
+        session_state = (data.get("session") or {}).get("session_state") or "UNKNOWN"
+        for holding in data.get("holdings", []):
+            change_val = holding.get("change_pct")
+            quality = holding.get("quality_status") or (
+                "last_known" if session_state in _IDLE_SESSIONS else "missing"
+            )
             if change_val is not None:
                 change_str = f"{change_val:+.2f}%"
-                tag = 'positive' if change_val > 0 else 'negative' if change_val < 0 else ''
             else:
                 change_str = "--"
-                tag = 'missing'
-                
-            reg_str = f"{h['regular_price']:.2f}" if h["regular_price"] else "--"
-            post_str = f"{h['post_price']:.2f}" if h["post_price"] else "--"
-            
+
+            if quality in ("missing", "invalid"):
+                tag = "missing"
+            elif quality == "stale":
+                tag = "stale"
+            elif quality == "last_known":
+                tag = "last_known"
+            elif change_val is not None and change_val > 0:
+                tag = "positive"
+            elif change_val is not None and change_val < 0:
+                tag = "negative"
+            else:
+                tag = ""
+
+            def _price(value):
+                return f"{value:.2f}" if value is not None else "--"
+
+            quote_time = holding.get("quote_time")
+            quote_time_str = _et_text(quote_time)[11:19] + " ET" if quote_time else "--"
+            age = holding.get("quote_age_seconds")
+            age_str = f"{age}s" if age is not None else "--"
+            quote_session = holding.get("quote_session") or session_state
+            status_str = holding.get("status") or quality
+
             self.tree.insert("", "end", values=(
-                h["ticker"], h["name"], f"{h['weight']:.2f}", 
-                reg_str, post_str, change_str
+                holding["ticker"], holding["name"], f"{holding['weight']:.2f}",
+                _price(holding.get("regular_price")),
+                _price(holding.get("post_price")),
+                change_str, quote_time_str, age_str, quote_session, status_str,
             ), tags=(tag,))
 
     def close(self, *, timeout: float = 2.0):

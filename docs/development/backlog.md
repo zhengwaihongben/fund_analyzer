@@ -189,3 +189,28 @@ G0–G6 的已知限制集中在此，來源是各批證據文件的「已知限
 - 文件：`docs/development/qdii_d1_holdings.md`（設計＋驗收）、
   `docs/technical_specification/V2/04_database_schema.md` §4.5、`usage.md`
   新增 QDII-D1 章節。
+
+## Monitor-M1 — US session, quote freshness, covered average (2026-11-29)
+
+- `fa/market/session.py`：以 `America/New_York`（IANA DST）解析
+  `PRE_MARKET`／`REGULAR_SESSION`／`POST_MARKET`／`CLOSED`／`HOLIDAY`／
+  `EARLY_CLOSE`／`UNKNOWN`；假日沿用 2023–2026 `USCalendar`，早收日內建
+  2023–2026 共 11 筆（含 13:00 收市時間與 NYSE 來源註記），未收錄年份回
+  `UNKNOWN` 並在 `calendar_source` 記 `unsupported-year`。`refresh_interval_seconds`
+  由 session 提供（盤中 60 秒、休市／未知 300 秒）。
+- `fa/market/quotes.py`：報價年齡一律 `now(UTC) - market_timestamp`，
+  `fetched_at` 不參與；CLOSED/HOLIDAY/UNKNOWN 一律 `last_known`，不會因年齡小
+  而被當成 `fresh`；另提供參考收市（盤前／盤中＝前一交易日、盤後＝當日、
+  休市＝最後完整交易日）與 snapshot 時間跨度警告。
+- `fa/data/extended_hours_provider.py`：yfinance 盤前／盤後 1 分鐘 bars、日收市
+  與 provider 狀態（失敗時保留上次成功時間與錯誤型別，不回傳 0 元）。
+- `fa/analysis/market_monitor.py`：保留舊鍵 `estimate_return`（＝covered
+  average），新增 `covered_average_return`、`known_nav_contribution`、
+  `uncovered_weight`；休市只顯示 last known，不以 0% 代替。
+- `fa/gui/post_market.py`：狀態列顯示 Market／Session／美東時間／snapshot／
+  fetched_at／provider／品質／日曆；標題改為「已覆蓋持倉平均（非基金預估漲幅）」；
+  表格新增報價時間、Age、工作階段、狀態；刷新間隔取自 session，不再寫死 60 秒；
+  provider 失敗保留上一筆快照並顯示錯誤型別與上次成功更新。
+- 文件：`docs/guides/usage.md` 新增 Monitor-M1 章節（舊鍵語義、last-known 與
+  未知年份行為）。測試：`tests/test_market_*`、`tests/test_gui_post_market_m1.py`、
+  `tests/test_data_market.py`。
