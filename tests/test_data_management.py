@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from fa.application import data_management as service
 from fa.data import coverage
 from fa.data.database.repository import Repository
+from fa.utils.calendars import calendar_for
 from tests.fixtures.backtesting import build_store, fx_series, price_series, us_instrument
 
 DAY = date(2024, 1, 2)
@@ -90,6 +91,48 @@ class CoverageTests(ServiceCase):
         total = sum(report.summary.values())
         self.assertEqual(total, len(report.all_rows()))
         self.assertGreaterEqual(report.summary.get("good", 0), 1)
+
+    def test_benchmark_coverage_is_reported(self) -> None:
+        report = service.coverage_report(
+            repository_path=self.path, benchmarks=[".NDX"], **self.fixture_window()
+        )
+        self.assertEqual([row.key for row in report.benchmark], [".NDX"])
+        self.assertEqual(report.benchmark[0].scope, "benchmark")
+        self.assertEqual(report.benchmark[0].status, "missing")
+        sessions = coverage.sessions_between(
+            calendar_for("US"), self.FIXTURE_START, self.FIXTURE_END
+        )
+        self.seed_ticker(".NDX", sessions)
+        report = service.coverage_report(
+            repository_path=self.path, benchmarks=[".NDX"], **self.fixture_window()
+        )
+        row = report.benchmark[0]
+        self.assertEqual(row.status, "good")
+        self.assertGreaterEqual(row.coverage or 0.0, 0.95)
+
+    def test_benchmark_alias_is_normalised(self) -> None:
+        report = service.coverage_report(
+            repository_path=self.path, benchmarks=["NDX", "^NDX"], **self.fixture_window()
+        )
+        self.assertEqual([row.key for row in report.benchmark], [".NDX"])
+        plan = service.plan_update(
+            service.UpdateRequest(
+                benchmarks=["NDX"], start=self.FIXTURE_START, end=self.FIXTURE_END
+            ),
+            repository_path=self.path,
+        )
+        self.assertTrue(plan.segments)
+        self.assertTrue(all(segment.scope == "price" for segment in plan.segments))
+        keys = [key for segment in plan.segments for key in segment.keys]
+        self.assertIn(".NDX", keys)
+        self.assertNotIn("NDX", keys)
+
+    def test_summary_counts_benchmark_rows(self) -> None:
+        report = service.coverage_report(
+            repository_path=self.path, benchmarks=[".NDX"], **self.fixture_window()
+        )
+        self.assertEqual(sum(report.summary.values()), len(report.all_rows()))
+        self.assertTrue(any(row.scope == "benchmark" for row in report.all_rows()))
 
     def test_coverage_never_migrates_or_writes_the_database(self) -> None:
         from unittest import mock

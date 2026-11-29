@@ -56,8 +56,15 @@ class CalendarDenominatorTests(unittest.TestCase):
         self.assertEqual(len(module.sessions_between(gb_calendar(), start, end)), 5)
 
     def test_weekend_is_never_a_session(self) -> None:
-        days = module.weekday_sessions(date(2024, 1, 5), date(2024, 1, 8))
+        days = module.benchmark_sessions(date(2024, 1, 5), date(2024, 1, 8), calendar_for)
         self.assertEqual(days, (date(2024, 1, 5), date(2024, 1, 8)))
+
+    def test_benchmark_sessions_matches_the_us_calendar(self) -> None:
+        start, end = date(2024, 1, 2), date(2024, 1, 31)
+        days = module.benchmark_sessions(start, end, calendar_for)
+        self.assertEqual(len(days), 21)
+        expected = module.sessions_between(calendar_for("US"), start, end)
+        self.assertTrue(set(days).issubset(set(expected)))
 
 
 class StatusTests(unittest.TestCase):
@@ -100,11 +107,23 @@ class BuildRowTests(unittest.TestCase):
         self.assertEqual(row.unknown_rows, 2)
         self.assertEqual(row.pit_visible_rows, row.rows - 2)
 
-    def test_fx_denominator_is_weekdays(self) -> None:
-        days = module.weekday_sessions(WINDOW.start, WINDOW.end)
+    def test_fx_denominator_uses_the_benchmark_calendar(self) -> None:
+        days = module.benchmark_sessions(WINDOW.start, WINDOW.end, calendar_for)
+        self.assertEqual(len(days), 21)
         row = build(series("USD", days, market="", currency="USD"), scope="fx")[0]
         self.assertEqual(row.status, "good")
         self.assertEqual(row.coverage, 1.0)
+
+    def test_benchmark_scope_is_accepted_and_classified(self) -> None:
+        days = module.benchmark_sessions(WINDOW.start, WINDOW.end, calendar_for)
+        row = build(series(".NDX", days, market="US", currency="USD"), scope="benchmark")[0]
+        self.assertEqual(row.status, "good")
+        self.assertEqual(row.coverage, 1.0)
+        missing = build(
+            module.RawSeries(key=".NDX", market="US", currency="USD"), scope="benchmark"
+        )[0]
+        self.assertEqual(missing.status, "missing")
+        self.assertEqual(missing.expected_sessions, 21)
 
 
 class GapTests(unittest.TestCase):
@@ -119,7 +138,7 @@ class GapTests(unittest.TestCase):
         window = module.CoverageWindow(
             start=date(2023, 11, 27), end=date(2026, 11, 26), as_of=date(2026, 11, 27)
         )
-        stored = module.weekday_sessions(date(2026, 11, 3), date(2026, 11, 26))
+        stored = module.benchmark_sessions(date(2026, 11, 3), date(2026, 11, 26), calendar_for)
         row = module.build_coverage_rows(
             [series("GBP", stored, market="", currency="GBP")],
             scope="fx",
@@ -130,7 +149,7 @@ class GapTests(unittest.TestCase):
         start = next(gap for gap in gaps if gap.kind == "missing_start")
         self.assertEqual(start.start, date(2023, 11, 27))
         self.assertEqual(start.end, date(2026, 11, 2))
-        self.assertGreater(start.missing_sessions, 700)
+        self.assertEqual(start.missing_sessions, 736)
         self.assertEqual(start.severity, "error")
 
     def test_mid_session_hole_is_reported(self) -> None:
@@ -213,6 +232,27 @@ class ValidationTests(unittest.TestCase):
             module.CoverageRow(**{**base, "coverage": 1.2})
         with self.assertRaises(ValueError):
             module.CoverageRow(**{**base, "covered_sessions": 2})
+
+    def test_benchmark_scope_validates_like_the_others(self) -> None:
+        base = dict(
+            scope="benchmark",
+            key=".NDX",
+            market="US",
+            currency="USD",
+            rows=1,
+            first_date=WINDOW.start,
+            last_date=WINDOW.start,
+            expected_sessions=1,
+            covered_sessions=1,
+            coverage=1.0,
+            pit_visible_rows=1,
+            unknown_rows=0,
+            last_available_at=None,
+            status="good",
+        )
+        module.CoverageRow(**base)
+        with self.assertRaises(ValueError):
+            module.CoverageRow(**{**base, "status": "great"})
 
     def test_build_rejects_unknown_scope(self) -> None:
         with self.assertRaises(ValueError):

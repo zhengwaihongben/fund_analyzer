@@ -49,7 +49,7 @@ def _outcome(inserted=1, updated=0, revisions=0, skipped=None, series=None):
 
 
 class RowHelperTests(unittest.TestCase):
-    def test_coverage_rows_render_both_scopes(self) -> None:
+    def test_coverage_rows_render_all_scopes(self) -> None:
         row = coverage_mod.CoverageRow(
             scope="price", key="LLY", market="US", currency="USD", rows=752,
             first_date=date(2023, 11, 27), last_date=date(2026, 11, 24),
@@ -60,19 +60,42 @@ class RowHelperTests(unittest.TestCase):
         fx = coverage_mod.CoverageRow(
             scope="fx", key="GBP", market="", currency="GBP", rows=18,
             first_date=date(2026, 11, 3), last_date=date(2026, 11, 26),
-            expected_sessions=766, covered_sessions=18, coverage=0.023,
+            expected_sessions=753, covered_sessions=18, coverage=0.023,
             pit_visible_rows=18, unknown_rows=0, last_available_at=None,
             status="poor",
         )
-        report = SimpleNamespace(price=(row,), fx=(fx,))
+        bench = coverage_mod.CoverageRow(
+            scope="benchmark", key=".NDX", market="US", currency="USD", rows=752,
+            first_date=date(2023, 11, 27), last_date=date(2026, 11, 24),
+            expected_sessions=753, covered_sessions=752, coverage=0.9987,
+            pit_visible_rows=752, unknown_rows=0, last_available_at=None,
+            status="good",
+        )
+        report = SimpleNamespace(price=(row,), fx=(fx,), benchmark=(bench,))
         rows = coverage_rows(report)
-        self.assertEqual(len(rows), 2)
+        self.assertEqual(len(rows), 3)
         self.assertEqual(rows[0][0], "價格")
         self.assertEqual(rows[0][1], "LLY")
         self.assertEqual(rows[0][8], "99.87%")
         self.assertEqual(rows[0][9], "良好")
         self.assertEqual(rows[1][0], "匯率")
         self.assertEqual(rows[1][9], "不足")
+        self.assertEqual(rows[2][0], "基準")
+        self.assertEqual(rows[2][1], ".NDX")
+        self.assertEqual(rows[2][9], "良好")
+
+    def test_coverage_rows_render_the_benchmark_scope(self) -> None:
+        bench = coverage_mod.CoverageRow(
+            scope="benchmark", key=".NDX", market="US", currency="USD", rows=0,
+            first_date=None, last_date=None, expected_sessions=753,
+            covered_sessions=0, coverage=0.0, pit_visible_rows=0,
+            unknown_rows=0, last_available_at=None, status="missing",
+        )
+        rows = coverage_rows(SimpleNamespace(price=(), fx=(), benchmark=(bench,)))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0], "基準")
+        self.assertEqual(rows[0][1], ".NDX")
+        self.assertEqual(rows[0][-1], "缺資料")
 
     def test_gap_rows_translate_severity(self) -> None:
         gap = coverage_mod.GapRow(
@@ -162,12 +185,21 @@ class WindowTests(_TkCase):
         self._dates(window)
         self.assertEqual(
             [window.notebook.tab(index, "text") for index in range(4)],
-            ["資料覆蓋", "缺口", "更新", "更新紀錄"],
+            ["資料覆蓋（價格／匯率／基準）", "缺口（價格／匯率／基準）", "更新", "更新紀錄"],
         )
         self.assertTrue(self.pump(lambda: len(window.coverage_tree.get_children()) >= 2))
         values = window.coverage_tree.item("0", "values")
         self.assertEqual(len(values), len(COVERAGE_COLUMNS))
         self.assertTrue(self.pump(lambda: len(window.history_tree.get_children()) == 0))
+
+    def test_benchmark_field_is_passed_in_request(self) -> None:
+        window = self.window()
+        self._dates(window)
+        window.benchmark_var.set("NDX")
+        self.assertEqual(window._request().benchmarks, ("NDX",))
+        self.assertEqual(window._query()["benchmarks"], ("NDX",))
+        window.benchmark_var.set("")
+        self.assertEqual(window._request().benchmarks, ())
 
     def test_opening_the_window_never_downloads(self) -> None:
         def boom(*args, **kwargs):

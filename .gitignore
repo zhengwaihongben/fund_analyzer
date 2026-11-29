@@ -48,6 +48,7 @@ dist/
 data/database/*.db
 data/database/*.db-wal
 data/database/*.db-shm
+data/database/backups/
 data/cache/*
 data/exports/*/*.csv
 data/exports/*/*.json

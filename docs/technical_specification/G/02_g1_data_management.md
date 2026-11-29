@@ -27,8 +27,9 @@ QDII 歷史、walk-forward、新策略模型。
 ## 2. 原則
 
 1. 覆蓋查詢唯讀：只開 `Repository` 讀取，不寫入、不建表。
-2. 分母用各自的日曆：價格用該 market 的 `calendar_for(market)`；匯率用週一至週五
-   （與 `previous_fx_session` 一致）；**不使用 union calendar**。
+2. 分母用各自的日曆：價格用該 market 的 `calendar_for(market)`；**匯率用基準交易日曆
+   （`.NDX` 所在美股日曆，`benchmark_sessions`）**；`previous_fx_session` 只服務下載
+   邊界，不是覆蓋分母；**不使用 union calendar**。
 3. `rows` ≠ `pit_visible`：沒有 `available_at` 的列算「有下載」但不算 PIT 可見。
 4. 更新只補缺口；不重抓已有資料，也不改動已有的 run。
 5. 每次更新都寫一列紀錄；部分失敗**不得**回報成功。
@@ -46,12 +47,12 @@ CoverageRow(scope, key, market, currency, rows, first_date, last_date,
             unknown_rows, last_available_at, status,
             missing_dates=(), duplicate_rows=0, stale_sessions=0)   # 三個追加欄位
 GapRow(scope, key, kind, start, end, missing_sessions, sample_dates, severity, message)
-CoverageReport(window, generated_at, price, fx, summary)
+CoverageReport(window, generated_at, price, fx, benchmark, summary)
 ```
 
-函式：`sessions_between(calendar, start, end)`（含頭尾）、`weekday_sessions(start, end)`、
-`classify_status(coverage)`、`build_coverage_rows(...)`、`detect_gaps(rows, ...)`、
-`issue_kind(reason)`。
+函式：`sessions_between(calendar, start, end)`（含頭尾）、
+`benchmark_sessions(start, end, calendar_for)`、`classify_status(coverage)`、
+`build_coverage_rows(...)`、`detect_gaps(rows, ...)`、`issue_kind(reason)`。
 
 狀態門檻：`coverage ≥ 0.95` → `good`；`≥ 0.80` → `warning`；`> 0` → `poor`；
 `0` → `invalid`；沒有分母 → `missing`。
@@ -75,7 +76,8 @@ UpdatePlan(request, segments, skipped, messages, is_empty)
 UpdateResult(plan, update_id, prices, fx, ok, inserted, updated, revisions,
              errors, messages, log_error)
 
-coverage_report(*, repository_path, start=None, end=None, as_of=None, tickers=None, currencies=None)
+coverage_report(*, repository_path, start=None, end=None, as_of=None, tickers=None,
+                currencies=None, benchmarks=None)
 detect_gaps(report, *, threshold=0.95)
 plan_update(request, *, repository_path)
 run_update(plan, *, repository_path, price_updater=update_prices, fx_updater=update_fx, now=None)
@@ -85,6 +87,8 @@ list_update_runs(*, repository_path, limit=50)
 `repository_path` 必須明確指定；空白或 `None` 直接 `ValueError`，**不得**落回
 production DB。更新失敗（任何 `skipped` 或例外）→ `ok=False` 且 `errors` 記錄原因；
 紀錄寫入失敗只回報 `log_error`，不回滾已下載的資料。
+`benchmarks` 未指定時不產生基準列；一旦指定，`benchmark` 列即使 0 筆也會出現
+（`status="missing"`）。
 
 ### 更新模式
 
@@ -95,6 +99,15 @@ production DB。更新失敗（任何 `skipped` 或例外）→ `ok=False` 且 `
 | `backfill` | 只抓指定視窗內缺少的日期 |
 
 空計畫 → `資料已完整，無需更新`。
+
+### 4.1 分母定義（P2 起）
+
+- 價格與基準指數：`sessions_between(calendar_for(market), start, end)`。
+- 匯率：美股基準交易日曆，`benchmark_sessions(start, end, calendar_for)`；視窗
+  2023-11-27 … 2026-11-26 為 **753** 個交易日（P2 之前的週間日口徑是 784）。
+- `fx_pipeline.previous_fx_session` 仍是週一至週五，只服務下載起點與新鮮度邊界，
+  **不是**覆蓋分母；兩者語意分離。
+- 歷史證據中的 766（週間日）與 735（美股交易日）是 P2 之前的口徑，保留原文並加追記。
 
 ---
 
@@ -129,7 +142,8 @@ Repository 追加：`save_data_update_run(record)`、`list_data_update_runs(limi
 ## 6. GUI（`fa/gui/data_management_window.py`）
 
 - 入口：主視窗「報告與歷史」頁籤的「開啟資料管理視窗」。
-- 四個頁籤：資料覆蓋、缺口、更新、更新紀錄。
+- 四個頁籤：資料覆蓋（價格／匯率／基準）、缺口（價格／匯率／基準）、更新、更新紀錄。
+- 更新頁籤另有「基準指數」輸入欄（`benchmark_var`）；基準列 scope 顯示「基準」。
 - 覆蓋與缺口查詢走背景 worker；預覽只呼叫 `plan_update`（唯讀）。
 - 「執行更新」需先確認；確認文字明示會寫入目前指定的資料庫。
 - 進度訊息：準備 → 下載價格 → 下載匯率 → 寫入紀錄。
@@ -145,14 +159,12 @@ Repository 追加：`save_data_update_run(record)`、`list_data_update_runs(limi
    讓 `detect_gaps` 不必第二次查資料庫；所有欄位都有預設值，規格介面不變。
 3. **Repository 追加兩個唯讀查詢**（`coverage_price_rows`、`coverage_fx_rows`）：
    避免把 SQL 寫進 application 層；不動任何既有方法。
-4. **FX 分母 766 vs 驗收條件的 735**：§5.2 規定匯率分母是週一至週五，因此 A04 以
-   766 個週間日結案；735 是**美國交易日**口徑的說明數字。若要改成美股日曆，需先改規格與
-   `fx_pipeline.previous_fx_session` 的語意。
+4. **FX 分母（P2 已收斂）**：已於 P2 收斂：FX 分母見 §4.1（753）；
+   `previous_fx_session` 語意不變。
 5. **唯讀連線**：`coverage_report` 與 `plan_update` 以 `mode=ro` URI 開啟資料庫，
    不執行 migration、不寫 WAL；只有 `run_update` 會開可寫連線。
 6. **基準代碼正規化**：`plan_update` 會把 `NDX`／`^NDX` 正規化為 `.NDX`，`run_update`
    的紀錄寫入正規化後的 `benchmarks_json`。
-   如需改成美股日曆，必須先改規格，不能只改程式。
 
 ---
 
@@ -160,10 +172,10 @@ Repository 追加：`save_data_update_run(record)`、`list_data_update_runs(limi
 
 | 檔案 | 數量 | 內容 |
 | --- | --- | --- |
-| `tests/test_coverage.py` | 17 | 日曆分母、狀態門檻、缺口種類、視窗驗證 |
-| `tests/test_data_management.py` | 24 | 覆蓋報告、缺口、三種模式、紀錄、部分失敗、dry run |
+| `tests/test_coverage.py` | 20 | 日曆分母、狀態門檻、缺口種類、視窗驗證、benchmark scope |
+| `tests/test_data_management.py` | 27 | 覆蓋報告、缺口、三種模式、紀錄、部分失敗、dry run、benchmark |
 | `tests/test_migration_008.py` | 11 | 7→8、欄位、索引、idempotent、rollback、記錄讀寫 |
-| `tests/test_gui_data_management.py` | 13 | 四頁籤、無自動下載、確認後才寫、失敗訊息、關閉上限 |
+| `tests/test_gui_data_management.py` | 15 | 四頁籤、無自動下載、確認後才寫、失敗訊息、關閉上限、基準欄位 |
 | migration 004–007 | 51 | `max(registered) == 8` 與各自版本範圍 |
 
 驗收 G1-A01…A12 對照見 `docs/development/g_evidence/G1_data_management.md`。

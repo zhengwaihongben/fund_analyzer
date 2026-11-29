@@ -27,7 +27,7 @@ from typing import Any, Callable, Iterable
 from urllib.parse import quote
 
 from fa import config
-from fa.application.backtesting import normalise_benchmark
+from fa.application.backtesting import benchmark_currency, normalise_benchmark
 from fa.config import PROJECT_ROOT
 from fa.data import coverage as coverage_module
 from fa.data.coverage import (
@@ -204,6 +204,68 @@ def _raw_series(items: Iterable[dict[str, Any]]) -> tuple[RawSeries, ...]:
     )
 
 
+def _benchmark_series(
+    repository: Repository,
+    codes: Iterable[str],
+    stored_items: Iterable[dict[str, Any]],
+) -> tuple[RawSeries, ...]:
+    """One raw series per requested benchmark, even when it has no rows.
+
+    Stored rows are merged into a single series; a missing ticker still
+    yields a row (``rows=0``, ``status='missing'``) so the gap is visible.
+    """
+    stored = list(stored_items)
+    series: list[RawSeries] = []
+    for code in codes:
+        matches = [
+            item
+            for item in stored
+            if str(item.get("key") or "").strip().upper() == code.upper()
+        ]
+        if matches:
+            dates = tuple(
+                sorted({day for item in matches for day in item.get("dates") or ()})
+            )
+            pit_dates = tuple(
+                sorted({day for item in matches for day in item.get("pit_dates") or ()})
+            )
+            markets = [str(item.get("market") or "") for item in matches if item.get("market")]
+            currencies = [
+                str(item.get("currency") or "") for item in matches if item.get("currency")
+            ]
+            available = [
+                item.get("last_available_at")
+                for item in matches
+                if item.get("last_available_at")
+            ]
+            series.append(
+                RawSeries(
+                    key=code,
+                    market=markets[0] if markets else coverage_module.BENCHMARK_MARKET,
+                    currency=currencies[0] if currencies else (benchmark_currency(code) or ""),
+                    rows=dates,
+                    pit_visible=pit_dates,
+                    unknown_rows=sum(int(item.get("unknown_rows") or 0) for item in matches),
+                    duplicate_rows=sum(
+                        int(item.get("duplicate_rows") or 0) for item in matches
+                    ),
+                    last_available_at=max(available) if available else None,
+                )
+            )
+            continue
+        metadata = repository.price_metadata(code)
+        market = str(metadata[0] or "") if metadata else ""
+        currency = str(metadata[1] or "") if metadata else ""
+        series.append(
+            RawSeries(
+                key=code,
+                market=market or coverage_module.BENCHMARK_MARKET,
+                currency=currency or (benchmark_currency(code) or ""),
+            )
+        )
+    return tuple(series)
+
+
 def coverage_report(
     *,
     repository_path: Path | str,
@@ -212,8 +274,9 @@ def coverage_report(
     as_of: date | None = None,
     tickers: Iterable[str] | None = None,
     currencies: Iterable[str] | None = None,
+    benchmarks: Iterable[str] | None = None,
 ) -> CoverageReport:
-    """Build a read-only coverage report for the stored price/FX data."""
+    """Build a read-only coverage report for stored price/benchmark/FX data."""
     path = _require_repository_path(repository_path)
     as_of_day = as_of or _today()
     end_day = end or as_of_day
@@ -222,15 +285,28 @@ def coverage_report(
     window = CoverageWindow(start=start, end=end_day, as_of=as_of_day)
     wanted_tickers = {item.strip().upper() for item in (tickers or ()) if item.strip()}
     wanted_currencies = {item.strip().upper() for item in (currencies or ()) if item.strip()}
+    wanted_benchmarks: list[str] = []
+    seen_benchmarks: set[str] = set()
+    for item in benchmarks or ():
+        text = str(item or "").strip()
+        if not text:
+            continue
+        code = normalise_benchmark(text) or text
+        if code.upper() in seen_benchmarks:
+            continue
+        seen_benchmarks.add(code.upper())
+        wanted_benchmarks.append(code)
 
     connection = _read_only_connection(path)
     repository = Repository(conn=connection)
     try:
-        price_items = repository.coverage_price_rows(start=window.start, end=window.end)
+        all_price_items = repository.coverage_price_rows(start=window.start, end=window.end)
         fx_items = repository.coverage_fx_rows(start=window.start, end=window.end)
+        benchmark_series = _benchmark_series(repository, wanted_benchmarks, all_price_items)
     finally:
         connection.close()
 
+    price_items = all_price_items
     if wanted_tickers:
         price_items = [item for item in price_items if item["key"].upper() in wanted_tickers]
     if wanted_currencies:
@@ -242,14 +318,18 @@ def coverage_report(
     fx_rows = coverage_module.build_coverage_rows(
         _raw_series(fx_items), scope="fx", window=window, calendar_for=calendar_for
     )
+    benchmark_rows = coverage_module.build_coverage_rows(
+        benchmark_series, scope="benchmark", window=window, calendar_for=calendar_for
+    )
     summary: dict[str, int] = {status: 0 for status in coverage_module.STATUSES}
-    for row in price_rows + fx_rows:
+    for row in price_rows + fx_rows + benchmark_rows:
         summary[row.status] = summary.get(row.status, 0) + 1
     return CoverageReport(
         window=window,
         generated_at=datetime.now(timezone.utc),
         price=price_rows,
         fx=fx_rows,
+        benchmark=benchmark_rows,
         summary=summary,
     )
 
@@ -285,7 +365,7 @@ def _stored_dates(
 
 def _expected_dates(scope: str, key: str, market: str, start: date, end: date) -> tuple[date, ...]:
     if scope == "fx":
-        return coverage_module.weekday_sessions(start, end)
+        return coverage_module.benchmark_sessions(start, end, calendar_for)
     return coverage_module.sessions_between(calendar_for(market, key), start, end)
 
 
@@ -371,9 +451,12 @@ def plan_update(request: UpdateRequest, *, repository_path: Path | str) -> Updat
     repository = Repository(conn=connection)
     try:
         price_targets: list[tuple[str, str]] = []
+        benchmark_set = set(benchmarks)
         for ticker in dict.fromkeys(tickers + benchmarks):
             metadata = repository.price_metadata(ticker)
             market = metadata[0] if metadata else ""
+            if not market and ticker in benchmark_set:
+                market = coverage_module.BENCHMARK_MARKET
             price_targets.append((ticker, market))
         for ticker, market in price_targets:
             stored = _stored_dates(repository, scope="price", key=ticker, start=start, end=end)

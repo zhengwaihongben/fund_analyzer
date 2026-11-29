@@ -48,7 +48,7 @@ G0–G6 的已知限制集中在此，來源是各批證據文件的「已知限
 
 ### G1 — data management
 
-- FX 分母以週一至週五計（766 個週間日），與美股指數口徑（735）不同；改用美股日曆需先改規格與 `fx_pipeline.previous_fx_session` 語意（`g_evidence/G1_data_management.md` §5）。
+- FX 分母以週一至週五計（766 個週間日），與美股指數口徑（735）不同；改用美股日曆需先改規格與 `fx_pipeline.previous_fx_session` 語意（`g_evidence/G1_data_management.md` §5）。（P2 已收斂：分母 753，見 02_g1 §4.1）
 - 基準指數 `.NDX` 在 G1 交付時仍不在 `market_prices`（G1 只做 inventory，不下載）；已於 G1 之後的批次補入，正式庫現況 752 筆（`g_evidence/G1_data_management.md` §5 追記）。
 - legacy 73 列只標記、不刪除、不補 `available_at`（`g_evidence/G1_data_management.md` §5）。
 - GUI 查詢是同步 service 呼叫包在 worker 裡，未改成非同步資料庫 API（`g_evidence/G1_data_management.md` §5）。
@@ -112,3 +112,10 @@ G0–G6 的已知限制集中在此，來源是各批證據文件的「已知限
 - tag `g-stage-20261129`（annotated）；單一交付記錄見 `docs/development/release_manifest_gstage.md`。
 - schema 11；`1,959 tests` `OK`（G6 實跑 `634.597 s`，P1 未重跑）。
 - G0–G6 的交付 zip 與 digest 見 `dist/` 與 `docs/development/review_records/SHA256SUMS_G*.txt`。
+
+## P2 — data coverage fixes (2026-11-29)
+
+- A1 benchmark coverage：`coverage.py` 新增 benchmark scope；資料管理 GUI 顯示「基準」列與輸入欄。
+- B11 FX denominator：改為基準交易日曆（753），規格 §4.1。
+- A2 G1-A13：GBP/CHF 已在正式庫補齊（見 `g_evidence/P2_data_coverage.md`）。
+- B12：使用者選擇「之後再決定」，未實作。

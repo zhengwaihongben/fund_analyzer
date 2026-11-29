@@ -37,8 +37,8 @@ __all__ = [
 ]
 
 TAB_TITLES = (
-    ("coverage", "資料覆蓋"),
-    ("gaps", "缺口"),
+    ("coverage", "資料覆蓋（價格／匯率／基準）"),
+    ("gaps", "缺口（價格／匯率／基準）"),
     ("update", "更新"),
     ("history", "更新紀錄"),
 )
@@ -84,6 +84,7 @@ LOG_COLUMNS = (
 )
 
 STATUS_TEXT = {"good": "良好", "warning": "注意", "poor": "不足", "invalid": "無效", "missing": "缺資料"}
+_SCOPE_TEXT = {"price": "價格", "fx": "匯率", "benchmark": "基準"}
 
 
 def _number(value) -> str:
@@ -98,9 +99,19 @@ def _day(value) -> str:
     return "—" if value is None else value.isoformat()
 
 
+def _split_codes(value) -> tuple[str, ...]:
+    text = str(value or "").replace("，", ",")
+    return tuple(item.strip() for item in text.split(",") if item.strip())
+
+
 def coverage_rows(report) -> list[tuple[str, ...]]:
     rows: list[tuple[str, ...]] = []
-    for scope, entries in (("價格", report.price), ("匯率", report.fx)):
+    groups = (
+        ("價格", report.price),
+        ("匯率", report.fx),
+        ("基準", getattr(report, "benchmark", ())),
+    )
+    for scope, entries in groups:
         for row in entries:
             rows.append(
                 (
@@ -123,7 +134,7 @@ def gap_rows(gaps) -> list[tuple[str, ...]]:
     severity = {"info": "資訊", "warning": "警告", "error": "錯誤"}
     return [
         (
-            "價格" if gap.scope == "price" else "匯率",
+            _SCOPE_TEXT.get(gap.scope, gap.scope),
             gap.key,
             gap.kind,
             _day(gap.start),
@@ -139,7 +150,7 @@ def gap_rows(gaps) -> list[tuple[str, ...]]:
 def plan_rows(plan) -> list[tuple[str, ...]]:
     return [
         (
-            "價格" if segment.scope == "price" else "匯率",
+            _SCOPE_TEXT.get(segment.scope, segment.scope),
             "、".join(segment.keys),
             _day(segment.start),
             _day(segment.end),
@@ -197,7 +208,7 @@ def _history_job(reporter, repository_path, limit):
 def _run_job(reporter, plan, repository_path):
     reporter.report("準備")
     for segment in plan.segments:
-        label = "價格" if segment.scope == "price" else "匯率"
+        label = _SCOPE_TEXT.get(segment.scope, segment.scope)
         reporter.report(f"下載{label}：{'、'.join(segment.keys)}")
     result = service.run_update(plan, repository_path=repository_path)
     reporter.report("寫入紀錄")
@@ -252,17 +263,23 @@ class DataManagementWindow(tk.Toplevel):
         self.currencies_var = tk.StringVar(value="")
         ttk.Entry(controls, textvariable=self.currencies_var, width=12).grid(row=0, column=7, padx=(2, 8))
 
-        ttk.Label(controls, text="模式").grid(row=0, column=8, sticky="w")
+        ttk.Label(controls, text="基準指數").grid(row=0, column=8, sticky="w")
+        self.benchmark_var = tk.StringVar(value="")
+        ttk.Entry(controls, textvariable=self.benchmark_var, width=14).grid(
+            row=0, column=9, padx=(2, 8)
+        )
+
+        ttk.Label(controls, text="模式").grid(row=0, column=10, sticky="w")
         self.mode_var = tk.StringVar(value="missing")
         ttk.Combobox(
             controls, textvariable=self.mode_var, width=10, state="readonly",
             values=("missing", "incremental", "backfill"),
-        ).grid(row=0, column=9, padx=(2, 8))
+        ).grid(row=0, column=11, padx=(2, 8))
 
-        ttk.Button(controls, text="重新整理", command=self.refresh_coverage).grid(row=0, column=10, padx=2)
-        ttk.Button(controls, text="預覽更新", command=self.preview_update).grid(row=0, column=11, padx=2)
+        ttk.Button(controls, text="重新整理", command=self.refresh_coverage).grid(row=0, column=12, padx=2)
+        ttk.Button(controls, text="預覽更新", command=self.preview_update).grid(row=0, column=13, padx=2)
         self.run_button = ttk.Button(controls, text="執行更新", command=self.execute_update, state="disabled")
-        self.run_button.grid(row=0, column=12, padx=2)
+        self.run_button.grid(row=0, column=14, padx=2)
         self.run_button.state(["disabled"])
 
         self.status_var = tk.StringVar(value="就緒")
@@ -318,11 +335,12 @@ class DataManagementWindow(tk.Toplevel):
         if dates is None:
             return None
         start, end = dates
-        tickers = [item.strip() for item in self.tickers_var.get().split(",") if item.strip()]
-        currencies = [item.strip() for item in self.currencies_var.get().split(",") if item.strip()]
+        tickers = list(_split_codes(self.tickers_var.get()))
+        currencies = list(_split_codes(self.currencies_var.get()))
         request = self.service.UpdateRequest(
             tickers=tickers,
             currencies=currencies,
+            benchmarks=_split_codes(self.benchmark_var.get()),
             start=start,
             end=end,
             mode=self.mode_var.get(),
@@ -340,12 +358,15 @@ class DataManagementWindow(tk.Toplevel):
             "end": end,
             "as_of": date.today(),
         }
-        tickers = [item.strip() for item in self.tickers_var.get().split(",") if item.strip()]
-        currencies = [item.strip() for item in self.currencies_var.get().split(",") if item.strip()]
+        tickers = _split_codes(self.tickers_var.get())
+        currencies = _split_codes(self.currencies_var.get())
+        benchmarks = _split_codes(self.benchmark_var.get())
         if tickers:
-            query["tickers"] = tickers
+            query["tickers"] = list(tickers)
         if currencies:
-            query["currencies"] = currencies
+            query["currencies"] = list(currencies)
+        if benchmarks:
+            query["benchmarks"] = benchmarks
         return query
 
     @staticmethod
@@ -396,7 +417,8 @@ class DataManagementWindow(tk.Toplevel):
         self.last_report = payload
         self._fill(self.coverage_tree, coverage_rows(payload))
         self.status_var.set(
-            f"覆蓋：{len(payload.price)} 個價格序列、{len(payload.fx)} 個匯率序列；"
+            f"覆蓋：{len(payload.price)} 個價格序列、{len(payload.fx)} 個匯率序列、"
+            f"{len(getattr(payload, 'benchmark', ()))} 個基準序列；"
             f"{payload.window.start} … {payload.window.end}"
         )
         self._load_gaps()

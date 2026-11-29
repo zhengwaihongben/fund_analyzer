@@ -18,9 +18,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
-from fa.utils.calendars.base import HolidayCalendar, WEEKEND
+from fa.utils.calendars.base import HolidayCalendar
 
 #: Status bucket thresholds, matching ``fa.backtesting.models`` quality bands.
 THRESHOLD_WARNING = 0.95
@@ -115,7 +115,7 @@ class CoverageRow:
     stale_sessions: int = 0
 
     def __post_init__(self) -> None:
-        if self.scope not in ("price", "fx"):
+        if self.scope not in ("price", "fx", "benchmark"):
             raise ValueError(f"CoverageRow: 未知 scope {self.scope!r}")
         if self.status not in STATUSES:
             raise ValueError(f"CoverageRow: 未知 status {self.status!r}")
@@ -135,10 +135,11 @@ class CoverageReport:
     generated_at: datetime
     price: tuple[CoverageRow, ...]
     fx: tuple[CoverageRow, ...]
+    benchmark: tuple[CoverageRow, ...] = ()
     summary: dict[str, int] = field(default_factory=dict)
 
     def all_rows(self) -> tuple[CoverageRow, ...]:
-        return self.price + self.fx
+        return self.price + self.fx + self.benchmark
 
 
 @dataclass(frozen=True)
@@ -179,21 +180,15 @@ def sessions_between(
     return tuple(days)
 
 
-def weekday_sessions(start: date, end: date) -> tuple[date, ...]:
-    """Monday–Friday dates in ``[start, end]``.
+#: Market whose trading calendar is the benchmark coverage denominator.
+BENCHMARK_MARKET = "US"
 
-    FX has no holiday table in this project (see ``fx_pipeline``), so its
-    denominator is the weekday calendar, not a market calendar.
-    """
-    if end < start:
-        return ()
-    days: list[date] = []
-    cursor = start
-    while cursor <= end:
-        if cursor.weekday() not in WEEKEND:
-            days.append(cursor)
-        cursor += timedelta(days=1)
-    return tuple(days)
+
+def benchmark_sessions(
+    start: date, end: date, calendar_for: Callable[..., Any]
+) -> tuple[date, ...]:
+    """The benchmark's trading sessions (US) — the FX coverage denominator."""
+    return sessions_between(calendar_for(BENCHMARK_MARKET), start, end)
 
 
 def classify_status(
@@ -219,8 +214,8 @@ def classify_status(
 
 
 def _calendar_for(scope: str, series: RawSeries, calendar_for: Callable[..., HolidayCalendar]):
-    if scope == "fx":
-        return None  # weekday calendar, built by the caller of sessions_between
+    if scope == "benchmark":
+        return calendar_for(BENCHMARK_MARKET)
     return calendar_for(series.market or None, series.key)
 
 
@@ -231,7 +226,7 @@ def _expected_days(
     calendar_for: Callable[..., HolidayCalendar],
 ) -> tuple[date, ...]:
     if scope == "fx":
-        return weekday_sessions(window.start, window.end)
+        return benchmark_sessions(window.start, window.end, calendar_for)
     calendar = _calendar_for(scope, series, calendar_for)
     return sessions_between(calendar, window.start, window.end)
 
@@ -244,7 +239,7 @@ def build_coverage_rows(
     calendar_for: Callable[..., HolidayCalendar],
 ) -> tuple[CoverageRow, ...]:
     """Turn stored series into :class:`CoverageRow` objects."""
-    if scope not in ("price", "fx"):
+    if scope not in ("price", "fx", "benchmark"):
         raise ValueError(f"build_coverage_rows: 未知 scope {scope!r}")
     rows: list[CoverageRow] = []
     for item in series:
@@ -281,15 +276,8 @@ def build_coverage_rows(
     return tuple(rows)
 
 
-def _last_completed_session(
-    calendar: HolidayCalendar | None, day: date
-) -> date:
+def _last_completed_session(calendar: HolidayCalendar, day: date) -> date:
     """Last session that should already be closed relative to ``day``."""
-    if calendar is None:
-        cursor = day - timedelta(days=1)
-        while cursor.weekday() in WEEKEND:
-            cursor -= timedelta(days=1)
-        return cursor
     if calendar.is_trading_day(day):
         return day
     return calendar.previous_trading_day(day)
@@ -310,15 +298,15 @@ def detect_gaps(
     """
     gaps: list[GapRow] = []
     for row in rows:
-        if row.scope == "price":
-            calendar: HolidayCalendar | None = calendar_for(row.market or None, row.key)
+        if row.scope == "fx":
+            calendar = calendar_for(BENCHMARK_MARKET)
+            expected = benchmark_sessions(window.start, window.end, calendar_for)
         else:
-            calendar = None
-        expected = (
-            weekday_sessions(window.start, window.end)
-            if calendar is None
-            else sessions_between(calendar, window.start, window.end)
-        )
+            calendar = calendar_for(
+                row.market or (BENCHMARK_MARKET if row.scope == "benchmark" else None),
+                row.key,
+            )
+            expected = sessions_between(calendar, window.start, window.end)
         expected_set = set(expected)
 
         if row.rows == 0:
@@ -362,20 +350,7 @@ def detect_gaps(
         stale = 0
         if last is not None and last < last_needed:
             missing_end = tuple(day for day in expected if last < day <= last_needed)
-            stale = (
-                len([day for day in expected if last < day])
-                if calendar is None
-                else len(
-                    [
-                        day
-                        for day in (
-                            weekday_sessions(last + timedelta(days=1), window.as_of)
-                            if calendar is None
-                            else sessions_between(calendar, last + timedelta(days=1), window.as_of)
-                        )
-                    ]
-                )
-            )
+            stale = len(sessions_between(calendar, last + timedelta(days=1), window.as_of))
             if stale > freshness_days:
                 gaps.append(
                     GapRow(
@@ -469,8 +444,11 @@ def detect_gaps(
     return tuple(gaps)
 
 
+_NOUNS = {"price": "價格", "fx": "匯率", "benchmark": "基準"}
+
+
 def _noun(scope: str) -> str:
-    return "價格" if scope == "price" else "匯率"
+    return _NOUNS.get(scope, scope)
 
 
 def issue_kind(reason: str) -> str:
@@ -485,6 +463,7 @@ def issue_kind(reason: str) -> str:
 
 
 __all__ = [
+    "BENCHMARK_MARKET",
     "GAP_KINDS",
     "ISSUE_KINDS",
     "STATUSES",
@@ -499,6 +478,6 @@ __all__ = [
     "classify_status",
     "detect_gaps",
     "issue_kind",
+    "benchmark_sessions",
     "sessions_between",
-    "weekday_sessions",
 ]

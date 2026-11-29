@@ -31,6 +31,8 @@
 | G1-A11 | 全量測試、compileall、diff-check | 見 §3 | PASS |
 | G1-A12 | 證據、截圖、交付包 | 本文件 + `g_evidence/G1/*.png` + review ZIP | PASS |
 
+（P2 追記：分母改為 753；A04 的 PASS 判定不變。）
+
 ### G1-A13（選用，已在複本執行）
 
 在 production DB 的**複本**上（`TemporaryDirectory`，結束即刪）執行 GBP/CHF 補齊：
@@ -90,6 +92,9 @@ summary：`good 5 / warning 0 / poor 17 / invalid 0 / missing 0`。
    **766 個週間日**結案；735 只是以美股日曆計算的交易日數，兩者差 31 天（美股休市、
    外匯仍報價的平日）。若要改成美股日曆，需先改規格與
    `fx_pipeline.previous_fx_session` 的語意，不能只改覆蓋計算。
+   > 追記（2026-11-29，P2）：分母已收斂為基準交易日曆（753）；766／735 為歷史口徑。
+   > 細節見 `docs/technical_specification/G/02_g1_data_management.md` §4.1 與
+   > `docs/development/g_evidence/P2_data_coverage.md`。
 2. **基準指數**：`.NDX` 目前仍不在 `market_prices`（G1 只做 inventory，不下載）。
    > 追記（2026-11-29）：`.NDX` 已於 G1 之後的批次補入 `market_prices`；正式庫現況 752 筆。上述限制僅描述 G1 交付當時，不代表現況。
 3. **legacy 73 列**：只標記、不刪除、不補 `available_at`。
@@ -116,4 +121,4 @@ summary：`good 5 / warning 0 / poor 17 / invalid 0 / missing 0`。
 | GUI 越層 import | 移除 `fa.data.fx_pipeline` / `fa.data.price_pipeline`；`_run_job` 只呼叫 `service.run_update`，進度訊息改由 plan 的 segments 產生；新增 `LayeringTests` |
 | Coverage 不是真唯讀 | `coverage_report` / `plan_update` 改用 `sqlite3.connect("file:…?mode=ro", uri=True)`；新增 `test_coverage_never_migrates_or_writes_the_database` |
 | 更新紀錄缺 benchmarks | `run_update` 記錄 `plan.request.benchmarks`；`plan_update` 先 `normalise_benchmark()`（`NDX`/`^NDX` → `.NDX`）；新增兩個測試 |
-| `skipped_json` 預設值 | 規格改為 `'{}'`（與 schema 一致，不改 schema） |
+| `skipped_json` 預設值 | 規格改為 `'{}'`（與 schema 一致，不改 schema）；FX 分母的引用錨點已改為 §4.1 |
