@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime
+from enum import Enum
 from typing import Any
 
 __all__ = [
@@ -128,9 +129,17 @@ def status_text(value: Any) -> str:
 
 
 def quality_text(value: Any) -> str:
-    """Map a data-quality level to Chinese display text."""
+    """Map a data-quality level to Chinese display text.
+
+    Accepts plain strings (``"unusable"``) and :class:`QualityGrade` members;
+    an enum member is reduced to its value, because ``str(QualityGrade.X)``
+    would leak the enum repr instead of the Chinese label.  Unknown values are
+    still echoed verbatim (never swallowed).
+    """
     if value is None:
         return MISSING
+    if isinstance(value, Enum):
+        value = value.value
     key = str(value).strip().lower()
     if not key:
         return MISSING

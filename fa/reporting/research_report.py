@@ -145,7 +145,8 @@ def _coverage_lines(coverage: Mapping[str, Any] | None) -> list[str]:
             lines.append(f"  - {message}")
     grade = coverage.get("grade")
     if grade:
-        lines.append(f"- 品質等級：{grade}")
+        # str-Enum grades must print their value, never ``QualityGrade.X``.
+        lines.append(f"- 品質等級：{getattr(grade, 'value', grade)}")
     ratio = charts._finite(coverage.get("coverage_ratio"))  # noqa: SLF001
     if ratio is not None:
         lines.append(f"- OOS session 覆蓋：{_percent(ratio, 1)}（權益點數／交易日數，"

@@ -257,7 +257,9 @@ def quality_lines(view: EstimationView) -> list[str]:
     lines: list[str] = []
 
     policy = policy_from_record(record)
-    grade = str(policy.get("grade") or record.get("data_quality") or "")
+    raw_grade = policy.get("grade") or record.get("data_quality") or ""
+    # QualityGrade is a str-Enum whose ``str()`` would print the enum repr.
+    grade = str(getattr(raw_grade, "value", raw_grade))
     codes = [str(code) for code in (policy.get("blocking_reasons") or [])]
     lines.append(f"品質等級：{quality_text(grade)}（{grade}）")
     if codes:

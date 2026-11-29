@@ -86,6 +86,23 @@ class QualityTests(unittest.TestCase):
     def test_missing_quality(self):
         self.assertEqual(formatting.quality_text(None), "—")
 
+    def test_quality_grade_members_map_like_their_values(self):
+        # QD3-F1: str-Enum members must not leak ``QualityGrade.X``.
+        from fa.utils.data_quality import QualityGrade
+
+        for grade in (QualityGrade.HIGH, QualityGrade.MEDIUM,
+                      QualityGrade.LOW, QualityGrade.UNUSABLE,
+                      QualityGrade.UNKNOWN):
+            self.assertEqual(formatting.quality_text(grade),
+                             formatting.quality_text(grade.value))
+        self.assertEqual(formatting.quality_text(QualityGrade.HIGH), "高")
+        self.assertEqual(formatting.quality_text(QualityGrade.MEDIUM), "中等")
+        self.assertEqual(formatting.quality_text(QualityGrade.LOW), "偏低")
+        self.assertEqual(formatting.quality_text(QualityGrade.UNUSABLE), "不可用")
+
+    def test_unknown_quality_is_echoed(self):
+        self.assertEqual(formatting.quality_text("weird"), "weird")
+
 
 class ColorTests(unittest.TestCase):
     def test_positive_is_red_negative_is_green(self):

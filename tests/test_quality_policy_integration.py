@@ -214,6 +214,18 @@ class GuiQualityLinesTests(unittest.TestCase):
         self.assertTrue(lines[1].startswith("阻斷原因："))
         self.assertIn("（無）", lines[1])
 
+    def test_enum_grade_is_rendered_as_text(self) -> None:
+        # QD3-F1: a QualityGrade member in the policy/record must not surface
+        # as ``QualityGrade.UNUSABLE`` in the GUI line.
+        view = _view(record={
+            "status": "estimated", "estimated_return": 0.01,
+            "data_quality": QualityGrade.UNUSABLE,
+            "quality_policy": _policy(QualityGrade.UNUSABLE, show=False,
+                                      emphasis="suppressed")})
+        lines = quality_lines(view)
+        self.assertEqual(lines[0], "品質等級：不可用（unusable）")
+        self.assertNotIn("QualityGrade", lines[0])
+
 
 class GuiSummaryTests(unittest.TestCase):
     def test_summary_shows_the_score(self) -> None:
