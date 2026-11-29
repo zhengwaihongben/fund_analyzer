@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import sqlite3
 import sys
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 from fa.application import backtesting as backtesting_service
 from fa.application import experiments as experiment_service
@@ -224,6 +226,109 @@ class ExportTests(_Case):
         self.export()
         self.export(kind="validation")
         self.assertEqual(_digest(self.path), before)
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class EnvironmentTests(_Case):
+    def test_the_manifest_records_python_tk_and_fa_versions(self) -> None:
+        self.export()
+        manifest = research_bundle.read_manifest(self.directory)
+        environment = manifest.environment
+        for key in ("python_version", "python_implementation", "platform",
+                    "tk_version", "fa_version", "packages", "git"):
+            self.assertIn(key, environment)
+        self.assertTrue(environment["python_version"])
+        self.assertTrue(environment["tk_version"])
+        self.assertGreaterEqual(len(environment["packages"]), 6)
+        self.assertEqual(environment["fa_version"], "2.4.0")
+        self.assertEqual(manifest.git_commit, environment["git"]["commit"])
+        payload = json.loads(
+            (self.directory / research_bundle.MANIFEST_NAME).read_text(encoding="utf-8"))
+        self.assertIn("environment", payload)
+        self.assertIn("data_snapshot", payload)
+
+    def test_a_missing_git_commit_becomes_unknown_with_a_reason(self) -> None:
+        with mock.patch.object(
+                research_reports, "_git_provenance",
+                return_value=("unknown", "not-a-git-repository (exit 128)")):
+            self.export()
+        manifest = research_bundle.read_manifest(self.directory)
+        self.assertEqual(manifest.git_commit, "unknown")
+        warnings = research_bundle.verification_warnings(manifest)
+        self.assertTrue(any("unknown" in item for item in warnings))
+        self.assertTrue(any("exit 128" in item for item in warnings))
+        verified = research_bundle.verify_bundle(self.directory)
+        self.assertTrue(any("unknown" in item for item in verified.warnings))
+
+    def test_verify_warns_about_a_bundle_without_environment(self) -> None:
+        source = (ROOT / "docs" / "development" / "g_evidence" / "G6"
+                  / "sample_bundle")
+        target = self.base / "legacy_bundle"
+        shutil.copytree(source, target)
+        manifest = research_bundle.verify_bundle(target)
+        warnings = research_bundle.verification_warnings(manifest)
+        self.assertTrue(any("沒有 environment" in item for item in warnings))
+        self.assertTrue(any("沒有 data_snapshot" in item for item in warnings))
+        with self.assertRaises(research_bundle.BundleIntegrityError):
+            research_bundle.verify_bundle(target, strict=True)
+
+
+class DataSnapshotTests(_Case):
+    def test_the_manifest_records_table_and_series_digests(self) -> None:
+        self.export()
+        manifest = research_bundle.read_manifest(self.directory)
+        snapshot = manifest.data_snapshot
+        self.assertEqual(snapshot["schema_version"], 11)
+        self.assertEqual(set(snapshot["tables"]), {"market_prices", "fx_rates"})
+        self.assertGreater(snapshot["tables"]["market_prices"]["rows"], 0)
+        self.assertEqual(len(snapshot["tables"]["market_prices"]["sha256"]), 64)
+        labels = {(item["kind"], item["key"]) for item in snapshot["series"]}
+        self.assertIn(("price", "LLY"), labels)
+        self.assertIn(("fx", "USD"), labels)
+        self.assertEqual(len(snapshot["rebuild"]), 3)
+        verified = research_reports.verify_research_bundle(
+            self.directory, database_path=self.path)
+        self.assertTrue(verified.ok)
+        self.assertEqual(verified.data_snapshot, "ok")
+
+    def _tamper_price(self) -> None:
+        conn = sqlite3.connect(str(self.path))
+        try:
+            conn.execute(
+                "UPDATE market_prices SET close = close + 1.0 "
+                "WHERE ticker = 'LLY' AND price_date = "
+                "(SELECT MIN(price_date) FROM market_prices WHERE ticker = 'LLY')")
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_a_changed_price_changes_the_digest(self) -> None:
+        self.export()
+        before = {(item["kind"], item["key"]): item["sha256"]
+                  for item in research_bundle.read_manifest(
+                      self.directory).data_snapshot["series"]}
+        self._tamper_price()
+        other = self.base / "bundles_after_change"
+        research_reports.export_research_bundle(
+            "experiment", self.experiment.experiment_id,
+            repository_path=self.path, target_dir=other)
+        after = {(item["kind"], item["key"]): item["sha256"]
+                 for item in research_bundle.read_manifest(
+                     other / f"experiment_{self.experiment.experiment_id}"
+                 ).data_snapshot["series"]}
+        self.assertNotEqual(before[("price", "LLY")], after[("price", "LLY")])
+        self.assertEqual(before[("fx", "USD")], after[("fx", "USD")])
+
+    def test_a_database_mismatch_is_detected_by_the_verifier(self) -> None:
+        self.export()
+        self._tamper_price()
+        result = research_reports.verify_research_bundle(
+            self.directory, database_path=self.path)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.data_snapshot, "mismatch")
+        self.assertIn("data_snapshot 不符", result.error)
 
 
 if __name__ == "__main__":  # pragma: no cover

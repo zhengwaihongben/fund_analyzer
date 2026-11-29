@@ -184,3 +184,10 @@ OK
 | P3-3 | G6-A12 的全量有 1 skip 未說明 | A12 註明 skip 來源是 `skipUnless` 環境前置（凍結基準／Tk 顯示／Windows ACL），本次環境 0 skip | 本文件 §7 |
 
 **編號說明**：本表沿用 2026-11-28 審查報告的編號（P1、P3-1～P3-3）。P2 為同批審查中已於同一修正批次處理、未單獨列為表列的項目；原始審查紀錄見 `review_records/` 與 G6 交付包，故編號不連續。
+
+## 10. P3 追記（2026-11-29）
+
+- A3：研究包 manifest 新增 `environment`（Python／Tk／`fa` 版本、套件版本、git commit／失敗原因）與 `data_snapshot`；舊包向後相容，`verification_warnings` 回報缺少欄位；`verify_bundle(..., strict=True)` 可把 warnings 升級為失敗。
+- A4：`data_snapshot` 記錄 `market_prices`／`fx_rates` 的列數與 canonical SHA-256，以及按 ticker／currency 的 series digest；不含原始價量，`verify_research_bundle(..., database_path=...)` 可與同一個資料庫比對。
+- A5：`scripts/verify_research_bundle.py`（exit 0／1／2）與 GUI「驗證研究包」入口；`G6/sample_bundle` 驗證結果 `驗證：OK（3 個檔案，雜湊全部相符）`，warnings 兩條（缺 environment／data_snapshot），`資料快照：skipped`；竄改複本回 `驗證：FAILED`、exit 1；缺檔回 `錯誤：找不到研究包`、exit 2。
+- 測試：21 + 7 + 3 = 31 全過；`P3: ALL CHECKS PASSED`（spec §10）。

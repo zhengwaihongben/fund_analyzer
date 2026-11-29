@@ -17,6 +17,8 @@ from __future__ import annotations
 from importlib import import_module
 from typing import Any
 
+__version__ = "2.4.0"
+
 _EXPORTS: dict[str, tuple[str, str]] = {
     # config
     "BOLL_FILL_COLOR": ("fa.config", "BOLL_FILL_COLOR"),

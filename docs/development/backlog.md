@@ -119,3 +119,10 @@ G0–G6 的已知限制集中在此，來源是各批證據文件的「已知限
 - B11 FX denominator：改為基準交易日曆（753），規格 §4.1。
 - A2 G1-A13：GBP/CHF 已在正式庫補齊（見 `g_evidence/P2_data_coverage.md`）。
 - B12：使用者選擇「之後再決定」，未實作。
+
+## P3 — research bundle provenance & verification (2026-11-29)
+
+- A3 provenance：manifest 新增 `environment`（Python／Tk／`fa`、套件版本、git commit 與失敗原因）與 `verification_warnings()`；`verify_bundle(strict=True)` 可把 warnings 升級為失敗；非 git 匯出仍成功（`unknown` + reason）。
+- A4 data_snapshot：`fa/reporting/data_reference.py` 以 canonical JSON bytes 計算 `market_prices`／`fx_rates` 的 `rows`/`sha256` 與 series digest；不含原始價量。
+- A5 驗證入口：`scripts/verify_research_bundle.py`（exit 0／1／2、`--json`、`--strict`、`--database`）與 GUI「驗證研究包」；舊包向後相容（warnings + `data_snapshot` skipped）。
+- 測試：`test_research_bundle` 21、`test_verify_research_bundle` 7、`test_gui_bundle_verify` 3；文件同步含 `usage.md`、`07_g6_research_delivery.md` 與本檔。

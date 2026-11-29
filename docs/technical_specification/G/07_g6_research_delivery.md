@@ -55,9 +55,13 @@ output/research/bundles/<kind>_<source_id>/
 | `run_ids` | 這份研究引用到的回測 `run_id` |
 | `data_fingerprints` | 每個 `run` 的 `data_fingerprint` |
 | `warnings` | 摘要中的警告（含 `insufficient_sample`） |
+| `environment` | （P3）產生環境：`python_version`、`python_implementation`、`platform`、`tk_version`、`fa_version`、`packages`、`git`（commit 與失敗原因） |
+| `data_snapshot` | （P3）資料切片引用：`market_prices`／`fx_rates` 的 `rows`／`sha256` 與 price／fx series digest；不含原始價量 |
 
-`verify_bundle(directory)` 重新計算所有雜湊，並拒絕：缺少檔案、多出檔案、
+`verify_bundle(directory, *, strict=False)` 重新計算所有雜湊，並拒絕：缺少檔案、多出檔案、
 內容不符、manifest 版本不認得、路徑含 `..` 或絕對路徑。驗證過程不開 DB、不改檔案。
+P3 起舊包（沒有 `environment`／`data_snapshot`）仍可讀取，但 `verification_warnings()`
+會回報缺少欄位；`strict=True` 時這些警告升為 `BundleIntegrityError`。
 
 ## 4. SVG 圖（G6-1）
 
@@ -147,4 +151,25 @@ output/research/bundles/<kind>_<source_id>/
    執行升級腳本（腳本會一併備份 `-wal`）。
 3. 升級備份會讓資料庫暫存用量接近兩倍；備份不自動清理。
 4. 研究包不包含原始價量資料；重現需要同一個資料庫與 `data_fingerprint`。
+   P3 起 manifest 另記 `data_snapshot`（表／序列 digest），可直接用
+   `scripts/verify_research_bundle.py --database` 核對同一資料切片。
 5. GUI 一次匯出會開一個唯讀連線；多個報告同時匯出沒有共用連線。
+   P3 起另提供 `scripts/verify_research_bundle.py` 與 GUI「驗證研究包」入口
+   （報告與歷史頁籤），本限制已解除。
+
+## 11. P3 追記（2026-11-29）
+
+- A3 provenance：manifest 新增 `environment`（`python_version`、`python_implementation`、
+  `platform`、`tk_version`、`fa_version`、`packages`、`git`）與 `data_snapshot`；
+  非 git 目錄匯出仍成功，`git_commit` 為 `unknown` 並在 manifest 記錄原因，
+  `verification_warnings()` 產生對應警告；`verify_bundle(directory, *, strict=False)`
+  在 strict 下把警告升為 `BundleIntegrityError`。
+- A4 data_snapshot：`fa/reporting/data_reference.py` 以 canonical JSON bytes 計算
+  `market_prices`／`fx_rates` 的 `rows` 與 `sha256`，並按 ticker／currency 分組記
+  `series`；`repository.snapshot_price_rows`／`snapshot_fx_rows` 只讀查詢，不嵌入原始價量。
+- A5 驗證入口：`scripts/verify_research_bundle.py PATH [--database PATH] [--json] [--strict]`
+  （exit 0／1／2）與 GUI「驗證研究包」視窗；舊包（無 environment／data_snapshot）仍可驗證，
+  但會回報 warnings，`data_snapshot` 顯示 skipped。
+- 測試：`tests/test_research_bundle.py` 21、`tests/test_verify_research_bundle.py` 7、
+  `tests/test_gui_bundle_verify.py` 3（31 全過）；G6 交付的 `sample_bundle` 驗證輸出見
+  `docs/development/g_evidence/G6_delivery.md` §10。

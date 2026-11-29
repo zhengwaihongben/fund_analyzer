@@ -9,20 +9,27 @@ recomputed, no database row is written, and an outdated database raises
 """
 from __future__ import annotations
 
+import importlib.metadata
 import json
+import platform
 import shutil
 import subprocess
+import tempfile
 import zipfile
-from datetime import datetime, timezone
-from pathlib import Path
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any, Mapping
+
+import fa
 
 from fa.application import experiments as experiment_service
 from fa.application import strategies as strategy_service
 from fa.application import validation as validation_service
 from fa.data.database.repository import Repository
 from fa.data.database.schema import SCHEMA_VERSION
+from fa.reporting import data_reference
 from fa.reporting import research_bundle as bundle_module
 from fa.reporting import research_charts as charts
 from fa.reporting import research_report as report_renderer
@@ -84,14 +91,66 @@ def _version_rows(strategy_id: str | None,
         return ()
 
 
-def _git_commit() -> str:
+def _git_provenance() -> tuple[str, str]:
+    """Return ``(commit, reason)``; ``reason`` stays empty for a real commit."""
     try:
         result = subprocess.run(["git", "rev-parse", "HEAD"], cwd=PROJECT_ROOT,
                                 capture_output=True, text=True, timeout=10,
                                 check=False)
-    except (OSError, subprocess.SubprocessError):  # pragma: no cover - no git
-        return ""
-    return result.stdout.strip() if result.returncode == 0 else ""
+    except FileNotFoundError:
+        return "unknown", "git-executable-missing"
+    except subprocess.TimeoutExpired:
+        return "unknown", "timeout"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "unknown", f"{type(exc).__name__}: {exc}"
+    if result.returncode != 0:
+        return "unknown", f"not-a-git-repository (exit {result.returncode})"
+    commit = result.stdout.strip()
+    if not commit:
+        return "unknown", "empty output"
+    return commit, ""
+
+
+def _git_commit() -> str:
+    return _git_provenance()[0]
+
+
+def _tk_version() -> str:
+    try:
+        import tkinter
+    except ImportError:  # pragma: no cover - TK not built into this Python
+        return "unavailable"
+    try:
+        return str(tkinter.TkVersion)
+    except tkinter.TclError:  # pragma: no cover - no display/Tk runtime
+        return "unavailable"
+
+
+_PACKAGES = ("akshare", "numpy", "pandas", "plotly", "requests", "yfinance")
+
+
+def _package_versions() -> dict[str, str]:
+    found: dict[str, str] = {}
+    for name in _PACKAGES:
+        try:
+            found[name] = str(importlib.metadata.version(name))
+        except importlib.metadata.PackageNotFoundError:
+            found[name] = "not-installed"
+    return found
+
+
+def _environment() -> dict[str, Any]:
+    """Runtime provenance for the manifest (A3)."""
+    commit, reason = _git_provenance()
+    return {
+        "python_version": platform.python_version(),
+        "python_implementation": platform.python_implementation(),
+        "platform": platform.platform(),
+        "tk_version": _tk_version(),
+        "fa_version": str(getattr(fa, "__version__", "unknown")),
+        "packages": _package_versions(),
+        "git": {"commit": commit, "reason": reason},
+    }
 
 
 def _experiment_payload(experiment_id: str,
@@ -252,6 +311,77 @@ def _validation_charts(study: Any, folds: tuple[Any, ...]) -> dict[str, str]:
     }
 
 
+def _snapshot_window(kind: str, payload: Mapping[str, Any]) -> tuple[date, date]:
+    if kind == "experiment":
+        experiment = payload["experiment"]
+        return experiment.evaluation_start, experiment.evaluation_end
+    study = payload["study"]
+    return study.start, study.end
+
+
+def _relative_database_path(path: Path) -> str:
+    try:
+        return path.resolve().relative_to(PROJECT_ROOT).as_posix()
+    except ValueError:  # a database outside the project: name only
+        return path.name
+
+
+def _data_snapshot(*, repository_path: str | Path, kind: str,
+                   start: date, end: date) -> dict[str, Any]:
+    """Reference-style snapshot (A4): counts, dates and digests — no rows."""
+    repository = _repository(repository_path)
+    try:
+        price_rows = repository.snapshot_price_rows(start=start, end=end)
+        fx_rows = repository.snapshot_fx_rows(start=start, end=end)
+        price_series: list[dict[str, Any]] = []
+        for ticker in sorted({row[0] for row in price_rows}):
+            rows = [row for row in price_rows if row[0] == ticker]
+            metadata = repository.price_metadata(ticker)
+            market, currency = metadata if metadata is not None else ("", "")
+            entry: dict[str, Any] = {
+                "kind": data_reference.KIND_PRICE, "key": ticker,
+                "market": market, "currency": currency,
+            }
+            entry.update(data_reference.describe(
+                data_reference.KIND_PRICE, rows, start=start, end=end))
+            price_series.append(entry)
+        fx_series: list[dict[str, Any]] = []
+        for currency in sorted({row[0] for row in fx_rows}):
+            rows = [row for row in fx_rows if row[0] == currency]
+            entry = {
+                "kind": data_reference.KIND_FX, "key": currency,
+                "currency": currency,
+            }
+            entry.update(data_reference.describe(
+                data_reference.KIND_FX, rows, start=start, end=end))
+            fx_series.append(entry)
+    finally:
+        repository.close()
+    start_text, end_text = start.isoformat(), end.isoformat()
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "database": {"file": _relative_database_path(Path(repository_path))},
+        "window": {"start": start_text, "end": end_text},
+        "tables": {
+            "market_prices": data_reference.describe(
+                data_reference.KIND_PRICE, price_rows, start=start, end=end),
+            "fx_rates": data_reference.describe(
+                data_reference.KIND_FX, fx_rows, start=start, end=end),
+        },
+        "series": price_series + fx_series,
+        "rebuild": [
+            ("sqlite3 <db> \"SELECT ticker, price_date, price_type, close, "
+             "adj_close FROM market_prices WHERE price_date BETWEEN "
+             f"'{start_text}' AND '{end_text}' "
+             "ORDER BY ticker, price_date, price_type;\""),
+            ("sqlite3 <db> \"SELECT currency, rate_date, rate FROM fx_rates "
+             f"WHERE rate_date BETWEEN '{start_text}' AND '{end_text}' "
+             "ORDER BY currency, rate_date;\""),
+            "python scripts/verify_research_bundle.py <bundle> --database <db>",
+        ],
+    }
+
+
 def export_research_bundle(kind: str, source_id: str, *,
                            repository_path: str | Path | None = None,
                            target_dir: str | Path | None = None,
@@ -293,6 +423,13 @@ def export_research_bundle(kind: str, source_id: str, *,
                 versions=payload["versions"])
             chart_texts = _validation_charts(payload["study"], payload["folds"])
 
+        start, end = _snapshot_window(kind, payload)
+        try:
+            snapshot = _data_snapshot(repository_path=repository_path, kind=kind,
+                                      start=start, end=end)
+        except Exception as exc:
+            raise ResearchReportError(f"無法建立資料快照：{exc}") from exc
+
         directory.mkdir(parents=True, exist_ok=False)
         report_path = _write(directory / "report.md", text)
         for relative, content in sorted(chart_texts.items()):
@@ -309,8 +446,10 @@ def export_research_bundle(kind: str, source_id: str, *,
             run_ids=payload["run_ids"],
             data_fingerprints=payload["fingerprints"],
             warnings=tuple(getattr(payload.get("summary"), "warnings", ()) or ()),
-            git_commit=_git_commit(),
+            git_commit=_git_provenance()[0],
             schema_version=SCHEMA_VERSION,
+            environment=_environment(),
+            data_snapshot=snapshot,
         )
         bundle_module.write_manifest(directory, manifest)
 
@@ -325,12 +464,143 @@ def export_research_bundle(kind: str, source_id: str, *,
     return zip_path
 
 
+@dataclass(frozen=True)
+class BundleVerification:
+    """Result of :func:`verify_research_bundle` (A5)."""
+
+    ok: bool
+    path: Path
+    bundle_version: int = 0
+    kind: str = ""
+    source_id: str = ""
+    schema_version: int = 0
+    git_commit: str = ""
+    files: int = 0
+    warnings: tuple[str, ...] = ()
+    data_snapshot: str = "skipped"
+    error: str = ""
+
+
+def _extract_zip(archive: Path, destination: Path) -> None:
+    with zipfile.ZipFile(archive) as source:
+        for member in source.infolist():
+            pure = PurePosixPath(member.filename)
+            if pure.is_absolute() or ".." in pure.parts:
+                raise bundle_module.BundleIntegrityError(
+                    f"zip 內含不安全路徑：{member.filename}")
+        source.extractall(destination)
+
+
+def _snapshot_mismatches(manifest: bundle_module.BundleManifest,
+                         snapshot: Mapping[str, Any]) -> list[str]:
+    """Compare the manifest's reference digests with a freshly rebuilt snapshot."""
+    problems: list[str] = []
+    expected_tables = (manifest.data_snapshot or {}).get("tables") or {}
+    actual_tables = snapshot.get("tables") or {}
+    for name in sorted(set(expected_tables) | set(actual_tables)):
+        want = expected_tables.get(name)
+        have = actual_tables.get(name)
+        if not isinstance(want, dict) or not isinstance(have, dict):
+            problems.append(f"{name}（缺少資料快照）")
+            continue
+        if (want.get("rows") != have.get("rows")
+                or want.get("sha256") != have.get("sha256")):
+            problems.append(
+                f"{name}（期望 rows={want.get('rows')}、實得 rows={have.get('rows')}）")
+    expected_series = (manifest.data_snapshot or {}).get("series") or []
+    actual_series = snapshot.get("series") or []
+    for kind in ("price", "fx"):
+        want_map = {(item.get("kind"), item.get("key")): item
+                    for item in expected_series
+                    if isinstance(item, dict) and item.get("kind") == kind}
+        have_map = {(item.get("kind"), item.get("key")): item
+                    for item in actual_series
+                    if isinstance(item, dict) and item.get("kind") == kind}
+        for label in sorted(set(want_map) | set(have_map)):
+            want = want_map.get(label)
+            have = have_map.get(label)
+            if not isinstance(want, dict) or not isinstance(have, dict):
+                problems.append(f"{kind}:{label[1]}（缺少資料快照）")
+                continue
+            if (want.get("rows") != have.get("rows")
+                    or want.get("sha256") != have.get("sha256")):
+                problems.append(
+                    f"{kind}:{label[1]}（期望 rows={want.get('rows')}、"
+                    f"實得 rows={have.get('rows')}）")
+    return problems
+
+
+def verify_research_bundle(path: str | Path, *, database_path: str | Path | None = None,
+                           strict: bool = False) -> BundleVerification:
+    """Verify a bundle directory or zip without raising at the caller (A5)."""
+    target = Path(path)
+    if not target.exists():
+        return BundleVerification(
+            ok=False, path=target, error=f"找不到研究包：{target}")
+    temp_dir: tempfile.TemporaryDirectory | None = None
+    directory = target
+    try:
+        if target.is_file():
+            temp_dir = tempfile.TemporaryDirectory()
+            try:
+                _extract_zip(target, Path(temp_dir.name))
+            except zipfile.BadZipFile as exc:
+                return BundleVerification(
+                    ok=False, path=target, error=f"不是有效的 zip：{exc}")
+            except bundle_module.BundleIntegrityError as exc:
+                return BundleVerification(ok=False, path=target, error=str(exc))
+            directory = Path(temp_dir.name)
+        try:
+            manifest = bundle_module.verify_bundle(directory, strict=strict)
+        except bundle_module.BundleIntegrityError as exc:
+            return BundleVerification(
+                ok=False, path=target, error=f"BundleIntegrityError: {exc}")
+        except Exception as exc:  # pragma: no cover - defensive
+            return BundleVerification(
+                ok=False, path=target, error=f"{type(exc).__name__}: {exc}")
+        files = 1 + len(manifest.charts)
+        ok = True
+        snapshot_state = "skipped" if not manifest.data_snapshot else "skipped"
+        error = ""
+        if database_path is not None and manifest.data_snapshot:
+            window = (manifest.data_snapshot or {}).get("window") or {}
+            try:
+                start = date.fromisoformat(str(window["start"]))
+                end = date.fromisoformat(str(window["end"]))
+                snapshot = _data_snapshot(
+                    repository_path=database_path, kind=manifest.kind,
+                    start=start, end=end)
+            except Exception as exc:
+                ok = False
+                snapshot_state = "mismatch"
+                error = f"無法重建資料快照：{type(exc).__name__}: {exc}"
+            else:
+                problems = _snapshot_mismatches(manifest, snapshot)
+                if problems:
+                    ok = False
+                    snapshot_state = "mismatch"
+                    error = "data_snapshot 不符：" + "；".join(problems)
+                else:
+                    snapshot_state = "ok"
+        return BundleVerification(
+            ok=ok, path=target, bundle_version=manifest.bundle_version,
+            kind=manifest.kind, source_id=manifest.source_id,
+            schema_version=manifest.schema_version, git_commit=manifest.git_commit,
+            files=files, warnings=tuple(manifest.warnings),
+            data_snapshot=snapshot_state, error=error)
+    finally:
+        if temp_dir is not None:
+            temp_dir.cleanup()
+
+
 __all__ = [
     "PROJECT_ROOT",
     "REPORT_DIR",
     "BUNDLE_DIR",
     "ResearchReportError",
+    "BundleVerification",
     "export_experiment_report",
     "export_validation_report",
     "export_research_bundle",
+    "verify_research_bundle",
 ]

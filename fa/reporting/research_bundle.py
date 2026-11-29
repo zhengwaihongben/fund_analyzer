@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -27,6 +27,7 @@ __all__ = [
     "write_manifest",
     "read_manifest",
     "verify_bundle",
+    "verification_warnings",
 ]
 
 MANIFEST_NAME = "manifest.json"
@@ -65,6 +66,8 @@ class BundleManifest:
     git_commit: str = ""
     schema_version: int = 0
     bundle_version: int = BUNDLE_VERSION
+    environment: dict[str, Any] = field(default_factory=dict)
+    data_snapshot: dict[str, Any] = field(default_factory=dict)
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -103,6 +106,8 @@ def manifest_payload(manifest: BundleManifest) -> dict[str, Any]:
         "run_ids": list(manifest.run_ids),
         "data_fingerprints": list(manifest.data_fingerprints),
         "warnings": list(manifest.warnings),
+        "environment": dict(manifest.environment),
+        "data_snapshot": dict(manifest.data_snapshot),
     }
     for key, value in manifest.extra.items():
         payload.setdefault(key, value)
@@ -134,6 +139,16 @@ def _file_from_payload(payload: Any, where: str) -> BundleFile:
     if len(digest) != 64:
         raise BundleIntegrityError(f"{MANIFEST_NAME} 的 {where} SHA-256 格式不正確")
     return BundleFile(relative_path=relative, sha256=digest, size=size)
+
+
+def _optional_mapping(payload: dict[str, Any], key: str) -> dict[str, Any]:
+    """Read a P3 mapping field; P1/P2-era manifests simply omit it."""
+    value = payload.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise BundleIntegrityError(f"{key} 必須是物件")
+    return dict(value)
 
 
 def read_manifest(directory: Path) -> BundleManifest:
@@ -173,6 +188,8 @@ def read_manifest(directory: Path) -> BundleManifest:
             git_commit=str(payload.get("git_commit") or ""),
             schema_version=schema_version,
             bundle_version=BUNDLE_VERSION,
+            environment=_optional_mapping(payload, "environment"),
+            data_snapshot=_optional_mapping(payload, "data_snapshot"),
         )
     except KeyError as exc:
         raise BundleIntegrityError(f"{MANIFEST_NAME} 缺少欄位：{exc}") from exc
@@ -183,8 +200,12 @@ def _files(directory: Path) -> set[str]:
             for path in directory.rglob("*") if path.is_file()}
 
 
-def verify_bundle(directory: Path) -> BundleManifest:
-    """Re-hash every file and reject missing, extra or modified content."""
+def verify_bundle(directory: Path, *, strict: bool = False) -> BundleManifest:
+    """Re-hash every file and reject missing, extra or modified content.
+
+    P3 adds advisory provenance warnings; ``strict=True`` turns any warning
+    into a :class:`BundleIntegrityError` (the CLI's ``--strict`` flag).
+    """
     directory = Path(directory)
     if not directory.is_dir():
         raise BundleIntegrityError(f"找不到研究包目錄：{directory}")
@@ -205,4 +226,35 @@ def verify_bundle(directory: Path) -> BundleManifest:
                 f"{item.relative_path} 大小不符（{path.stat().st_size} ≠ {item.size}）")
         if _sha256(path) != item.sha256:
             raise BundleIntegrityError(f"{item.relative_path} 的 SHA-256 不符")
+    extra_warnings = verification_warnings(manifest)
+    if extra_warnings and strict:
+        raise BundleIntegrityError("；".join(extra_warnings))
+    if extra_warnings:
+        return replace(manifest, warnings=manifest.warnings + extra_warnings)
     return manifest
+
+
+def verification_warnings(manifest: BundleManifest) -> tuple[str, ...]:
+    """Advisory findings about the P3 provenance fields (exact strings).
+
+    Bundles written before P3 legitimately lack ``environment`` and
+    ``data_snapshot``: returning warnings keeps them readable, while
+    ``strict`` verification can still refuse them.
+    """
+    findings: list[str] = []
+    if not manifest.git_commit:
+        findings.append("git_commit 是空字串（無法追溯程式版本）")
+    elif manifest.git_commit == "unknown":
+        git = manifest.environment.get("git") or {}
+        reason = str(git.get("reason") or "原因未記錄")
+        findings.append(f"git_commit 不可用：回退為 \"unknown\"（{reason}）")
+    if not manifest.environment:
+        findings.append("manifest 沒有 environment（P3 之前的舊研究包）")
+    else:
+        for key in ("python_version", "tk_version", "fa_version"):
+            if not manifest.environment.get(key):
+                findings.append(f"environment 缺 {key}")
+    if not manifest.data_snapshot:
+        findings.append(
+            "manifest 沒有 data_snapshot（P3 之前的舊研究包；無法驗證資料引用）")
+    return tuple(findings)

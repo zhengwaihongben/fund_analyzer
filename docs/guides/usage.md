@@ -52,3 +52,29 @@ python fund_analyzer.py 000369 --qdii-backtest
 
 Strategy backtests, stored-report rendering and data maintenance have their own
 scripts — see [Strategy backtesting](#strategy-backtesting).
+
+## Research bundle verification (P3)
+
+Exported research bundles (`experiment_<id>` / `validation_<id>` directories or
+`.zip` files) can be verified from the command line or the GUI:
+
+```bash
+python scripts/verify_research_bundle.py output/research/bundles/experiment_<id>.zip
+python scripts/verify_research_bundle.py <bundle> --database data/database/fund_analyzer.db
+python scripts/verify_research_bundle.py <bundle> --json --strict
+```
+
+- Exit codes: `0` verified (warnings are printed, not fatal), `1` a file hash or
+  `data_snapshot` mismatch, `2` bad arguments or an I/O error.
+- With `--database` the verifier rebuilds the price/FX slices for the window the
+  manifest records and compares every row count and SHA-256; without it only the
+  file hashes and provenance are checked.
+- `--strict` turns provenance warnings (unavailable `git_commit`, missing
+  `environment`/`data_snapshot`) into failures. Leave it off for bundles written
+  before P3.
+- GUI: **報告與歷史** tab → **驗證研究包**, pick a directory or zip, then **驗證**.
+
+Since P3 the manifest also records `environment` (Python/Tk/fa versions, package
+versions, git commit plus the reason it is unavailable) and `data_snapshot`
+(schema version, window, per-table and per-series row counts, first/last dates
+and SHA-256, plus the rebuild SQL). It never embeds price or FX rows.

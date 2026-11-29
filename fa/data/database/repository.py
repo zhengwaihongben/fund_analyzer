@@ -2296,6 +2296,39 @@ class Repository:
             result.append(bucket)
         return result
 
+    # -- P3: raw rows for the research-bundle data snapshot ------------------
+    def snapshot_price_rows(
+        self, *, start: date, end: date
+    ) -> list[tuple[str, str, str, float, float | None]]:
+        """Raw price rows in the window, in canonical (ticker, date, type) order.
+
+        Read-only: this is the data behind a research bundle's ``data_snapshot``
+        digest, so the column set and ORDER BY must stay identical to the
+        rebuild SQL the manifest records.
+        """
+        sql = (
+            "SELECT ticker, price_date, price_type, close, adj_close "
+            "FROM market_prices WHERE price_date >= ? AND price_date <= ? "
+            "ORDER BY ticker, price_date, price_type"
+        )
+        return [
+            (str(row[0]), str(row[1]), str(row[2]), float(row[3]),
+             None if row[4] is None else float(row[4]))
+            for row in self._conn.execute(sql, (start.isoformat(), end.isoformat()))
+        ]
+
+    def snapshot_fx_rows(self, *, start: date, end: date) -> list[tuple[str, str, float]]:
+        """Raw FX rows in the window, in canonical (currency, date) order."""
+        sql = (
+            "SELECT currency, rate_date, rate FROM fx_rates "
+            "WHERE rate_date >= ? AND rate_date <= ? "
+            "ORDER BY currency, rate_date"
+        )
+        return [
+            (str(row[0]), str(row[1]), float(row[2]))
+            for row in self._conn.execute(sql, (start.isoformat(), end.isoformat()))
+        ]
+
     # -- G3: research experiments -------------------------------------
     def create_experiment(self, *, experiment_id: str, name: str,
                           objective: str, base_strategy_id: str,

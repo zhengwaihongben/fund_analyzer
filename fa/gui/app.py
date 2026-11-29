@@ -114,6 +114,7 @@ class FundAnalyzerGUI:
         self._qdii_window = None
         self._qdii_estimate = None
         self._backtest_window = None
+        self._bundle_verify_window = None
 
         # 生命週期：shutdown() 之後所有 after() 定時器都不再重新排隊
         self._history_loaded = False
@@ -136,6 +137,7 @@ class FundAnalyzerGUI:
         self.history_worker = WorkerBridge(root)
         self._history_rows = []
         self.windows.register("post_market", self._make_post_market_window)
+        self.windows.register("bundle_verify", self._make_bundle_verify_window)
 
     # --------------------------------------------------------
     # UI 佈局
@@ -576,6 +578,8 @@ class FundAnalyzerGUI:
                    command=self.open_data_management_window).pack(anchor="w", pady=(6, 0))
         ttk.Button(card, text="開啟策略驗證",
                    command=self.open_validation_window).pack(anchor="w", pady=(6, 0))
+        ttk.Button(card, text="驗證研究包",
+                   command=self.open_bundle_verify_window).pack(anchor="w", pady=(6, 0))
 
     # ---- QDII 估算頁籤 -------------------------------------------------
     def _build_backtest_tab(self, parent: ttk.Frame):
@@ -771,6 +775,24 @@ class FundAnalyzerGUI:
     def open_validation_window(self):
         self.windows.register("validation", self._make_validation_window)
         self.windows.open("validation")
+
+    def _make_bundle_verify_window(self, parent, **kwargs):
+        from fa.gui.bundle_verify_window import BundleVerifyWindow
+
+        window = BundleVerifyWindow(parent, on_close=self._on_bundle_verify_closed)
+        self._bundle_verify_window = window
+        return window
+
+    def _on_bundle_verify_closed(self):
+        self._bundle_verify_window = None
+        try:
+            self.windows.remove("bundle_verify")
+        except Exception:
+            pass
+
+    def open_bundle_verify_window(self):
+        self.windows.register("bundle_verify", self._make_bundle_verify_window)
+        self.windows.open("bundle_verify")
 
     def _make_post_market_window(self, parent, *, fund_code, output_dir):
         from fa.gui.post_market import PostMarketWindow
