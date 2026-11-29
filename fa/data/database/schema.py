@@ -603,6 +603,12 @@ CREATE INDEX IF NOT EXISTS idx_validation_folds_status
 #: v12 — QDII-D1: same-quarter revisions, real disclosure dates, scope and
 #: asset mapping.  ``holdings_snapshots`` stays the per-quarter head; history
 #: lives in ``holdings_snapshot_revisions``.
+#:
+#: Pre-release amendment (ruling D-A): v12 is still unreleased — the production
+#: database remains on schema 11 and no v12 database exists outside throwaway
+#: test copies — so D2 may extend this DDL in place instead of adding a v13
+#: migration.  Once a v12 database holds data that cannot be rebuilt, the DDL
+#: must be frozen and any further change needs a new ``MIGRATION_013``.
 MIGRATION_012_COLUMNS: dict[str, dict[str, str]] = {
     "holdings_snapshots": {
         "disclosure_date_type": "TEXT NOT NULL DEFAULT 'unknown'",

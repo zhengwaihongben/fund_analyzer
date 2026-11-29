@@ -99,9 +99,21 @@ without writing anything.
 
 `scripts/audit_qdii_data_quality.py` is the wide report: metadata (bytes,
 sha256, schema version, integrity, foreign keys, journal mode), table counts,
-coverage, gaps, freshness, revision/orphan checks, estimation inputs, offline
-provider health and — only with `--check-conflicts` — vendor disagreements.
-The database is always opened with `mode=ro`; there is no write mode.
+coverage, gaps, freshness, revision/orphan checks, raw payload provenance,
+estimation inputs, offline provider health and — only with `--check-conflicts` —
+vendor disagreements. The database is always opened with `mode=ro`; there is no
+write mode.
+
+Raw payload provenance (QD2-F1): every holdings revision is checked for a
+64-char lowercase hex `raw_payload_hash` and an existing `raw_payload_path`
+(resolved against the repo root). Problem codes are fixed —
+`raw_hash_invalid`, `raw_missing`, and the informational `raw_absent` when both
+fields are empty (legacy v12 backfill). The two hard codes make both
+`audit_qdii_holdings.py` and `audit_qdii_data_quality.py` exit non-zero.
+The markdown report always carries the `## Provenance`, `## Coverage`,
+`## Provider health` and `## Conflicts` sections, and the revisions section
+lists the fixed orphan codes `orphan-revision-no-assets` and
+`head-revision-missing` instead of bare counts.
 
 `scripts/check_price_fx_gaps.py` is the narrow gate for CI: per series it
 reports missing sessions and prints `GAPS: OK` or `GAPS: N ISSUE(S)`.  Warnings

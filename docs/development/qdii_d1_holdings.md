@@ -109,7 +109,16 @@ fetched_at／available_at／raw payload），不再落回預設值（QD1-F1）�
 原始 payload 存檔（`scripts/import_qdii_holdings.py`）：檔案寫到
 `data/qdii_raw/<fund>/<quarter>_<UTC>.json`（`.gitignore` 已排除），DB 只存
 sha256 與相對於 repo root 的 POSIX 路徑；檔案上限 2 MB，超過只存 hash。檔案
-遺失時稽核回報 `raw_missing`，不靜默略過。
+遺失時稽核回報 `raw_missing`，不靜默略過。兩支稽核腳本
+（`audit_qdii_holdings.py`、`audit_qdii_data_quality.py`）對每筆 revision
+檢查 `raw_payload_hash` 與 `raw_payload_path`，固定 reason code：
+
+- `raw_hash_invalid`：hash 非空但不是 64 位小寫 hex（舊版把路徑寫進 hash 欄的
+  遺留資料）；
+- `raw_missing`：path 非空但檔案不存在（相對 repo root 解析）；
+- `raw_absent`：兩欄皆空（v12 回填的舊列，無原始檔可考；僅供資訊，不算失敗）。
+
+前兩者會讓兩支稽核都回傳非 0。
 
 ## 5. PIT 四態與嚴格模式
 

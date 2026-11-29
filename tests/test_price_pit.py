@@ -847,5 +847,30 @@ class PriceDateWindowTests(PriceTestCase):
         self.assertEqual(visible_now, window[2:5])
 
 
+class PriceProviderAttributionTests(PriceTestCase):
+    """D2-06: the pipeline reports which provider/symbol produced a series."""
+
+    def test_provider_is_recorded_for_a_normal_fetch(self) -> None:
+        days = _trading_days(START, START + timedelta(days=2))
+        provider = FakeProvider(PriceFetch(
+            ticker="LLY", market="US", currency="USD",
+            bars=[_bar(day, 100.0) for day in days]))
+        outcome = self.run_update(PriceRequest(["LLY"], START, END), provider)
+        self.assertEqual(outcome.providers, {"LLY": "yahoo"})
+        self.assertEqual(outcome.fallback, {})
+
+    def test_symbol_fallback_is_recorded(self) -> None:
+        days = _trading_days(START, START + timedelta(days=2))
+        provider = FakeProvider(PriceFetch(
+            ticker="LLY", market="US", currency="USD",
+            bars=[_bar(day, 100.0) for day in days],
+            fallback_used=True,
+            fallback_reason="symbol-fallback:LLY->LLY.US"))
+        outcome = self.run_update(PriceRequest(["LLY"], START, END), provider)
+        self.assertEqual(outcome.providers, {"LLY": "yahoo"})
+        self.assertEqual(outcome.fallback,
+                         {"LLY": "symbol-fallback:LLY->LLY.US"})
+
+
 if __name__ == "__main__":
     unittest.main()

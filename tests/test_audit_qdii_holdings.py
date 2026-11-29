@@ -92,5 +92,60 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(entry["pit_status"], "verified-safe")
 
 
+class RawProvenanceTests(unittest.TestCase):
+    """QD2-F1: raw payload hash/path must be audited, not just counted."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.database = Path(self._tmp.name) / "x.db"
+        connect(self.database).close()
+        self.repository = Repository(self.database)
+        self.module = _load()
+        self.repository.save_snapshot_revision(_revision("observed"))
+
+    def tearDown(self) -> None:
+        self.repository.close()
+        self._tmp.cleanup()
+
+    def _run(self, *extra: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = self.module.main(["--database", str(self.database), *extra])
+        return code, out.getvalue(), err.getvalue()
+
+    def _corrupt(self, hash_value: str, path_value: str) -> None:
+        self.repository._conn.execute(
+            "UPDATE holdings_snapshot_revisions SET raw_payload_hash = ?, "
+            "raw_payload_path = ?",
+            (hash_value, path_value),
+        )
+        self.repository._conn.commit()
+
+    def test_absent_hash_and_path_is_informational(self) -> None:
+        code, out, err = self._run()
+        self.assertEqual(code, 0)
+        self.assertIn("raw_absent", out)
+        self.assertNotIn("raw_hash_invalid", out)
+        self.assertNotIn("raw_missing", out)
+        self.assertEqual(err, "")
+
+    def test_invalid_hash_and_missing_path_fail_the_audit(self) -> None:
+        self._corrupt("deadbeef", "data/qdii_raw/017436/does_not_exist.json")
+        code, out, err = self._run()
+        self.assertEqual(code, 1)
+        self.assertIn("raw_hash_invalid", out)
+        self.assertIn("raw_missing", out)
+        self.assertIn("AUDIT: FAILED", err)
+
+    def test_valid_hash_and_existing_path_pass(self) -> None:
+        payload = Path(self._tmp.name) / "payload.json"
+        payload.write_text("{}", encoding="utf-8")
+        self._corrupt("a" * 64, str(payload))
+        code, out, _ = self._run()
+        self.assertEqual(code, 0)
+        self.assertNotIn("raw_hash_invalid", out)
+        self.assertNotIn("raw_missing", out)
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

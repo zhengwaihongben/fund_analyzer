@@ -659,5 +659,37 @@ class FxPipelineFailureReportingTests(PipelineTestCase):
         self.assertNotIn("provider-duplicate-date", kinds)
 
 
+class FxDirectionTests(PipelineTestCase):
+    """D2-08: the pipeline surfaces the provider's direction verdict."""
+
+    def test_ok_direction_is_recorded(self):
+        fetch = FxFetch(
+            currency="USD", symbol="USDCNY=X",
+            bars=[_bar(day, 6.66) for day in
+                  (date(2026, 1, 5), date(2026, 1, 6))],
+            direction_status="ok",
+        )
+        outcome = self.run_update(
+            FxRequest(["USD"], date(2026, 1, 5), date(2026, 1, 6)),
+            FakeProvider({"USD": fetch}),
+        )
+        self.assertEqual(outcome.direction, {"USD": "ok"})
+        self.assertIn("USD", outcome.series)
+
+    def test_reciprocal_direction_is_recorded_and_skipped(self):
+        fetch = FxFetch(
+            currency="USD", symbol="USDCNY=X",
+            error="fx-direction-reciprocal: 1/USD rate looks inverted",
+            bars=[], direction_status="reciprocal",
+        )
+        outcome = self.run_update(
+            FxRequest(["USD"], date(2026, 1, 5), date(2026, 1, 6)),
+            FakeProvider({"USD": fetch}),
+        )
+        self.assertEqual(outcome.direction, {"USD": "reciprocal"})
+        self.assertIn("USD", outcome.skipped)
+        self.assertNotIn("USD", outcome.series)
+
+
 if __name__ == "__main__":
     unittest.main()

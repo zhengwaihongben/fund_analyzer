@@ -284,3 +284,17 @@ G0–G6 的已知限制集中在此，來源是各批證據文件的「已知限
 - D2-08 FX direction validation (CNY per unit); reciprocal series rejected.
 - D2-10 revision reason vocabulary plus per-reason summaries.
 - D2-11/D2-12 read-only audit and gap CLIs; D2-13 tests and this batch's docs.
+
+## QDII-D2 修正：raw provenance 與孤兒 reason code (2026-11-29)
+
+- `audit_qdii_holdings.py`／`audit_qdii_data_quality.py` 對每筆 revision 檢查
+  `raw_payload_hash`（須 64 位小寫 hex）與 `raw_payload_path`（檔案須存在），
+  固定 code：`raw_hash_invalid`、`raw_missing`、資訊性的 `raw_absent`；前兩者
+  讓兩支稽核回非 0。
+- `audit_qdii_data_quality.py` 的 revision 問題改用固定 code
+  `orphan-revision-no-assets`／`head-revision-missing`，`--markdown` 補
+  Provenance／Coverage／Provider health／Conflicts 節。
+- `MIGRATION_012` 註記 pre-release amendment（裁決 D-A）：正式庫仍 schema 11、
+  本機無不可重建 v12 庫，故就地擴充 DDL 不升 v13。
+- 回歸測試補上 `outcome.direction`（FX 正／反向）與
+  `outcome.providers`／`outcome.fallback`（價格正常／symbol fallback）。

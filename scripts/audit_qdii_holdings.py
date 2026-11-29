@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sqlite3
 import sys
 from datetime import date
@@ -21,8 +22,46 @@ sys.path.insert(0, str(ROOT))
 from fa.data.database.repository import Repository  # noqa: E402
 from fa.data.qdii_pit import resolve_pit_status  # noqa: E402
 
+RAW_HASH_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+RAW_HASH_INVALID = "raw_hash_invalid"
+RAW_MISSING = "raw_missing"
+RAW_ABSENT = "raw_absent"
+RAW_ERROR_CODES = frozenset({RAW_HASH_INVALID, RAW_MISSING})
 
-def _rows(database: Path, *, read_only: bool) -> list[dict]:
+
+def _provenance_issues(conn: sqlite3.Connection) -> list[dict]:
+    """Check raw payload hash/path for every holdings revision (QD2-F1).
+
+    ``raw_hash_invalid``: the stored hash is not 64 lowercase hex chars.
+    ``raw_missing``: the stored path does not resolve to a file.
+    ``raw_absent``: both fields are empty (legacy backfill) - informational.
+    """
+    issues: list[dict] = []
+    rows = conn.execute(
+        "SELECT revision_id, fund_code, quarter, raw_payload_hash, raw_payload_path "
+        "FROM holdings_snapshot_revisions ORDER BY fund_code, quarter, revision_no"
+    ).fetchall()
+    for row in rows:
+        hash_value = (row["raw_payload_hash"] or "").strip()
+        path_value = (row["raw_payload_path"] or "").strip()
+        base = {"revision_id": row["revision_id"],
+                "fund_code": row["fund_code"], "quarter": row["quarter"]}
+        if not hash_value and not path_value:
+            issues.append({**base, "code": RAW_ABSENT, "detail": ""})
+            continue
+        if hash_value and not RAW_HASH_PATTERN.fullmatch(hash_value):
+            issues.append({**base, "code": RAW_HASH_INVALID,
+                           "detail": f"raw_payload_hash={hash_value!r}"})
+        if path_value:
+            candidate = Path(path_value)
+            resolved = candidate if candidate.is_absolute() else ROOT / candidate
+            if not resolved.is_file():
+                issues.append({**base, "code": RAW_MISSING,
+                               "detail": f"raw_payload_path={path_value}"})
+    return issues
+
+
+def _rows(database: Path, *, read_only: bool) -> tuple[list[dict], list[dict]]:
     repository = Repository(database, read_only=read_only)
     try:
         conn = repository._conn  # read-only facade: the audit owns no writes
@@ -53,7 +92,7 @@ def _rows(database: Path, *, read_only: bool) -> list[dict]:
                 "total_reported_weight": round(latest.total_reported_weight, 6),
                 "pit_status": status.value,
             })
-        return out
+        return out, _provenance_issues(conn)
     finally:
         repository.close()
 
@@ -70,14 +109,19 @@ def main(argv: list[str] | None = None) -> int:
         print(f"錯誤：找不到資料庫：{database}", file=sys.stderr)
         return 2
     try:
-        entries = _rows(database, read_only=True)
+        entries, provenance = _rows(database, read_only=True)
     except Exception as exc:  # noqa: BLE001 - one clear line
         print(f"錯誤：{type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     if args.json:
-        print(json.dumps({"ok": True, "entries": entries},
+        print(json.dumps({"ok": True, "entries": entries,
+                          "provenance_issues": provenance},
                          ensure_ascii=False, indent=2))
     else:
+        for issue in provenance:
+            print(
+                f"RAW {issue['code']} {issue['fund_code']} {issue['quarter']} "
+                f"revision_id={issue['revision_id']} {issue['detail']}".rstrip())
         for entry in entries:
             print(
                 f"{entry['fund_code']} {entry['quarter']} "
@@ -89,6 +133,12 @@ def main(argv: list[str] | None = None) -> int:
                 f"pit_status={entry['pit_status']}")
         if not entries:
             print("AUDIT: 沒有 revision")
+    raw_errors = [issue for issue in provenance
+                  if issue["code"] in RAW_ERROR_CODES]
+    if raw_errors:
+        print(f"AUDIT: FAILED（{len(raw_errors)} 個 raw payload 問題）",
+              file=sys.stderr)
+        return 1
     risky = [entry for entry in entries
              if any(kind in ("estimated", "unknown")
                     for kind in entry["disclosure_date_types"])]

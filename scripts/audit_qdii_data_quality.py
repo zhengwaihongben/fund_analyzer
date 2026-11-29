@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sqlite3
 import sys
 from datetime import date
@@ -28,6 +29,13 @@ from fa.data.quality_checks import STALE_UNKNOWN, series_freshness  # noqa: E402
 from fa.utils.calendars import calendar_for, get_calendar  # noqa: E402
 
 DEFAULT_DATABASE = ROOT / "data" / "database" / "fund_analyzer.db"
+RAW_HASH_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+RAW_HASH_INVALID = "raw_hash_invalid"
+RAW_MISSING = "raw_missing"
+RAW_ABSENT = "raw_absent"
+RAW_ERROR_CODES = frozenset({RAW_HASH_INVALID, RAW_MISSING})
+ORPHAN_REVISION = "orphan-revision-no-assets"
+HEAD_MISSING = "head-revision-missing"
 COUNT_TABLES = (
     "funds", "assets", "holdings_snapshots", "holdings_snapshot_revisions",
     "holdings", "market_prices", "fx_rates", "official_nav", "data_update_runs",
@@ -175,8 +183,37 @@ def _revisions(conn: sqlite3.Connection) -> dict[str, Any]:
         "holdings_revision_assets": scalar("SELECT COUNT(*) FROM holdings_revision_assets"),
         "legacy_orphan_revisions": orphan_revisions,
         "head_missing_revision": missing_head,
+        "issues": [
+            {"code": ORPHAN_REVISION, "count": orphan_revisions},
+            {"code": HEAD_MISSING, "count": missing_head},
+        ],
         "reasons": {key: value for item in reasons for key, value in item.items()},
     }
+
+
+def _provenance(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Raw payload hash/path checks per holdings revision (QD2-F1)."""
+    out: list[dict[str, Any]] = []
+    for row in conn.execute(
+            "SELECT revision_id, fund_code, quarter, raw_payload_hash, raw_payload_path "
+            "FROM holdings_snapshot_revisions ORDER BY fund_code, quarter, revision_no"):
+        hash_value = (row["raw_payload_hash"] or "").strip()
+        path_value = (row["raw_payload_path"] or "").strip()
+        base = {"revision_id": row["revision_id"],
+                "fund_code": row["fund_code"], "quarter": row["quarter"]}
+        if not hash_value and not path_value:
+            out.append({**base, "code": RAW_ABSENT, "detail": ""})
+            continue
+        if hash_value and not RAW_HASH_PATTERN.fullmatch(hash_value):
+            out.append({**base, "code": RAW_HASH_INVALID,
+                        "detail": f"raw_payload_hash={hash_value!r}"})
+        if path_value:
+            candidate = Path(path_value)
+            resolved = candidate if candidate.is_absolute() else ROOT / candidate
+            if not resolved.is_file():
+                out.append({**base, "code": RAW_MISSING,
+                            "detail": f"raw_payload_path={path_value}"})
+    return out
 
 
 def _inputs(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -273,6 +310,7 @@ def build_report(path: Path, *, start: date | None = None, end: date | None = No
             "gaps": _gap_rows(conn, start=start, end=end, as_of=as_of),
             "freshness": _freshness(conn, as_of=as_of),
             "revisions": _revisions(conn),
+            "provenance": _provenance(conn),
             "inputs": _inputs(conn),
             "provider_health": {
                 "price": provider_health("price", database=path),
@@ -288,6 +326,8 @@ def build_report(path: Path, *, start: date | None = None, end: date | None = No
         "frontier_unknown": unknown,
         "gaps": len(report["gaps"]),
         "conflicts": len(report["conflicts"]),
+        "provenance_issues": len([issue for issue in report["provenance"]
+                                  if issue["code"] in RAW_ERROR_CODES]),
     }
     return report
 
@@ -319,6 +359,33 @@ def _markdown(report: dict[str, Any]) -> str:
     lines += ["", "## Revisions", "",
               f"- orphan revisions: {report['revisions']['legacy_orphan_revisions']}",
               f"- head missing revision: {report['revisions']['head_missing_revision']}"]
+    for issue in report["revisions"].get("issues", []):
+        lines.append(f"- reason code `{issue['code']}`: {issue['count']}")
+    lines += ["", "## Provenance", ""]
+    if not report.get("provenance"):
+        lines.append("- none")
+    for issue in report.get("provenance", []):
+        lines.append(f"- `{issue['code']}` {issue['fund_code']} {issue['quarter']} "
+                     f"revision_id={issue['revision_id']} {issue['detail']}".rstrip())
+    lines += ["", "## Coverage", ""]
+    for scope in ("price", "fx"):
+        rows = report["coverage"].get(scope, [])
+        if not rows:
+            lines.append(f"- {scope}: none")
+        for row in rows:
+            lines.append(f"- {scope} {row['key']} rows={row['rows']} "
+                         f"last_date={row.get('last_date')}")
+    lines += ["", "## Provider health", ""]
+    for kind in ("price", "fx"):
+        health = report["provider_health"].get(kind, {})
+        lines.append(f"- {kind}: status={health.get('status')} "
+                     f"last_success_at={health.get('last_success_at')} "
+                     f"error_kind={health.get('error_kind')}")
+    lines += ["", "## Conflicts", ""]
+    if not report["conflicts"]:
+        lines.append("- none")
+    for conflict in report["conflicts"]:
+        lines.append(f"- {conflict}")
     lines += ["", "## Inputs", ""]
     lines += [f"- {key}: {value}" for key, value in report["inputs"].items()]
     return "\n".join(lines) + "\n"
@@ -363,10 +430,21 @@ def main(argv: list[str] | None = None) -> int:
         print("counts: " + " ".join(f"{k}={v}" for k, v in report["counts"].items()))
         print(f"gaps={report['summary']['gaps']} "
               f"freshness_unknown={report['summary']['frontier_unknown']} "
-              f"conflicts={report['summary']['conflicts']}")
+              f"conflicts={report['summary']['conflicts']} "
+              f"provenance_issues={report['summary']['provenance_issues']}")
+        for issue in report["provenance"]:
+            print(f"  RAW {issue['code']} {issue['fund_code']} {issue['quarter']} "
+                  f"revision_id={issue['revision_id']} {issue['detail']}".rstrip())
         for row in report["freshness"]:
             print(f"  {row['scope']} {row['key']}: {row['status']} "
                   f"lag={row['lag_sessions']} {row['reason']}")
+        for issue in report["revisions"].get("issues", []):
+            if issue["count"]:
+                print(f"  REVISION {issue['code']}={issue['count']}")
+    if report["summary"]["provenance_issues"]:
+        print(f"AUDIT: FAILED（{report['summary']['provenance_issues']} 個 raw payload 問題）",
+              file=sys.stderr)
+        return 1
     return 0
 
 
