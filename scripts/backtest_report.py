@@ -34,6 +34,10 @@ from fa.backtesting import (  # noqa: E402
     run_backtest,
 )
 from fa.data.database.repository import Repository  # noqa: E402
+from fa.data.database.guard import (  # noqa: E402
+    ProductionDatabaseError,
+    require_writable,
+)
 from fa.reporting.backtest_report import render  # noqa: E402
 
 DEFAULT_DB = ROOT / "data" / "database" / "fund_analyzer.db"
@@ -114,12 +118,22 @@ def main(argv: list[str] | None = None) -> int:
     run_parser = sub.add_parser("run", help="run a specification and store the result")
     run_parser.add_argument("--spec", type=Path, required=True)
     run_parser.add_argument("--force", action="store_true")
+    run_parser.add_argument("--allow-production", action="store_true",
+                            help="允許寫入正式資料庫（預設拒絕）")
     list_parser = sub.add_parser("list", help="list stored runs")
     list_parser.add_argument("--limit", type=int, default=20)
     show_parser = sub.add_parser("show", help="render a stored run as Markdown")
     show_parser.add_argument("run_id")
     show_parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args(argv)
+
+    if args.command == "run":
+        try:
+            require_writable(args.db, allow_production=args.allow_production,
+                             tool="backtest_report run")
+        except ProductionDatabaseError as exc:
+            print(f"錯誤：{exc}", file=sys.stderr)
+            return 2
 
     if args.command == "list":
         rows = list_runs(args.db, args.limit)

@@ -27,6 +27,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from fa.application import data_management as service  # noqa: E402
+from fa.data.database.guard import (  # noqa: E402
+    ProductionDatabaseError,
+    require_writable,
+)
 
 EXPECTED_SOURCE_SHA = "e713fb44ffad9d05b39a5401e97ba371c2f51d33ab5622c993c18283b4e94013"
 COUNT_TABLES = (
@@ -390,6 +394,12 @@ def _load_manifest(backup: Path) -> dict:
 
 
 def command_apply(args) -> int:
+    try:
+        require_writable(args.db, allow_production=getattr(args, "allow_production", False),
+                         tool="p2_a2_backfill apply")
+    except ProductionDatabaseError as exc:
+        print(f"refused: {exc}")
+        return 2
     if not args.i_have_authorisation:
         print("refused: production write requires --i-have-authorisation")
         return 2
@@ -449,6 +459,12 @@ def command_apply(args) -> int:
 
 
 def command_restore(args) -> int:
+    try:
+        require_writable(args.db, allow_production=getattr(args, "allow_production", False),
+                         tool="p2_a2_backfill restore")
+    except ProductionDatabaseError as exc:
+        print(f"refused: {exc}")
+        return 2
     database = Path(args.db).resolve()
     backup = Path(args.backup).resolve()
     manifest = _load_manifest(backup)
@@ -541,11 +557,15 @@ def main() -> int:
     apply.add_argument("--window", default=DEFAULT_WINDOW)
     apply.add_argument("--currencies", default=DEFAULT_CURRENCIES)
     apply.add_argument("--i-have-authorisation", action="store_true")
+    apply.add_argument("--allow-production", action="store_true",
+                       help="允許寫入正式資料庫（預設拒絕）")
     apply.set_defaults(func=command_apply)
 
     restore = sub.add_parser("restore")
     restore.add_argument("--db", default="data/database/fund_analyzer.db")
     restore.add_argument("--backup", required=True)
+    restore.add_argument("--allow-production", action="store_true",
+                         help="允許寫入正式資料庫（預設拒絕）")
     restore.set_defaults(func=command_restore)
 
     verify = sub.add_parser("verify")

@@ -24,6 +24,10 @@ from fa.application.database_admin import (  # noqa: E402
     plan_upgrade,
     upgrade_database,
 )
+from fa.data.database.guard import (  # noqa: E402
+    ProductionDatabaseError,
+    require_writable,
+)
 
 
 def _parse(argv: list[str] | None = None) -> argparse.Namespace:
@@ -36,6 +40,8 @@ def _parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--backup-dir", default=None, help="備份目錄（預設與資料庫同層）")
     parser.add_argument("--keep-backups", type=int, default=3,
                         help="保留最近 N 份備份（預設 3；0 = 不清理）")
+    parser.add_argument("--allow-production", action="store_true",
+                        help="允許寫入正式資料庫（--dry-run 不需要）")
     return parser.parse_args(argv)
 
 
@@ -55,6 +61,13 @@ def _backup_sidecar_count(backup: Path) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse(argv)
+    if not args.dry_run:
+        try:
+            require_writable(args.database, allow_production=args.allow_production,
+                             tool="upgrade_database")
+        except ProductionDatabaseError as exc:
+            print(f"錯誤：{exc}")
+            return 2
     try:
         plan = plan_upgrade(args.database)
         target = args.to if args.to is not None else plan.target

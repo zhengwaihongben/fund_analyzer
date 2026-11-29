@@ -41,6 +41,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from fa.data.database.repository import Repository  # noqa: E402
+from fa.data.database.guard import (  # noqa: E402
+    ProductionDatabaseError,
+    require_writable,
+)
 from fa.data.fx_pipeline import FxRequest, update_fx  # noqa: E402
 from fa.data.price_pipeline import PriceRequest, update_prices  # noqa: E402
 
@@ -84,6 +88,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=ROOT / "data" / "database" / "fund_analyzer.db",
         help="SQLite database to write into",
     )
+    parser.add_argument(
+        "--allow-production",
+        action="store_true",
+        help="允許寫入正式資料庫（預設拒絕；探測與測試請用複本）",
+    )
     return parser.parse_args(argv)
 
 
@@ -100,6 +109,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     end = args.end or date.today()
     start = end - timedelta(days=365 * args.years + args.years // 4)
+    try:
+        require_writable(args.database, allow_production=args.allow_production,
+                         tool="ingest_market_data")
+    except ProductionDatabaseError as exc:
+        print(f"錯誤：{exc}", file=sys.stderr)
+        return 2
     args.database.parent.mkdir(parents=True, exist_ok=True)
     repository = Repository(args.database)
     requested = list(dict.fromkeys([*tickers, *benchmarks]))

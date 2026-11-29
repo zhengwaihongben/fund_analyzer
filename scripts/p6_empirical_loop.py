@@ -45,6 +45,10 @@ from fa.application import strategies as strategies_service  # noqa: E402
 from fa.application import validation as validation_service  # noqa: E402
 from fa.backtesting.models import (Instrument, RebalanceFrequency,  # noqa: E402
                                    RebalanceRule, StrategySpec, Weighting)
+from fa.data.database.guard import (  # noqa: E402
+    ProductionDatabaseError,
+    require_writable,
+)
 
 DEFAULT_DB = ROOT / "data" / "database" / "fund_analyzer.db"
 BACKUP_ROOT = ROOT / "data" / "database" / "backups"
@@ -472,7 +476,9 @@ def _atomic_copy(source: Path, target: Path) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def restore(db: Path, backup_path: Path) -> str:
+def restore(db: Path, backup_path: Path, *, allow_production: bool = False) -> str:
+    require_writable(db, allow_production=allow_production,
+                     tool="p6_empirical_loop restore")
     db = db.resolve()
     directory, _ = _resolve_backup(backup_path)
     manifest = load_manifest(directory)
@@ -630,7 +636,9 @@ def verify(db: Path, *, bundle_dir: Path | None = None) -> dict[str, Any]:
 
 # -- apply --------------------------------------------------------------------
 def apply(db: Path, backup_path: Path, *, i_have_authorisation: bool,
-          bundle_dir: Path | None = None) -> dict[str, Any]:
+          bundle_dir: Path | None = None, allow_production: bool = False) -> dict[str, Any]:
+    require_writable(db, allow_production=allow_production,
+                     tool="p6_empirical_loop apply")
     if not i_have_authorisation:
         print("APPLY: refused — 需要 --i-have-authorisation")
         raise SystemExit(2)
@@ -699,11 +707,15 @@ def main(argv: list[str] | None = None) -> int:
     apply_parser.add_argument("--db", type=_path, default=DEFAULT_DB)
     apply_parser.add_argument("--backup", type=_path, required=True)
     apply_parser.add_argument("--i-have-authorisation", action="store_true")
+    apply_parser.add_argument("--allow-production", action="store_true",
+                              help="允許寫入正式資料庫（預設拒絕）")
     apply_parser.add_argument("--bundles", type=_path, default=None)
 
     restore_parser = subparsers.add_parser("restore", help="restore from the manifest")
     restore_parser.add_argument("--db", type=_path, default=DEFAULT_DB)
     restore_parser.add_argument("--backup", type=_path, required=True)
+    restore_parser.add_argument("--allow-production", action="store_true",
+                                help="允許寫入正式資料庫（預設拒絕）")
 
     verify_parser = subparsers.add_parser("verify", help="re-check the production database")
     verify_parser.add_argument("--db", type=_path, default=DEFAULT_DB)
@@ -720,11 +732,15 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "apply":
             apply(args.db, args.backup,
                   i_have_authorisation=args.i_have_authorisation,
-                  bundle_dir=args.bundles)
+                  bundle_dir=args.bundles,
+                  allow_production=args.allow_production)
         elif args.command == "restore":
-            restore(args.db, args.backup)
+            restore(args.db, args.backup, allow_production=args.allow_production)
         elif args.command == "verify":
             verify(args.db, bundle_dir=args.bundles)
+    except ProductionDatabaseError as exc:
+        print(f"錯誤：{exc}", file=sys.stderr)
+        return 2
     except StageError as exc:
         print(f"{exc}", file=sys.stderr)
         return 1

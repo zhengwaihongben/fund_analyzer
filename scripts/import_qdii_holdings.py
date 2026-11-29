@@ -39,6 +39,10 @@ from fa.data.database.holdings_history import (  # noqa: E402
     revision_id_for,
 )
 from fa.data.database.repository import Repository  # noqa: E402
+from fa.data.database.guard import (  # noqa: E402
+    ProductionDatabaseError,
+    require_writable,
+)
 from fa.models.asset import Asset, AssetType  # noqa: E402
 
 RAW_ROOT = ROOT / "data" / "qdii_raw"
@@ -158,12 +162,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--scope", default=SCOPE_UNKNOWN, choices=SCOPES)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--allow-production", action="store_true",
+                        help="允許寫入正式資料庫（預設拒絕）")
     args = parser.parse_args(argv)
 
     if not args.dry_run and not args.apply:
         print("錯誤：請指定 --apply 或 --dry-run", file=sys.stderr)
         return 2
     try:
+        require_writable(args.database, allow_production=args.allow_production,
+                         tool="import_qdii_holdings")
         database = Path(args.database)
         if not database.exists():
             raise ImportError_(f"找不到資料庫：{database}")
@@ -227,6 +235,9 @@ def main(argv: list[str] | None = None) -> int:
               f"quarter={quarter} scope={args.scope}")
         return 0
     except ImportError_ as exc:
+        print(f"錯誤：{exc}", file=sys.stderr)
+        return 2
+    except ProductionDatabaseError as exc:
         print(f"錯誤：{exc}", file=sys.stderr)
         return 2
     except Exception as exc:  # noqa: BLE001 - one clear line, exit 2

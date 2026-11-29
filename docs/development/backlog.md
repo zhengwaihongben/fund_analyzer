@@ -214,3 +214,20 @@ G0–G6 的已知限制集中在此，來源是各批證據文件的「已知限
 - 文件：`docs/guides/usage.md` 新增 Monitor-M1 章節（舊鍵語義、last-known 與
   未知年份行為）。測試：`tests/test_market_*`、`tests/test_gui_post_market_m1.py`、
   `tests/test_data_market.py`。
+
+## 事故善後：正式庫誤寫與寫入保護 (2026-11-29)
+
+- 事故：QDII-D1 探測把 3 筆 017436 估算 run、10 筆持倉、425 筆 official_nav、85 筆
+  market_prices、1 筆 fx revision 與 2026-11-26 匯率值寫進正式庫；t36 獨立稽核判定
+  第一次清理後仍非邏輯等價（殘留 funds/holdings/assets/official_nav/fx_revisions）。
+- 清理：以 P6 前備份逐表差集為真值，刪除殘留並還原 9 筆 USD fx 列（含 rate），
+  不執行 VACUUM；清理前備份 `data/database/backups/incident_cleanup_20261129T124159Z/`。
+  最終 20,885,504 B，SHA-256 `c5f4cb9b…32159e22`；正式庫仍為 schema 11。
+- 文件：`docs/development/incident_20261129_production_db_write.md`（時間線、寫入
+  內容、兩次清理、C7–C9 驗證、為何回不到 `2990086c…`）、
+  `docs/development/database_safety.md`（三條規則與範例）。
+- 保護：`fa/data/database/guard.py::is_production_database` /`require_writable`；
+  `p6_empirical_loop`（apply/restore）、`p2_a2_backfill`（apply/restore）、
+  `import_qdii_holdings`、`upgrade_database`（非 dry-run）、`ingest_market_data`、
+  `backtest_report`（run）在目標是正式庫且沒有 `--allow-production` 時 exit 2。
+  測試：`tests/test_production_db_guard.py`（18 tests，測試前後正式庫 SHA 不變）。
