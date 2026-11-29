@@ -18,6 +18,11 @@ Read order (the only order, ruling M3-Q1):
 Every connection is ``connect(path, read_only=True, allow_old_schema=True)``:
 this module must not be able to write to the research database (ruling M3-12).
 
+A clean CSV with no asset-type evidence at all (no ``Quarter``/``QuarterLabel``/
+``asset_type`` column) is the legacy Top-10 equity layout, so its rows default to
+``equity`` with ``asset_type_source="legacy-default"``; only a real table label
+can mark a holding as an unsupported asset type.
+
 Schema 11 stores no ``holdings_scope``, so the scope is *inferred from the row
 count* (≤ 10 → ``top10``, more → ``partial``) and that inference is always
 reported through ``scope_source`` plus a warning.  ``full_portfolio`` only ever
@@ -61,6 +66,15 @@ STATUS_MISSING = "missing"
 
 WARNING_LEGACY_SCHEMA = "legacy-schema-holdings"
 WARNING_SCOPE_INFERRED = "scope-inferred-count"
+
+#: ``asset_type_source`` for a holdings CSV that carries **no** asset-type
+#: evidence at all (no ``Quarter``/``QuarterLabel``/``asset_type`` column).
+#: Such a file is the legacy Top-10 equity layout, not a declaration of an
+#: unsupported asset, so it must not silently lose its whole weight to the
+#: ``unsupported`` bucket (Monitor-M4 alignment, spec §4 observation fixture).
+ASSET_SOURCE_LEGACY_DEFAULT = "legacy-default"
+
+_ASSET_TYPE_COLUMNS = ("Quarter", "QuarterLabel", "asset_type")
 
 #: Eastmoney's Top-10 disclosure table; a fund filing more rows than this is a
 #: partial disclosure of a larger portfolio (M3-Q1).
@@ -217,6 +231,11 @@ def _warnings_for(scope_source: str, extra: Iterable[str] = ()) -> tuple[str, ..
 
 def _view_from_csv(fund_code: str, path: Path, *, declared_scope=None) -> HoldingsView:
     records = _read_csv_rows(path)
+    # A bare ``StockCode,Stock,Weight`` file declares nothing about asset types;
+    # only a real table label (or an explicit asset_type column) can mark a row
+    # as something other than the legacy equity default.
+    header = {str(key).strip() for key in records[0].keys()} if records else set()
+    has_type_evidence = any(column in header for column in _ASSET_TYPE_COLUMNS)
     rows: list[HoldingRow] = []
     quarter_labels: list[str] = []
     for record in records:
@@ -230,7 +249,12 @@ def _view_from_csv(fund_code: str, path: Path, *, declared_scope=None) -> Holdin
         quarter_label = str(record.get("Quarter") or record.get("QuarterLabel") or "")
         if quarter_label:
             quarter_labels.append(quarter_label)
-        asset_type, asset_source, confidence = _declared_asset_type(quarter_label)
+        if has_type_evidence:
+            asset_type, asset_source, confidence = _declared_asset_type(quarter_label)
+        else:
+            asset_type = AssetType.EQUITY.value
+            asset_source = ASSET_SOURCE_LEGACY_DEFAULT
+            confidence = None
         rows.append(HoldingRow(
             ticker=ticker,
             name=str(record.get("Stock") or "").strip(),
@@ -507,6 +531,7 @@ def load_holdings_view(
 
 
 __all__ = [
+    "ASSET_SOURCE_LEGACY_DEFAULT",
     "CLEAN_SUFFIX",
     "HOLDINGS_SCOPES",
     "HoldingRow",

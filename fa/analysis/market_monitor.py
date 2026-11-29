@@ -97,6 +97,21 @@ STATUS_TEXT = {
     BUCKET_UNDISCLOSED: "未揭露",
 }
 
+#: Machine-readable status per bucket (§15.3: fresh/stale/missing/unsupported).
+STATUS_CODE = {
+    BUCKET_COVERED: "fresh",
+    BUCKET_STALE: "stale",
+    BUCKET_MISSING: "missing",
+    BUCKET_UNSUPPORTED: "unsupported",
+    BUCKET_UNDISCLOSED: "undisclosed",
+}
+
+#: Currency implied by the market when the holding row carries none (M4-03).
+_MARKET_CURRENCY = {"US": "USD", "HK": "HKD", "SIX": "CHF", "LSE": "GBP"}
+
+#: ``market_and_currency`` names the exchange; §15.3 shows the market code.
+_MARKET_ALIASES = {"HKEX": "HK"}
+
 _LAST_KNOWN_STATES = frozenset({
     SessionState.CLOSED,
     SessionState.HOLIDAY,
@@ -217,6 +232,14 @@ def _status_text(bucket: str, reason: str) -> str:
     if bucket == BUCKET_MISSING and reason == REASON_MISSING_REFERENCE:
         return "数据缺失"
     return STATUS_TEXT.get(bucket, "")
+
+
+def _market_code(value) -> str | None:
+    """Normalise a market label to the short code shown in the table (M4-03)."""
+    text = str(value or "").strip().upper()
+    if not text:
+        return None
+    return _MARKET_ALIASES.get(text, text)
 
 
 def _capability_payload(capability) -> dict:
@@ -417,8 +440,9 @@ def build_market_monitor(
             "ticker": raw,
             "name": row.name,
             "weight": weight * 100,
-            "currency": currency,
-            "market": row.market,
+            "currency": None,
+            "market": None,
+            "status_code": "missing",
             "asset_type": row.asset_type_value,
             "regular_price": None,
             "post_price": None,
@@ -465,12 +489,18 @@ def build_market_monitor(
         if mapping is None or not mapping.mapped:
             item["bucket"] = BUCKET_UNSUPPORTED
             item["bucket_reason"] = REASON_UNMAPPED
+            item["status_code"] = "unsupported"
             item["status"] = _status_text(item["bucket"], item["bucket_reason"])
             bucket_weight[BUCKET_UNSUPPORTED] += weight
             result["holdings"].append(item)
             continue
 
         ticker = ticker_map[raw]
+        item["market"] = (_market_code(row.market)
+                          or _market_code(mapping.market))
+        item["currency"] = (currency
+                            or _MARKET_CURRENCY.get(item["market"])
+                            or (mapping.currency or None))
         item["provider_symbol"] = ticker
         ref_day, ref_close = _reference_value(closes, ticker, reference.price_date)
         item["reference_date"] = ref_day
@@ -537,6 +567,12 @@ def build_market_monitor(
             local_contribution += weight * r_local * 100
             fx_contribution += weight * fx.fx_change * 100
             interaction_contribution += weight * r_local * fx.fx_change * 100
+        if item.get("post_price") is None:
+            item["status_code"] = "missing"
+        elif item["quality_status"] in ("fresh", "stale", "last_known"):
+            item["status_code"] = item["quality_status"]
+        else:
+            item["status_code"] = "missing"
         result["holdings"].append(item)
 
     bucket_weight[BUCKET_UNDISCLOSED] = max(0.0, 1.0 - disclosed)
