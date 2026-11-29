@@ -75,6 +75,43 @@ class IntradayRepositoryTests(unittest.TestCase):
         self.assertIn("data/cache", text)
         self.assertNotEqual(database_path(), DEFAULT_PATH.parent / "fund_analyzer.db")
 
+    def test_a_corrupt_cache_is_rebuilt_instead_of_raising(self) -> None:
+        """MONM2-F1/F2: garbage bytes must not leak PermissionError on Windows."""
+        path = self._path("corrupt.db")
+        garbage = b"this is definitely not a sqlite database" * 50
+        path.write_bytes(garbage)
+        self.assertGreater(len(path.read_bytes()), 0)
+
+        rows = load_quotes(path)  # must not raise PermissionError / DatabaseError
+        self.assertEqual(rows, ())
+        self.assertEqual(self._user_version(path), 1)
+        self.assertNotEqual(path.read_bytes()[:16], garbage[:16])
+
+        result = save_quotes(path, (_quote("AAPL"),), fetched_at=STAMP)
+        self.assertEqual(result.inserted, 1)
+        self.assertEqual([q.ticker for q in load_quotes(path)], ["AAPL"])
+
+    def test_an_unsupported_user_version_is_rebuilt(self) -> None:
+        path = self._path("future.db")
+        save_quotes(path, (_quote(),), fetched_at=STAMP)
+        conn = sqlite3.connect(str(path))
+        try:
+            conn.execute("PRAGMA user_version = 99")
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(self._user_version(path), 99)
+        self.assertEqual(load_quotes(path), ())
+        self.assertEqual(self._user_version(path), 1)
+
+    @staticmethod
+    def _user_version(path: Path) -> int:
+        conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+        try:
+            return conn.execute("PRAGMA user_version").fetchone()[0]
+        finally:
+            conn.close()
+
     def test_saving_intraday_quotes_does_not_touch_market_prices(self) -> None:
         db = self.dir / "fund.db"
         repo = Repository(db)

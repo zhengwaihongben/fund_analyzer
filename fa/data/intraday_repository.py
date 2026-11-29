@@ -9,6 +9,7 @@ of taking the monitor window down.
 """
 from __future__ import annotations
 
+import os
 import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -79,14 +80,47 @@ def _session_date(quote: MarketQuote) -> str:
 
 def _connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path))
+    conn = sqlite3.connect(str(path), timeout=5)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def _close_quietly(conn: sqlite3.Connection | None) -> None:
+    if conn is None:
+        return
+    try:
+        conn.close()
+    except sqlite3.Error:  # pragma: no cover - closing a broken handle
+        pass
+
+
+def _discard_unusable(path: Path) -> None:
+    """Remove (or move aside) an unusable cache file without leaking OSError.
+
+    Windows keeps a file locked while a sqlite connection is open, so callers
+    must close the connection first.  If the file is still locked by another
+    process we move it aside instead of failing the whole rebuild.
+    """
+    try:
+        path.unlink()
+        return
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        log.warning("無法刪除損毀的 intraday 快取 %s（%s），改用換名重建", path, exc)
+    aside = path.with_name(f"{path.name}.corrupt-{datetime.now(timezone.utc):%Y%m%dT%H%M%S%f}")
+    try:
+        os.replace(path, aside)
+    except OSError as exc:  # pragma: no cover - both removal paths failed
+        raise sqlite3.DatabaseError(
+            f"無法重建盤中快取 {path}（{exc}）") from exc
+    log.warning("損毀的 intraday 快取已移到 %s", aside)
 
 
 def _ensure_schema(path: Path) -> sqlite3.Connection:
     """Open the cache, rebuilding it when the file/schema is unusable."""
     path = Path(path)
+    conn: sqlite3.Connection | None = None
     try:
         conn = _connect(path)
         version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -98,16 +132,21 @@ def _ensure_schema(path: Path) -> sqlite3.Connection:
         return conn
     except sqlite3.DatabaseError as exc:
         log.warning("intraday 快取損毀，重建 %s（原因：%s）", path, exc)
-        try:
-            if path.exists():
-                path.unlink()
-        except OSError:  # pragma: no cover - 檔案被佔用時只能放棄重建
-            raise
+        _close_quietly(conn)
+        conn = None
+        _discard_unusable(path)
         conn = _connect(path)
-        conn.execute(_SCHEMA)
-        conn.execute(f"PRAGMA user_version = {CACHE_SCHEMA_VERSION}")
-        conn.commit()
-        return conn
+        try:
+            conn.execute(_SCHEMA)
+            conn.execute(f"PRAGMA user_version = {CACHE_SCHEMA_VERSION}")
+            conn.commit()
+            return conn
+        except BaseException:
+            _close_quietly(conn)
+            raise
+    except BaseException:
+        _close_quietly(conn)
+        raise
 
 
 def save_quotes(

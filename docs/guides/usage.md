@@ -258,6 +258,9 @@ weight. Full design and schema: [qdii_d1_holdings.md](../development/qdii_d1_hol
   `PRAGMA user_version=1`），不寫 `market_prices` 或任何日線表；`data/cache/`
   已被 `.gitignore`。損毀時自動重建，不影響研究資料庫。
 
+- **納指期貨（`NQ=F`）** — 以日線 `fetch_daily_close_history` 的兩日收盤比率計算，
+  僅供參考、不計入淨值（與 `docs/development/monitor_m2_market_data.md` 一致）。
+
 - **unavailable 與重試** — provider 不支援該 session、被限流或沒有 ticker 時回
   `unavailable=True` 加固定 `unavailable_reason`（`session-not-supported:<state>`、
   `rate-limited`、`no-tickers`），不發網路請求；暫時性失敗重試最多 3 次、總等待
