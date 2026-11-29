@@ -158,3 +158,7 @@ G0–G6 的已知限制集中在此，來源是各批證據文件的「已知限
   最近 5 個 FX 交易日回退、缺值門檻 2 %／10 日）；`scripts/compare_runs_in_base.py`
   是同幣別 no-op、跨幣別才載入 FX 的 CLI。GUI 入口留到 P6.1，引擎仍只產生
   CNY 基準 run。
+- P6.2（P6 複審 F1／F4／F5／F6）：跨幣別比較的 run identity 與金額標籤改用換算後
+  基準幣別（不再寫死 CNY）；`restore` 改為同目錄暫存檔 + `os.replace` 原子替換，
+  複製失敗時原 DB 不動；P6 證據補記實驗 `status=completed_with_warnings`
+  （4 筆變體皆有 cash-limited anomaly）與變體 2 的 `-1` run_id 去重後綴。

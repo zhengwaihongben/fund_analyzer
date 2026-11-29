@@ -76,9 +76,10 @@ def _converted_run(run: Any, *, base_currency: str,
     kept = tuple(_with_total(point, by_session[point.session])
                  for point in points if point.session in by_session)
     if is_dataclass(run):
-        return replace(run, equity_curve=kept), converted
+        return replace(run, equity_curve=kept, base_currency=base_currency), converted
     fields = dict(vars(run))
     fields["equity_curve"] = kept
+    fields["base_currency"] = base_currency
     return SimpleNamespace(**fields), converted
 
 
@@ -151,7 +152,7 @@ def render_currency_comparison(result: CurrencyComparison) -> str:
         "## 換算基準",
         "",
         f"基準貨幣：{basis.base_currency}",
-        "來源：fx_rates（CNY per unit）",
+        "來源：fx_rates（每單位外幣折 CNY）",
         f"匯率首末日：{basis.first_rate_date.isoformat()}…"
         f"{basis.last_rate_date.isoformat()}",
         f"最大回退：{basis.max_staleness_sessions} 個交易日",

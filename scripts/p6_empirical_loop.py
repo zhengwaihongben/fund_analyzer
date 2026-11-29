@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 import sys
@@ -456,25 +457,39 @@ def _check_manifest_file(directory: Path, entry: Mapping[str, Any]) -> Path:
     return path
 
 
+def _atomic_copy(source: Path, target: Path) -> None:
+    """Copy into ``target`` through a same-directory temp file.
+
+    A failed copy never removes the old target: the temp file is replaced into
+    place only after ``shutil.copy2`` finished, so a crash mid-copy leaves the
+    previous database (or sidecar) untouched.
+    """
+    temporary = target.with_name(target.name + ".restore-tmp")
+    try:
+        shutil.copy2(source, temporary)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def restore(db: Path, backup_path: Path) -> str:
     db = db.resolve()
     directory, _ = _resolve_backup(backup_path)
     manifest = load_manifest(directory)
     files = {str(entry["path"]): entry for entry in manifest["files"]}
     database = _check_manifest_file(directory, files[db.name])
-    for suffix in ("", "-wal", "-shm"):
-        target = db.with_name(db.name + suffix)
-        if target.exists():
-            target.unlink()
-    shutil.copy2(database, db)
+    _atomic_copy(database, db)
     for suffix in ("-wal", "-shm"):
         name = db.name + suffix
+        target = db.with_name(name)
+        if target.exists():
+            target.unlink()
         entry = files.get(name)
         if entry is None or entry.get("missing"):
             continue
         source = directory / name
         if source.is_file() and source.stat().st_size:
-            shutil.copy2(source, db.with_name(name))
+            _atomic_copy(source, target)
     digest = sha256_file(db)
     source_digest = str(manifest.get("source", {}).get("sha256") or "")
     if source_digest and digest != source_digest:

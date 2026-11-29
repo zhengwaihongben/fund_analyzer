@@ -158,6 +158,19 @@ class RestoreTests(unittest.TestCase):
             self.assertEqual(db.read_bytes(), b"original")
             self.assertTrue((base / "fund_analyzer.db-wal").exists())
 
+    def test_a_failed_copy_leaves_the_original_database(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            db, directory = self._backed_up(base)
+            db.write_bytes(b"still-here")
+            with mock.patch.object(p6.shutil, "copy2",
+                                   side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    p6.restore(db, directory)
+            self.assertEqual(db.read_bytes(), b"still-here")
+            self.assertFalse(
+                (base / "fund_analyzer.db.restore-tmp").exists())
+
     def test_restore_refuses_a_tampered_backup(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

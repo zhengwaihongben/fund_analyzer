@@ -102,15 +102,41 @@ class CompareTests(unittest.TestCase):
         self.assertIsNotNone(result.basis)
         self.assertEqual(result.basis.base_currency, "CNY")
         self.assertEqual(result.converted_currencies, ("USD",))
-        self.assertEqual(result.comparison.identity.left_base_currency, "USD")
+        self.assertEqual(result.comparison.identity.left_base_currency, "CNY")
         self.assertAlmostEqual(
             result.comparison.summary.left_final_value, 665.0)
         self.assertNotIn(CURRENCY_WARNING, result.comparison.warnings)
         text = service.render_currency_comparison(result)
         self.assertIn("## 換算基準", text)
         self.assertIn("基準貨幣：CNY", text)
-        self.assertIn("來源：fx_rates（CNY per unit）", text)
+        self.assertIn("來源：fx_rates（每單位外幣折 CNY）", text)
         self.assertIn("已排除：0 個交易日", text)
+
+    def test_a_usd_base_report_labels_converted_amounts_in_usd(self) -> None:
+        left = _run("usd", "USD", (date(2026, 11, 24),), (100.0,))
+        right = _run("cny", "CNY", (date(2026, 11, 24),), (665.0,))
+        repository = mock.MagicMock()
+        repository.__enter__.return_value = repository
+        repository.load_fx.return_value = _fx_series(
+            ((date(2026, 11, 24), 6.65),))
+        with mock.patch.object(service.backtesting_service, "load_run",
+                               side_effect=[left, right]), \
+                mock.patch.object(service, "Repository",
+                                  return_value=repository):
+            result = service.compare_runs_in_base(
+                "usd", "cny", repository_path="ignored.db",
+                base_currency="USD")
+        self.assertEqual(result.basis.base_currency, "USD")
+        self.assertEqual(result.comparison.identity.left_base_currency, "USD")
+        self.assertEqual(result.comparison.identity.right_base_currency, "USD")
+        self.assertAlmostEqual(
+            result.comparison.summary.right_final_value, 100.0)
+        text = service.render_currency_comparison(result)
+        for label in ("初始資金（USD）", "期末價值（USD）", "淨損益（USD）",
+                      "總成本（USD）"):
+            self.assertIn(label, text)
+        self.assertNotIn("（CNY）", text)
+        self.assertIn("基準貨幣：USD", text)
 
     def test_a_missing_rate_raises_the_actionable_error(self) -> None:
         left = _run("usd", "USD", (date(2026, 11, 24),), (100.0,))

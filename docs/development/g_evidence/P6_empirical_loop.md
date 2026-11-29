@@ -42,6 +42,11 @@
   `max_runs=20`；policy `continue_on_error`。
 - 參數空間：`rebalance_frequency ["monthly","weekly"]` × `drift_threshold [0.0, 0.02]`
   → 4 個變體，狀態全部 `completed`，`force=True` 讓 4 筆都是新 run。
+- 實驗列本身 status 為 `completed_with_warnings`：4 個變體 run 都帶 `cash-limited`
+  anomaly（現金受初始資金限制），引擎因此把實驗記為 completed_with_warnings；變體
+  本身仍是 `completed`，這不是失敗。
+- 變體 2 的 `run_id` 帶 `-1` 後綴：該變體與基準 `P6-S1-v2` 同 spec，引擎以 `-1`
+  去重命名；它是獨立的 run 列，不是重複。
 
 ### 2.3 驗證研究
 

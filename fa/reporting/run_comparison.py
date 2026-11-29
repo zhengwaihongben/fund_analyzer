@@ -36,7 +36,7 @@ METRIC_ORDER = (
     ("hit_rate", "勝率", "pct"),
     ("exposure", "平均曝險", "pct"),
     ("cost_drag", "成本拖累", "pct"),
-    ("total_costs_base", "總成本（CNY）", "money"),
+    ("total_costs_base", "總成本", "money"),
 )
 
 CURRENCY_WARNING = "不同基準貨幣，金額差異僅供參考，未做匯率換算"
@@ -376,25 +376,41 @@ def _identity_section(identity: ComparisonIdentity) -> list[str]:
     return ["## Identity", ""] + _table(("項目", "左", "右"), rows) + [""]
 
 
-def _performance_section(summary: ComparisonSummary,
+def _amount_suffix(identity: ComparisonIdentity) -> str:
+    """Currency suffix for money rows.
+
+    After a cross-currency conversion both runs carry the requested base
+    currency, so the labels say that currency instead of a hard-coded CNY.
+    Two different currencies mean the amounts were *not* converted (the
+    comparison keeps ``CURRENCY_WARNING``), so no suffix is claimed.
+    """
+    left = (identity.left_base_currency or "").strip()
+    right = (identity.right_base_currency or "").strip()
+    return f"（{left}）" if left and left == right else ""
+
+
+def _performance_section(identity: ComparisonIdentity,
+                         summary: ComparisonSummary,
                          metrics: Sequence[MetricDiff]) -> list[str]:
+    suffix = _amount_suffix(identity)
     rows = [
         ("交易日", _int(summary.left_sessions), _int(summary.right_sessions),
          "—"),
-        ("初始資金（CNY）", _money(summary.left_initial_capital),
+        (f"初始資金{suffix}", _money(summary.left_initial_capital),
          _money(summary.right_initial_capital), "—"),
-        ("期末價值（CNY）", _money(summary.left_final_value),
+        (f"期末價值{suffix}", _money(summary.left_final_value),
          _money(summary.right_final_value), "—"),
         ("總報酬", _pct(summary.left_total_return),
          _pct(summary.right_total_return),
          _pct(summary.total_return_difference)),
-        ("淨損益（CNY）", _money(summary.left_net_profit),
+        (f"淨損益{suffix}", _money(summary.left_net_profit),
          _money(summary.right_net_profit),
          _money(summary.net_profit_difference)),
     ]
     for entry in metrics:
+        label = entry.label + suffix if entry.kind == "money" else entry.label
         rows.append((
-            entry.label,
+            label,
             _format(entry.left, entry.kind),
             _format(entry.right, entry.kind),
             _format(entry.difference, entry.kind),
@@ -533,7 +549,8 @@ def render_comparison(comparison: RunComparison) -> str:
         "",
     ]
     lines += _identity_section(comparison.identity)
-    lines += _performance_section(comparison.summary,
+    lines += _performance_section(comparison.identity,
+                                  comparison.summary,
                                   comparison.metrics)
     lines += _benchmark_section(comparison.identity, comparison.summary)
     lines += _exposure_section(comparison)
