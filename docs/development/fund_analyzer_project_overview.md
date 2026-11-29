@@ -1,7 +1,7 @@
 # Fund Analyzer：項目說明、開發計劃與目前進度
 
 > **文件用途**：項目總覽與開發交接文件  
-> **進度基準日**：2026-11-21  
+> **進度基準日**：2026-11-28（原基準日 2026-11-21）
 > **目前開發主線**：V2.4 — GUI 與應用層整合  
 > **目前進度**：Stage 0、A、B、C、D 已完成並接受；Stage E 的 E-01～E-13 全部通過（E-02 經延遲啟動修正後中位數 1.547 s）。D-10 的「開啟匯出檔」在本機無法以雙擊完成（VM 沒有 `.md` 檔案關聯），僅剩此人工走查項；V2.4 工程範圍已完成。
 
@@ -286,7 +286,7 @@ Stage B 只有在 B-01 至 B-17 的驗收條件均有證據支持後，才可宣
 
 > 更新（2026-11-21）：Stage B、C、D、E 均已完成並接受；E-02 經延遲啟動修正後
 > 中位數 1.547 s；D-10 因本機無 `.md` 關聯，以人工豁免（waiver）結案。
-> V2.4 計劃結束，沒有 V2.5。
+> V2.4 計劃結束；G 階段（2026-11-27 … 2026-11-28）另行交付並接受（見「Stage G」節）。
 
 ### 第一階段：完成 Stage B（已完成）
 
@@ -331,6 +331,26 @@ Stage B 只有在 B-01 至 B-17 的驗收條件均有證據支持後，才可宣
 - 文件、使用說明及交付包整理；
 - 最終驗收矩陣及已知限制清單。
 
+## Stage G — 研究基礎設施（G0–G6，2026-11-27 … 2026-11-28）
+
+G 階段把 Fund Analyzer 從「能跑回測」推進到「資料可信、實驗可重現、結果可驗證」：
+G0 基線與文件凍結 → G1 資料管理（覆蓋清冊、缺口偵測、補齊 SOP、更新紀錄）→
+G2 策略版本與執行環境快照 → G3 研究與實驗框架（參數掃描）→ G4 策略驗證
+（walk-forward、顯著性、穩健性）→ G5 研究視覺化與研究報告 → G6 研究交付與唯讀硬化。
+
+| 批次 | 狀態 | 證據 |
+|---|---|---|
+| G1 | 已接受（2026-11-27） | `docs/development/g_evidence/G1_data_management.md` |
+| G2 | 已接受（2026-11-27） | `docs/development/g_evidence/G2_versions.md` |
+| G3 | 已接受（2026-11-27） | `docs/development/g_evidence/G3_experiments.md` |
+| G4 | 已接受（2026-11-28） | `docs/development/g_evidence/G4_validation.md` |
+| G5 | 已接受（2026-11-28） | `docs/development/g_evidence/G5_visualization.md` |
+| G6 | 已接受（2026-11-28） | `docs/development/g_evidence/G6_delivery.md` |
+
+G 階段規格在 `docs/technical_specification/G/`，批次狀態表見該目錄 `README.md`，
+交付記錄見 `docs/development/release_manifest_gstage.md`；工作資料庫為 schema 11，
+G6 實跑全量 `Ran 1,959 tests` `OK`（`634.597 s`）。
+
 ---
 
 ## 8. 開發與驗收規則
@@ -369,7 +389,8 @@ git diff --check
 - Stored Mode 已驗證不執行應用層資料寫入，但目前 Repository 初始化仍使用一般可寫連線並執行既有初始化流程；它不是 SQLite `mode=ro` 純唯讀連線。若將來需要資料庫層強制唯讀，應另立設計及工作批次。
 - Python 無法安全強制終止任意執行中的 thread。GUI 關閉流程應採用有界等待、停止輪詢及丟棄 late messages，不應宣稱一定能殺死 worker。
 - 歷史執行的成本來源模式若未被持久化，不能由有效成本數值反推原始 default／custom 選擇。
-- 本文件的進度是截至 2026-11-21 的項目狀態摘要；若後續批次已交付，應以最新 ZIP、測試結果、證據文件及驗收矩陣更新本文件。
+- 本文件的進度基準日為 2026-11-28（原 2026-11-21）；若後續批次已交付，應以最新 ZIP、測試結果、證據文件及驗收矩陣更新本文件。
+- G 階段各批次的已知限制見 `docs/development/backlog.md` §Stage G 與 `docs/development/g_evidence/G*.md`。
 
 ---
 
@@ -391,10 +412,13 @@ git diff --check
 | V2.4 Stage D（報告及歷史） | 已完成並接受 |
 | V2.4 Stage E（整合驗收） | E-01～E-13 通過；D-10 因 VM 無 `.md` 關聯，降為人工走查註記 |
 
-**目前最直接的下一步：V2.4 不再開新開發批次。** D-10 已於 2026-11-21 以人工豁免（waiver）記錄在驗收矩陣與 `docs/development/release_manifest_v2.4.0.md`；剩下的非阻擋項目見 `docs/development/backlog.md`。
+**目前最直接的下一步：V2.4 與 G 階段（G0–G6）均已完成並接受。** D-10 已於 2026-11-21 以人工豁免（waiver）記錄在驗收矩陣與 `docs/development/release_manifest_v2.4.0.md`；後續工作依 `docs/development/backlog.md` 與 `fund_analyzer_improvement/review_state_20261129_plan_audit.md` 排程，剩下的非阻擋項目見 `docs/development/backlog.md`。
+
 ### 後續方向
 
-V2.4 是現行路線圖的最後一個版本，沒有 V2.5。未排入本計畫的改善項目
-（GUI 細節、報告格式、覆蓋率以外的測試、D-10 環境限制的長期解法等）集中記錄在
-`docs/development/backlog.md`，不屬於任何已接受的驗收項目，也不阻擋 V2.4 結案。
+V2.4 與 G 階段（2026-11-27 … 2026-11-28）均已交付並接受；G 階段的單一交付記錄見
+`docs/development/release_manifest_gstage.md`（tag `g-stage-20261129`）。
+下一個版本／批次由 `docs/development/backlog.md` 決定，本文件不再預先宣告版本號。
+未排入既有計畫的改善項目（GUI 細節、報告格式、覆蓋率以外的測試、D-10 環境限制的長期解法等）集中記錄在
+`docs/development/backlog.md`，不屬於任何已接受的驗收項目，也不阻擋 V2.4 與 G 階段結案。
 

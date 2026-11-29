@@ -9,14 +9,24 @@ persistent report/history catalogue — all on one local SQLite database.
 - **v2.4.0 (tag, accepted 2026-11-21)** — the V2.0–V2.4 plan is complete and
   accepted; the release record is in
   [`docs/development/release_manifest_v2.4.0.md`](docs/development/release_manifest_v2.4.0.md).
-- **Stage F (post-v2.4.0, delivered 2026-11-27, not yet tagged)** — F1 momentum
+- **Stage F and G (post-v2.4.0, delivered 2026-11-27/28, tagged `g-stage-20261129`)** — F1 momentum
   warm-up and guard, F2 rebalance/order events, F3 data-quality summary, F4
   parameter help and pre-run check, F5 performance analysis, F6 strategy
   management, F7 run comparison, plus automatic and gap-driven data backfill.
   Each batch has its own evidence file under
   [`docs/development/v24_evidence/`](docs/development/v24_evidence/) (`F1-*.md`
-  … `F7.md`). The working database is at schema 7 as a result of F6's
-  `MIGRATION_007`.
+  … `F7.md`). The working database is at schema 11: F6 added `MIGRATION_007`,
+  and G4 added `MIGRATION_011`.
+- **Stage G batches (G0–G6, accepted 2026-11-28)** — G0 baseline and document
+  freeze, G1 data management, G2 strategy versions and runtime snapshots, G3 the
+  experiment framework, G4 walk-forward validation and significance, G5 research
+  visualisation and reports, G6 research bundles and read-only hardening. The
+  working database is at schema 11; the batch status table is in
+  [`docs/technical_specification/G/README.md`](docs/technical_specification/G/README.md),
+  the evidence is in [`docs/development/g_evidence/`](docs/development/g_evidence/),
+  and the single release record is
+  [`docs/development/release_manifest_gstage.md`](docs/development/release_manifest_gstage.md).
+  All G0–G6 batches are accepted; 1,959 tests pass (`OK`, G6 record).
 
 ## Introduction
 
@@ -132,10 +142,11 @@ with the data that was *actually available* at the time.
 - **Pipeline** — price and FX providers write through a pipeline that fills
   availability metadata, keeps a 5-session / 12-day overlap and records
   revisions instead of silently overwriting.
-- **SQLite** — 7 schema versions of additive migrations (`MIGRATION_001`–`007`,
-  `SCHEMA_VERSION = 7`; 004 backtest runs, 005 rebalance/order events, 006 data
-  quality, 007 strategies), one repository for every table, WAL mode, migrations
-  applied on connect.
+- **SQLite** — 11 schema versions of additive migrations (`MIGRATION_001`–`011`,
+  `SCHEMA_VERSION = 11`; 004 backtest runs, 005 rebalance/order events, 006 data
+  quality, 007 strategies, 008 data update runs, 009 strategy versions, 010
+  research experiments, 011 validation studies), one repository for every table,
+  WAL mode, migrations applied on connect.
 
 ### GUI (V2.4, extended in Stage F)
 - Four areas in one window, a shared worker bridge and a window registry.
@@ -541,7 +552,7 @@ fallback rather than pretending to be exact.
 ### SQLite
 
 The durable store is `data/database/fund_analyzer.db` (git-ignored; override with
-`cfg["db_path"]`). Schema version 7, additive migrations, WAL mode.
+`cfg["db_path"]`). Schema version 11, additive migrations, WAL mode.
 
 | Table group | Contents |
 | :--- | :--- |
@@ -673,13 +684,12 @@ python -m unittest discover -s tests -t .
 python -m pytest -q          # pytest.ini limits collection to tests/
 ```
 
-- **Python 3.10** — 1,611 tests, `OK` (about 260–350 s on the reference machine;
+- **Python 3.10** — 1,959 tests, `OK` (about 600–730 s on the reference machine;
   `python -m unittest discover -s tests -t .`).
 - Coverage of the documented core modules: **99.4 % (704/708)**, measured with
   `python scripts/coverage_core.py` (stdlib tracer, no `coverage` dependency)
-  during Stage E on **2026-11-21**; the number predates the Stage F modules
-  (`momentum_observations`, `quality`, `performance`, `run_comparison`,
-  `data_backfill`, `strategies`) and has not been re-measured. The per-module
+  during Stage E on **2026-11-21**; the number predates the Stage F and G modules
+  (P1 did not re-measure coverage). The per-module
   table and the four remaining defensive lines are in
   [`docs/development/stageE_coverage.md`](docs/development/stageE_coverage.md).
 - `python -m compileall -q fa fund_analyzer.py fund_analyzer_gui.py` passes.
@@ -800,7 +810,7 @@ fund_analyzer/
 ├── scripts/                    analysis/acceptance/maintenance/packaging helpers
 │                               (ingest_market_data · backtest_report ·
 │                               coverage_core · build_*_package)
-├── tests/                      76 modules (test_*.py), stdlib unittest
+├── tests/                     101 modules (test_*.py), stdlib unittest
 ├── docs/
 │   ├── technical_specification/V2/   design documents and specifications
 │   └── development/                  roadmap, acceptance matrix, per-batch

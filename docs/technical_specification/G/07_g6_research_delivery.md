@@ -1,5 +1,7 @@
 # G6：研究交付與唯讀硬化
 
+狀態：**已接受（2026-11-28）**。
+
 本文件對應 2026-11-28 的批次提案（規格 m24697）。G6 不新增研究指標、不改回測語意，
 處理的是 G5 留下的三個缺口：
 
@@ -96,7 +98,7 @@ output/research/bundles/<kind>_<source_id>/
   - 先複製 `<db>.bak-<UTC>`（含 `-wal`、`-shm`）並記錄前後 SHA-256；
   - 套用後重新統計資料列數，既有資料表（`schema_version` 除外）的列數必須不變。
   - 備份是檔案層複製，不是 SQLite 一致快照：升級前必須關閉 GUI 與所有寫入者；
-    改用具名 Lua 備份 API 列為未來工作。
+    改用具名 `backup` API（Python `sqlite3.Connection.backup`，底層 `sqlite3_backup_*`）列為未來工作。
 * `scripts/upgrade_database.py --database PATH [--to 11] [--dry-run] [--yes] [--backup-dir DIR]`：
   - `--to` 只接受 11（help 文字已寫明），其他值離開碼 1 並印出上述錯誤；
   - 未加 `--yes` 且非 `--dry-run` → 印出計畫，離開碼 2；

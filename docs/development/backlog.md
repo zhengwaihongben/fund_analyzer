@@ -41,3 +41,74 @@ it instead of rediscovering it.
   interpreter).
 - `fa/backtesting/{engine,data_access}.py` and `fa/data/price_pipeline.py` sit
   just under 90 % but are in the informational EXTRA set, not the CORE gate.
+
+## Stage G — research infrastructure (2026-11-27 … 2026-11-28)
+
+G0–G6 的已知限制集中在此，來源是各批證據文件的「已知限制」段；本節只彙整、不改寫原意。
+
+### G1 — data management
+
+- FX 分母以週一至週五計（766 個週間日），與美股指數口徑（735）不同；改用美股日曆需先改規格與 `fx_pipeline.previous_fx_session` 語意（`g_evidence/G1_data_management.md` §5）。
+- 基準指數 `.NDX` 在 G1 交付時仍不在 `market_prices`（G1 只做 inventory，不下載）；已於 G1 之後的批次補入，正式庫現況 752 筆（`g_evidence/G1_data_management.md` §5 追記）。
+- legacy 73 列只標記、不刪除、不補 `available_at`（`g_evidence/G1_data_management.md` §5）。
+- GUI 查詢是同步 service 呼叫包在 worker 裡，未改成非同步資料庫 API（`g_evidence/G1_data_management.md` §5）。
+- incremental 更新只補「最後一筆之後」，不回填中間缺口；中間缺口要用 `missing` 或 `backfill`（`g_evidence/G1_data_management.md` §5）。
+
+### G2 — strategy versioning
+
+- 重用既有 run 時摘要顯示「重用既有 run（版本 …）」，版本標籤來自該 run 的 `strategy_version_id`（截短顯示；`{name} v{n}` 需另查定義）（`g_evidence/G2_versions.md` §7）。
+- 版本 id：backfill 用決定性 `v1-<strategy_id>`，新版本用 uuid4；兩者格式不同，但皆不驗證格式（`g_evidence/G2_versions.md` §7）。
+- `runtime_snapshot` 只讀不寫；`spec_json.runtime` 是唯一真相來源（`g_evidence/G2_versions.md` §7）。
+- 刪除由 application 檢查（run 無 FK）；SQLite `foreign_keys` 設定差異不影響行為（`g_evidence/G2_versions.md` §7）。
+
+### G3 — experiments
+
+- 變體不掛 `strategy_version_id`：變體 spec 與任何保存版本都不同，硬掛會污染來源追溯（`g_evidence/G3_experiments.md` §7）。
+- 執行是序列的；SQLite 單寫入者，平行只會放大鎖等待（`g_evidence/G3_experiments.md` §7）。
+- 參數軸只支援離散值；連續掃描屬 G4（`g_evidence/G3_experiments.md` §7）。
+- `momentum_window` 下限 20，與引擎一致（`g_evidence/G3_experiments.md` §7）。
+- 預檢的資料覆蓋是非 PIT 的快速檢查；真正的 PIT 判定仍由引擎執行時決定（`g_evidence/G3_experiments.md` §7）。
+- 實驗與策略版本無外鍵；版本被刪除後，實驗執行會因為 `base_version_id` 失效而失敗（不會自動刪除實驗）（`g_evidence/G3_experiments.md` §7）。
+- 實驗結束狀態若為 `completed_with_warnings`，代表有變體的回測產生了異常（例如 `cash-limited` 或 `stale-valuation`），不必然是失敗（`g_evidence/G3_experiments.md` §7）。
+- 關閉 GUI 只送出取消訊號並等待最多 2 秒；極慢的單一變體會在下一次邊界檢查時才停止（`g_evidence/G3_experiments.md` §7）。
+- 只有 `ready`／`running` 的實驗可以取消；已結束的實驗呼叫 `cancel_experiment()` 會丟 `ExperimentFrozen`（`g_evidence/G3_experiments.md` §7）。
+- 「預檢後凍結」指的是定義不可再改；`failed` 的實驗可以重新預檢，也可以刪除（前提是沒有任何組合列）（`g_evidence/G3_experiments.md` §7）。
+- `update_experiment(benchmark="")` 會把基準清成 `None`；不傳 `benchmark` 則保留原值（`g_evidence/G3_experiments.md` §7）。
+
+### G4 — validation
+
+- 統計以 iid 日報酬為前提；bootstrap 只給平均報酬的信賴區間，未處理序列相關（`g_evidence/G4_validation.md` §9）。
+- 相鄰 fold 的測試窗不重疊，但可能共用同一段行情，顯著性偏樂觀（`g_evidence/G4_validation.md` §9）。
+- 本批 5 個 fold 只有 19 個 OOS 觀測，全部 `insufficient_sample`，沒有任何 fold 達到顯著——這是事實，不是缺陷（`g_evidence/G4_validation.md` §9）。
+- 靈敏度只讀 G3 的離散格點，未做成本或滑價壓力測試（`g_evidence/G4_validation.md` §9）。
+- 沒有平行執行；fold × 變體數量線性成長（`g_evidence/G4_validation.md` §9）。
+- OOS 失敗只保留 IS 指標，不重試，也不以 0 報酬代替（`g_evidence/G4_validation.md` §9）。
+- 驗證結果尚未進入報告／匯出（留待 G5）（`g_evidence/G4_validation.md` §9）。
+- 統計方法未包含 Deflated Sharpe、Reality Check，屬刻意延後（`g_evidence/G4_validation.md` §9）。
+
+### G5 — visualisation
+
+- 圖表只描述已保存的結果，不做統計推論；p 值與 BH 校正仍由 G4 的服務提供（`g_evidence/G5_visualization.md` §8）。
+- 熱圖儲存格取 completed 變體的平均值；同格若有失敗／缺值，以紅點與「N 失敗／M 缺值」標示，但不畫離散程度（`g_evidence/G5_visualization.md` §8）。
+- 滾動統計以權益曲線回推日報酬，未使用外部報酬序列（`g_evidence/G5_visualization.md` §8）。
+- 報告為 Markdown；HTML／圖表嵌入不在本批範圍（`g_evidence/G5_visualization.md` §8）。
+- 匯出報告不使用 worker，檔案很大時會短暫阻塞 UI（目前資料量下可接受）（`g_evidence/G5_visualization.md` §8）。
+- 跨幣別比較仍不支援（D-G11），與 G4 的限制一致（`g_evidence/G5_visualization.md` §8）。
+
+### G6 — research delivery
+
+- SVG 與 Tk Canvas 不共用繪圖程式；標記與顏色一致，但座標不逐像素相同，版面變更時兩邊要一起改（`g_evidence/G6_delivery.md` §8）。
+- 有未 checkpoint WAL 且缺 `-shm` 時，所有唯讀檢視一律拒絕；使用者要先關閉寫入者或執行升級腳本（腳本會連 `-wal` 一起備份）（`g_evidence/G6_delivery.md` §8）。
+- 升級備份（含 `-wal`／`-shm`）會讓暫存用量接近兩倍，且不自動清理（`g_evidence/G6_delivery.md` §8）。
+- 研究包不含原始價量資料；要重現結果需要同一個資料庫與相同的 `data_fingerprint`（`g_evidence/G6_delivery.md` §8）。
+- `verify_bundle` 沒有產品內建 UI，目前是函式與測試入口；若需要 GUI 驗證畫面，屬下一個批次（`g_evidence/G6_delivery.md` §8）。
+
+### 未排程的審查建議
+
+`fund_analyzer_improvement/review_state_20261129_plan_audit.md`（2026-11-29 審查）記錄的待改善項中，P1 已處理 A8、B1–B8（文件與階段狀態同步）。尚未排程：A1–A7、B9–B16、C1–C3。
+
+### G 階段交付
+
+- tag `g-stage-20261129`（annotated）；單一交付記錄見 `docs/development/release_manifest_gstage.md`。
+- schema 11；`1,959 tests` `OK`（G6 實跑 `634.597 s`，P1 未重跑）。
+- G0–G6 的交付 zip 與 digest 見 `dist/` 與 `docs/development/review_records/SHA256SUMS_G*.txt`。

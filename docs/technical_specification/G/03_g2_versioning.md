@@ -1,5 +1,7 @@
 # G2 — 策略版本與執行環境快照（Strategy Versioning & Runtime Snapshot）
 
+狀態：**已接受（2026-11-27）**。
+
 ## 1. 批次定位
 
 G2 要解決的問題很具體：

@@ -182,3 +182,5 @@ OK
 | P3-1 | `read_manifest` 用 `int(payload.get("schema_version") or 0)`，非數字會丟 `ValueError` 而非 `BundleIntegrityError` | 先轉型再 `try/except (TypeError, ValueError)`，統一套成 `BundleIntegrityError` | `tests/test_research_bundle.py::test_a_non_numeric_schema_version_is_rejected` |
 | P3-2 | `_backup` 是檔案複製，不是 SQLite 一致快照 | 規格 §6 與限制明寫「升級前必須關閉 GUI 與所有寫入者」；改用 backup API 列為未來工作 | `docs/technical_specification/G/07_g6_research_delivery.md` §6 |
 | P3-3 | G6-A12 的全量有 1 skip 未說明 | A12 註明 skip 來源是 `skipUnless` 環境前置（凍結基準／Tk 顯示／Windows ACL），本次環境 0 skip | 本文件 §7 |
+
+**編號說明**：本表沿用 2026-11-28 審查報告的編號（P1、P3-1～P3-3）。P2 為同批審查中已於同一修正批次處理、未單獨列為表列的項目；原始審查紀錄見 `review_records/` 與 G6 交付包，故編號不連續。

@@ -42,6 +42,8 @@ official_nav (standalone, keyed by fund_code+nav_date)
 | `version` | INTEGER PK | migration id |
 | `applied_at` | TEXT | ISO timestamp |
 
+Current value: `SCHEMA_VERSION = 11` (`fa/data/database/schema.py:17`).
+
 ### 3.2 `funds`
 
 | Column | Type |
@@ -279,7 +281,7 @@ engine anomalies (`[]` when empty), so a run reloaded from the database reports
 exactly what the original run recorded instead of an empty tuple. See
 `docs/technical_specification/V2/10_v232_backtest_engine.md` §18.
 
-### 4.4 Versions 5–10 (Stage F … G3)
+### 4.4 Versions 5–11 (Stage F … G4)
 
 Additive only; each version adds tables and indexes without touching earlier ones.
 
@@ -291,12 +293,15 @@ Additive only; each version adds tables and indexes without touching earlier one
 | 8 | G1 | `data_update_runs` |
 | 9 | G2 | `strategy_versions`; `strategy_definitions.current_version_id`; `strategy_backtest_runs.strategy_version_id` |
 | 10 | G3 | `research_experiments`, `research_experiment_runs` |
+| 11 | G4 | `validation_studies`, `validation_folds`, `validation_trials` (+ indexes `idx_validation_studies_created`, `idx_validation_folds_status`) | create-only; no backfill |
 
 Migration 009 is the only one in this range that touches existing tables: it adds
 two nullable columns and back-fills `strategy_versions` with one `v1-<strategy_id>`
 row per existing definition (old runs keep `strategy_version_id = NULL`). Migration
-010 is create-only. Details: `docs/technical_specification/G/03_g2_versioning.md`
-and `G/04_g3_experiments.md`.
+010 is create-only. `MIGRATION_011` is create-only (no backfill, no foreign keys);
+it is required before any validation study can be stored. Details:
+`docs/technical_specification/G/03_g2_versioning.md`,
+`G/04_g3_experiments.md` and `G/05_g4_validation.md`.
 
 ## 5. Repository API (`fa/data/database/repository.py`)
 

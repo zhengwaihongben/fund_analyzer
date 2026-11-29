@@ -2,7 +2,7 @@
 
 日期：2026-11-27
 規格：`docs/technical_specification/G/02_g1_data_management.md`（使用者 m20832 的 G1 規格）
-狀態：實作完成，等待審查。
+狀態：已接受（2026-11-27）。
 
 ---
 
@@ -91,6 +91,7 @@ summary：`good 5 / warning 0 / poor 17 / invalid 0 / missing 0`。
    外匯仍報價的平日）。若要改成美股日曆，需先改規格與
    `fx_pipeline.previous_fx_session` 的語意，不能只改覆蓋計算。
 2. **基準指數**：`.NDX` 目前仍不在 `market_prices`（G1 只做 inventory，不下載）。
+   > 追記（2026-11-29）：`.NDX` 已於 G1 之後的批次補入 `market_prices`；正式庫現況 752 筆。上述限制僅描述 G1 交付當時，不代表現況。
 3. **legacy 73 列**：只標記、不刪除、不補 `available_at`。
 4. **GUI 查詢是同步 service 呼叫包在 worker 裡**：與既有 F4 的覆蓋檢查一致；
    本批未改成非同步資料庫 API。

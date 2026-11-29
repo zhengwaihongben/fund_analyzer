@@ -3,7 +3,7 @@
 本批（G1）把「資料夠不夠、缺在哪裡、怎麼補」變成可查、可計畫、可記錄的功能，
 並保持回測引擎、`StrategySpec`、fingerprint 與 `run_id` 完全不變。
 
-狀態：**implemented（2026-11-27）**，等待審查。G1-A13（production 補齊）需使用者另行同意。
+狀態：**已接受（2026-11-27）**。G1-A13（production 補齊）為選用項目，待使用者另行同意後執行。
 
 ---
 
@@ -140,9 +140,7 @@ Repository 追加：`save_data_update_run(record)`、`list_data_update_runs(limi
 
 ## 7. 與規格的差異（誠實記錄）
 
-1. **純函式測試檔名**：規格寫 `tests/test_data_coverage.py`，但該檔名已屬於
-   執行前覆蓋檢查（F4/修改 2）。G1 的純函式測試放在 `tests/test_coverage.py`，
-   服務測試在 `tests/test_data_management.py`。
+1. **純函式測試檔名**：規格初稿曾誤植 F4 覆蓋檢查所用的測試檔名；G1 的純函式測試以本文件 §8 的 `tests/test_coverage.py` 為準（該檔名在 F4 屬於執行前覆蓋檢查，兩者不同）。
 2. **`CoverageRow` 追加三個欄位**（`missing_dates`、`duplicate_rows`、`stale_sessions`）：
    讓 `detect_gaps` 不必第二次查資料庫；所有欄位都有預設值，規格介面不變。
 3. **Repository 追加兩個唯讀查詢**（`coverage_price_rows`、`coverage_fx_rows`）：

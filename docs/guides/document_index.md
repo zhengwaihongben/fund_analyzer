@@ -64,6 +64,21 @@
 
 G 階段（研究基礎設施與策略驗證）的文件與證據隨批次增加，規格在
 `../technical_specification/G/`，批次證據在 `../development/g_evidence/`。
+逐批對照（規格路徑相對 `docs/technical_specification/`；證據路徑相對 `docs/development/`）：
+
+| 批次 | 規格 | 證據 | 審查/交付 |
+| --- | --- | --- | --- |
+| G0 | `G/01_g0_baseline.md` | `g_evidence/G0_baseline.md` | `review_records/SHA256SUMS_G0` |
+| G1 | `G/02_g1_data_management.md` | `g_evidence/G1_data_management.md` | `review_artifacts`/交付訊息 |
+| G2 | `G/03_g2_versioning.md` | `g_evidence/G2_versions.md` | 同上 |
+| G3 | `G/04_g3_experiments.md` | `g_evidence/G3_experiments.md` | 同上 |
+| G4 | `G/05_g4_validation.md` | `g_evidence/G4_validation.md` | 同上 |
+| G5 | `G/06_g5_visualization.md` | `g_evidence/G5_visualization.md` | 同上 |
+| G6 | `G/07_g6_research_delivery.md` | `g_evidence/G6_delivery.md` | `review_records/SHA256SUMS_G6` |
+
+批次狀態表見 [`G/README.md`](../technical_specification/G/README.md)；
+G 階段計畫原文見 `fund_analyzer_G_stage_development_plan.md`；
+G 階段交付 manifest 見 [`release_manifest_gstage.md`](../development/release_manifest_gstage.md)。
 
 ## 其他
 
