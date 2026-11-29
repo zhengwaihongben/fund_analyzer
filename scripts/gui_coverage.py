@@ -13,7 +13,13 @@ Run with::
 
     python scripts/gui_coverage.py [--threshold 0.60] [--module-threshold 0.30]
                                    [--min-tests 328] [--jobs 1] [--dry-run]
-                                   [--report PATH]
+                                   [--report PATH | --no-write]
+
+By default the script only prints the report-line summary and does **not** write
+``docs/development/gui_coverage.md``: a per-batch check must never overwrite the
+committed evidence with a negative run such as ``--threshold 1.01``.  Pass
+``--report PATH`` to write the report explicitly, or ``--no-write`` to say so
+out loud.
 """
 from __future__ import annotations
 
@@ -303,9 +309,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="parallel GUI test modules (default 1)")
     parser.add_argument("--dry-run", action="store_true",
                         help="print the discovered modules/tests and exit")
-    parser.add_argument("--report", type=Path, default=REPORT,
-                        help=f"report path (default {REPORT.relative_to(ROOT)})")
+    parser.add_argument("--report", type=Path, default=None,
+                        help="write the report to this path (default: do not write)")
+    parser.add_argument("--no-write", action="store_true",
+                        help="never write the committed report (the safe default)")
     args = parser.parse_args(argv)
+    if args.report is not None and args.no_write:
+        parser.error("--report 與 --no-write 不可同時使用")
 
     modules = discover_gui_modules()
     tests = discover_gui_tests()
@@ -331,9 +341,11 @@ def main(argv: list[str] | None = None) -> int:
     text = _report_text(summary, threshold=args.threshold,
                         module_threshold=args.module_threshold,
                         min_tests=args.min_tests, checks=checks)
-    report = Path(args.report)
-    report.parent.mkdir(parents=True, exist_ok=True)
-    report.write_text(text, encoding="utf-8", newline="\r\n")
+    if args.report is not None:
+        report = Path(args.report)
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text(text, encoding="utf-8", newline="\r\n")
+        print(f"報告已寫入：{report}")
     print(text)
     if checks:
         print(f"GUI: {len(checks)} CHECK(S) FAILED")

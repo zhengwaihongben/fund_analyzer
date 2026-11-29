@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -86,6 +87,35 @@ class DryRunTests(unittest.TestCase):
             self.assertIn("fa/gui/", output)
             self.assertIn("GUI tests:", output)
             self.assertIn("tests/test_gui", output)
+
+
+class WriteTests(unittest.TestCase):
+    """P6.1 F2: a per-batch run must not overwrite the committed report."""
+
+    def _run(self, argv):
+        fake = {"module": "tests/test_gui_launcher.py", "tests_run": 400,
+                "failures": 0, "detail": [], "hits": {}}
+        with mock.patch.object(coverage, "discover_gui_tests",
+                               return_value=(ROOT / "tests" / "test_gui_launcher.py",)), \
+                mock.patch.object(coverage, "run_module", return_value=fake), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return coverage.main(argv)
+
+    def test_the_default_run_leaves_the_committed_report_alone(self) -> None:
+        target = ROOT / "docs" / "development" / "gui_coverage.md"
+        before = target.read_bytes()
+        self.assertIn(self._run([]), (0, 1))
+        self.assertEqual(target.read_bytes(), before)
+
+    def test_the_report_is_written_only_when_a_path_is_given(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "gui_coverage.md"
+            self._run(["--report", str(target)])
+            self.assertTrue(target.is_file())
+
+    def test_no_write_cannot_be_combined_with_a_report_path(self) -> None:
+        with self.assertRaises(SystemExit):
+            self._run(["--no-write", "--report", "x.md"])
 
 
 if __name__ == "__main__":  # pragma: no cover

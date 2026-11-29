@@ -105,3 +105,39 @@ Since P3 the manifest also records `environment` (Python/Tk/fa versions, package
 versions, git commit plus the reason it is unavailable) and `data_snapshot`
 (schema version, window, per-table and per-series row counts, first/last dates
 and SHA-256, plus the rebuild SQL). It never embeds price or FX rows.
+
+## Empirical loop and cross-currency comparison (P6)
+
+- **Production research loop** — `scripts/p6_empirical_loop.py` rehearses the
+  whole research loop on a throwaway copy, verifies the copy, then (only with
+  `--i-have-authorisation`) writes the same loop to the production database:
+
+  ```bash
+  python scripts/p6_empirical_loop.py backup --db data/database/fund_analyzer.db
+  python scripts/p6_empirical_loop.py rehearse --db data/database/fund_analyzer.db --workdir %TEMP%\p6_loop
+  python scripts/p6_empirical_loop.py verify-copy --copy %TEMP%\p6_loop\loop.db
+  python scripts/p6_empirical_loop.py apply --db data/database/fund_analyzer.db --backup data/database/backups/p6_<UTC>/fund_analyzer.db --i-have-authorisation
+  python scripts/p6_empirical_loop.py verify --db data/database/fund_analyzer.db
+  ```
+
+  The backup directory keeps the database plus its `-wal`/`-shm` bytes and
+  SHA-256 in `backup_manifest.json`. `apply` refuses a backup that does not
+  match the current database, runs a pre-flight verification after the write,
+  and restores the backup automatically when a stage fails. The three research
+  bundles land in `output/research/bundles/`.
+
+- **跨幣種比較** — `scripts/compare_runs_in_base.py` converts both runs to one
+  base currency (default CNY) before comparing. When both runs already use the
+  base currency it loads no FX at all and the report is identical to
+  `scripts/compare_runs.py`.
+
+  ```bash
+  python scripts/compare_runs_in_base.py --left RUN_A --right RUN_B --database data/database/fund_analyzer.db
+  python scripts/compare_runs_in_base.py --left RUN_A --right RUN_B --database data/database/fund_analyzer.db --base-currency USD --json
+  ```
+
+  The rate is CNY per unit (the `fx_rates` convention). A missing rate falls
+  back to the closest earlier FX date for at most five FX sessions; a larger
+  gap, or more than 2 % / 10 sessions without a rate, is refused with a message
+  that points at **資料管理 → 更新 → 缺失補齊**. The backtest engine still
+  produces CNY-based runs only; conversion applies to comparison and reports.

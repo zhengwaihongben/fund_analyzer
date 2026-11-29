@@ -143,3 +143,18 @@ G0–G6 的已知限制集中在此，來源是各批證據文件的「已知限
   `usage.md` 補唯讀複本說明；行為不變（仍拒絕、不自動 checkpoint）。
 - P4.1（P4 複審 low）：測試與 `.git` 解耦（無 `.git` 的樹也能全綠）、`verify_research_bundle`
   數量行改前綴 `檔案數：`、`export_results_csv` 先載入實驗再檢查覆寫。
+
+## P6 — production empirical loop & cross-currency comparison (2026-11-29)
+
+- B12：`scripts/p6_empirical_loop.py`（`backup`／`rehearse`／`verify-copy`／
+  `apply`／`restore`／`verify`）把完整研究循環先在複本上跑通並驗收，再以
+  `--i-have-authorisation` 寫入正式庫；備份記錄 db／`-wal`／`-shm` 的 bytes 與
+  SHA-256，apply 失敗會自動還原並回報失敗階段。
+- 正式庫由 20 筆 run 增加到 69 筆（3 筆 base + 4 筆實驗 + 42 筆驗證）、
+  `strategy_definitions`／`strategy_versions` 各 3、實驗 1、研究 2、fold 14、
+  trial 28；三份研究包驗證通過（證據見 `g_evidence/P6_empirical_loop.md`）。
+- B16：`fa/reporting/currency_conversion.py` 與
+  `fa/application/currency_comparison.py` 提供跨幣種比較（預設 CNY，三角換算、
+  最近 5 個 FX 交易日回退、缺值門檻 2 %／10 日）；`scripts/compare_runs_in_base.py`
+  是同幣別 no-op、跨幣別才載入 FX 的 CLI。GUI 入口留到 P6.1，引擎仍只產生
+  CNY 基準 run。
