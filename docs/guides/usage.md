@@ -53,6 +53,27 @@ python fund_analyzer.py 000369 --qdii-backtest
 Strategy backtests, stored-report rendering and data maintenance have their own
 scripts — see [Strategy backtesting](#strategy-backtesting).
 
+## Multi-run comparison and experiment CSVs (P4)
+
+- **GUI** — 報告與歷史 → 回測歷史：選 2 筆按「比較選取回測」開啟既有比較視窗；
+  選 3–6 筆按同一按鈕開啟「多組回測比較」，可切換排名指標並匯出 Markdown。
+  排名只用已保存的全期指標；權益曲線取其共同交易日、起點正規化為 100，僅供
+  視覺比較。
+- **CLI**
+
+  ```bash
+  python scripts/compare_runs.py --runs RUN_A,RUN_B --rank-by sharpe
+  python scripts/compare_runs.py --runs RUN_A,RUN_B,RUN_C --json
+  python scripts/compare_runs.py --runs RUN_A,RUN_B --md output/reports/multi.md
+  ```
+
+  沒有 `--md`／`--json` 時把 Markdown 印到 stdout；結束碼 0 成功、1 找不到
+  資料庫或回測、2 參數錯誤。
+- **實驗 CSV** — 研究實驗視窗 → 選一個實驗 → 「匯出 CSV」，輸出
+  `output/research/csv/<experiment_id>_results.csv`（UTF-8 BOM、CRLF；包含
+  失敗與 reused 的變體，欄位是固定頭尾加上排序後的參數與指標聯集）。
+
+
 ## Research bundle verification (P3)
 
 Exported research bundles (`experiment_<id>` / `validation_<id>` directories or

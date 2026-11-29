@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import tempfile
+import time
 import tkinter as tk
 import unittest
 from datetime import date
@@ -91,6 +92,15 @@ class ContentTests(_ComparisonCase):
 
 
 class ExportTests(_ComparisonCase):
+    def pump(self, predicate, timeout: float = 20.0) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.root.update()
+            if predicate():
+                return True
+            time.sleep(0.01)
+        return predicate()
+
     def test_export_reports_the_written_path(self):
         target = Path(self._tmp.name) / "out" / "comparison.md"
 
@@ -100,29 +110,36 @@ class ExportTests(_ComparisonCase):
                               encoding="utf-8", newline="\r\n")
             return target
 
-        service = mock.Mock()
-        service.export_comparison.side_effect = fake_export
-        window = self._window(service)
-        window.export()
+        window = self._window()
+        with mock.patch.object(reporting, "export_comparison",
+                               side_effect=fake_export):
+            window.export()
+            self.assertEqual(str(window.export_button["state"]), "disabled")
+            self.assertTrue(self.pump(
+                lambda: "已匯出：" in window.status_var.get()))
         self.assertTrue(target.exists())
         self.assertIn(str(target), window.status_var.get())
 
     def test_export_defaults_to_the_output_reports_directory(self):
         reports = Path(self._tmp.name) / "output" / "reports"
+        window = self._window()  # real service, no target_dir override
         with mock.patch.object(reporting, "REPORTS_DIR", reports):
-            window = self._window()  # real service, no target_dir override
             window.export()
+            self.assertTrue(self.pump(
+                lambda: "已匯出：" in window.status_var.get()))
         files = list(reports.glob("*.md"))
         self.assertEqual(len(files), 1)
         self.assertIn(str(reports), window.status_var.get())
         self.assertIn("_vs_", files[0].name)
 
     def test_export_failure_is_a_status_line(self):
-        service = mock.Mock()
-        service.export_comparison.side_effect = OSError("disk full")
-        window = self._window(service)
-        window.export()
-        self.assertIn("匯出失敗：disk full", window.status_var.get())
+        window = self._window()
+        with mock.patch.object(reporting, "export_comparison",
+                               side_effect=OSError("disk full")):
+            window.export()
+            self.assertTrue(self.pump(
+                lambda: "匯出失敗" in window.status_var.get()))
+        self.assertIn("disk full", window.status_var.get())
         self.assertTrue(window.winfo_exists())
 
     def test_close_runs_the_callback_once(self):

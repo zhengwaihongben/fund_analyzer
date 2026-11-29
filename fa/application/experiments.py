@@ -35,9 +35,13 @@ from fa.backtesting.models import (
     Weighting,
 )
 from fa.backtesting.warmup import CALENDAR_FALLBACK, plan_warmup, strategy_anchor
+from fa.config import PROJECT_ROOT
 from fa.data.database.repository import Repository
+from fa.reporting.experiment_csv import CSV_SUFFIX, results_to_csv, write_csv
 
 DEFAULT_DATABASE = backtesting_service.DEFAULT_DATABASE
+
+EXPERIMENT_CSV_DIR = PROJECT_ROOT / "output" / "research" / "csv"
 
 EXPERIMENT_STATUSES = (
     "draft", "ready", "running", "completed",
@@ -83,6 +87,7 @@ PREVIEW_LIMIT = 10
 __all__ = [
     "AXIS_ORDER",
     "DEFAULT_SELECTION_METRIC",
+    "EXPERIMENT_CSV_DIR",
     "EXPERIMENT_STATUSES",
     "Experiment",
     "ExperimentDefinition",
@@ -104,6 +109,8 @@ __all__ = [
     "delete_experiment",
     "expand_parameter_space",
     "experiment_results",
+    "export_results_csv",
+    "results_csv_path",
     "get_experiment",
     "list_experiment_runs",
     "list_experiments",
@@ -1046,6 +1053,32 @@ def experiment_results(experiment_id: str, *,
                 error=item.get("error"),
             ))
     return _rank_results(results, metric, descending)
+
+
+def results_csv_path(experiment_id: str, *,
+                     target_dir: str | Path | None = None) -> Path:
+    """The CSV path for one experiment (no I/O)."""
+    identifier = str(experiment_id or "").strip()
+    if not identifier:
+        raise ValueError("experiment_id 不可為空")
+    directory = Path(target_dir) if target_dir is not None else EXPERIMENT_CSV_DIR
+    return directory / f"{identifier}{CSV_SUFFIX}"
+
+
+def export_results_csv(
+    experiment_id: str, *,
+    repository_path: str | Path | None = None,
+    target_dir: str | Path | None = None,
+    overwrite: bool = False,
+) -> Path:
+    """Write the variant-level CSV from the stored runs (read-only)."""
+    target = results_csv_path(experiment_id, target_dir=target_dir)
+    if target.exists() and not overwrite:
+        raise FileExistsError(
+            f"CSV 已存在：{target}；如需覆寫請傳 overwrite=True")
+    results = experiment_results(
+        experiment_id, repository_path=repository_path, read_only=True)
+    return write_csv(target, results_to_csv(results))
 
 
 def _rank_results(results: list[ExperimentResult], metric: str,

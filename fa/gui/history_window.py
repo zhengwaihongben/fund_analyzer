@@ -188,7 +188,7 @@ class _HistoryPane(ttk.Frame):
         self.compare_button = None
         if on_compare is not None:
             self.compare_button = ttk.Button(
-                actions, text="比較選取兩份", command=self._emit_compare,
+                actions, text="比較選取回測", command=self._emit_compare,
                 state="disabled")
             self.compare_button.pack(side="left", padx=(8, 0))
         self.path_var = tk.StringVar(value="")
@@ -246,7 +246,7 @@ class _HistoryPane(ttk.Frame):
         selection = self.tree.selection()
         if self.compare_button is not None:
             self.compare_button.configure(
-                state="normal" if len(selection) == 2 else "disabled")
+                state="normal" if len(selection) >= 2 else "disabled")
         if len(selection) != 1:
             self._clear_detail()
             return
@@ -360,18 +360,26 @@ class HistoryWindow(tk.Toplevel):
     # -- comparison (F7) ---------------------------------------------------
     def _compare_selected(self, indices) -> None:
         pane = self.backtest_pane
-        if len(indices) != 2:
-            pane.status_var.set("請選取兩筆回測")
+        if len(indices) < 2:
+            pane.status_var.set("請選取至少兩筆回測")
+            return
+        if len(indices) > 6:
+            pane.status_var.set("最多比較 6 筆回測")
             return
         try:
-            left = pane._rows[int(indices[0])]["run_id"]
-            right = pane._rows[int(indices[1])]["run_id"]
+            run_ids = [str(pane._rows[int(index)]["run_id"])
+                       for index in indices]
         except (IndexError, ValueError, KeyError):
-            pane.status_var.set("請選取兩筆回測")
+            pane.status_var.set("請選取至少兩筆回測")
             return
         try:
-            comparison = reporting.compare_backtest_runs(
-                str(left), str(right), repository_path=self.repository_path)
+            if len(run_ids) == 2:
+                comparison = reporting.compare_backtest_runs(
+                    run_ids[0], run_ids[1],
+                    repository_path=self.repository_path)
+            else:
+                comparison = reporting.compare_many_backtest_runs(
+                    run_ids, repository_path=self.repository_path)
         except LookupError as exc:
             pane.status_var.set(str(exc))
             return
@@ -381,13 +389,22 @@ class HistoryWindow(tk.Toplevel):
         except Exception as exc:  # noqa: BLE001 - status line, never a traceback
             pane.status_var.set(f"比較失敗：{exc}")
             return
-        from fa.gui.run_comparison_window import RunComparisonWindow
+        if len(run_ids) == 2:
+            from fa.gui.run_comparison_window import RunComparisonWindow
 
-        # A comparison export is a report, not a per-fund artefact: let the
-        # service use REPORTS_DIR (output/reports) instead of the fund folder.
-        window = RunComparisonWindow(
-            self, comparison, on_close=self._on_comparison_closed,
-            target_dir=None, repository_path=self.repository_path)
+            # A comparison export is a report, not a per-fund artefact: let the
+            # service use REPORTS_DIR (output/reports) instead of the fund folder.
+            window = RunComparisonWindow(
+                self, comparison, on_close=self._on_comparison_closed,
+                target_dir=None, repository_path=self.repository_path)
+        else:
+            from fa.gui.multi_run_comparison_window import (
+                MultiRunComparisonWindow,
+            )
+
+            window = MultiRunComparisonWindow(
+                self, comparison, on_close=self._on_comparison_closed,
+                target_dir=None, repository_path=self.repository_path)
         self._comparison_window = window
         pane.status_var.set("已開啟比較視窗")
 

@@ -192,6 +192,23 @@ def _bundle_work(reporter: Any, experiment_id: str,
         "experiment", experiment_id, repository_path=repository_path)
 
 
+def _report_work(reporter: Any, experiment_id: str,
+                 repository_path: Any) -> Any:
+    reporter.report("匯出研究報告…")
+    from fa.application import research_reports
+    return research_reports.export_experiment_report(
+        experiment_id, repository_path=repository_path)
+
+
+def _csv_work(reporter: Any, experiment_id: str, target_dir: Any,
+              repository_path: Any, overwrite: bool) -> Any:
+    reporter.report("整理變體結果…")
+    from fa.application import experiments
+    return experiments.export_results_csv(
+        experiment_id, repository_path=repository_path,
+        target_dir=target_dir, overwrite=overwrite)
+
+
 class ExperimentWindow(tk.Toplevel):
     """Experiment list + draft editor + preflight/run + results."""
 
@@ -291,6 +308,11 @@ class ExperimentWindow(tk.Toplevel):
         self.tabs.pack(fill="both", expand=True, pady=(4, 0))
         results_tab = ttk.Frame(self.tabs)
         self.tabs.add(results_tab, text="結果")
+        results_bar = ttk.Frame(results_tab)
+        results_bar.pack(fill="x", pady=(0, 2))
+        self._export_csv_button = ttk.Button(
+            results_bar, text="匯出 CSV", command=self.export_csv)
+        self._export_csv_button.pack(side="right")
         self.detail_text = tk.Text(results_tab, height=4, wrap="word")
         self.detail_text.pack(fill="x", pady=(0, 2))
         self.results_tree = self._tree(results_tab, RESULT_COLUMNS, RESULT_WIDTHS, height=8)
@@ -533,14 +555,22 @@ class ExperimentWindow(tk.Toplevel):
 
     # -- worker plumbing ------------------------------------------------
     def _submit(self, work: Callable[..., Any], args: tuple[Any, ...],
-                on_result: Callable[[bool, Any], None], busy_text: str) -> None:
+                on_result: Callable[[bool, Any], None], busy_text: str,
+                on_progress: Callable[[str], None] | None = None) -> None:
         if self.worker.is_running:
             self._say("目前有工作在執行，請稍候")
             return
         self._say(busy_text)
         if self.worker.is_running:
             return
-        self.worker.submit(work, *args, on_result=on_result)
+        if on_progress is None:
+            on_progress = self._on_progress
+        self.worker.submit(work, *args, on_progress=on_progress,
+                           on_result=on_result)
+
+    def _on_progress(self, message: str) -> None:
+        if not self._closed:
+            self._say(f"進行中：{message}")
 
     def _on_preflight(self, ok: bool, payload: Any) -> None:
         if not ok:
@@ -586,10 +616,12 @@ class ExperimentWindow(tk.Toplevel):
         ttk.Button(bar, text="繪製", command=self.draw_visualisation).pack(side="left")
         exports = ttk.Frame(parent)
         exports.pack(fill="x", pady=(0, 2))
-        ttk.Button(exports, text="匯出研究包",
-                   command=self.export_bundle).pack(side="right")
-        ttk.Button(exports, text="匯出研究報告",
-                   command=self.export_report).pack(side="right", padx=4)
+        self._export_bundle_button = ttk.Button(
+            exports, text="匯出研究包", command=self.export_bundle)
+        self._export_bundle_button.pack(side="right")
+        self._export_report_button = ttk.Button(
+            exports, text="匯出研究報告", command=self.export_report)
+        self._export_report_button.pack(side="right", padx=4)
         self.visual_canvas = tk.Canvas(parent, width=drawing.WIDTH,
                                        height=drawing.HEIGHT, background="#ffffff",
                                        highlightthickness=0)
@@ -688,28 +720,74 @@ class ExperimentWindow(tk.Toplevel):
             f"{y_axis} × {x_axis}：{len(grid.cells)} 格；灰色格 = 無資料／失敗；"
             "紅點 = 該格含失敗變體")
 
+    def _set_exports_enabled(self, enabled: bool) -> None:
+        state = "normal" if enabled else "disabled"
+        for name in ("_export_bundle_button", "_export_report_button",
+                     "_export_csv_button"):
+            button = getattr(self, name, None)
+            if button is not None:
+                button.configure(state=state)
+
     def export_report(self) -> None:
         if self._selected is None:
             self._say("請先選擇一個實驗")
             return
-        try:
-            from fa.application import research_reports
-            path = research_reports.export_experiment_report(
-                self._selected.experiment_id, repository_path=self.repository_path)
-        except Exception as exc:  # noqa: BLE001 - status line only
-            self._say(f"匯出失敗：{exc}")
+        self._set_exports_enabled(False)
+        self._submit(
+            _report_work, (self._selected.experiment_id, self.repository_path),
+            self._on_report, "匯出研究報告…")
+
+    def _on_report(self, ok: bool, payload: Any) -> None:
+        self._set_exports_enabled(True)
+        if not ok:
+            detail = (f"{type(payload).__name__}: {payload}"
+                      if isinstance(payload, BaseException) else str(payload))
+            self._say(f"匯出失敗：{detail}")
             return
-        self._say(f"已匯出研究報告：{path}")
+        self._say(f"已匯出研究報告：{payload}")
+
+    def export_csv(self) -> None:
+        if self._selected is None:
+            self._say("請先選擇一個實驗")
+            return
+        experiment_id = self._selected.experiment_id
+        try:
+            path = self.service.results_csv_path(experiment_id)
+        except Exception as exc:  # noqa: BLE001 - status line only
+            self._say(f"匯出 CSV 失敗：{type(exc).__name__}: {exc}")
+            return
+        overwrite = False
+        if Path(path).exists():
+            if not messagebox.askyesno("覆寫 CSV", f"{path} 已存在，要覆寫嗎？"):
+                self._say("已取消：未覆寫")
+                return
+            overwrite = True
+        self._set_exports_enabled(False)
+        self._submit(
+            _csv_work,
+            (experiment_id, None, self.repository_path, overwrite),
+            self._on_csv, "匯出 CSV…")
+
+    def _on_csv(self, ok: bool, payload: Any) -> None:
+        self._set_exports_enabled(True)
+        if not ok:
+            detail = (f"{type(payload).__name__}: {payload}"
+                      if isinstance(payload, BaseException) else str(payload))
+            self._say(f"匯出 CSV 失敗：{detail}")
+            return
+        self._say(f"已匯出 CSV：{payload}")
 
     def export_bundle(self) -> None:
         if self._selected is None:
             self._say("請先選擇一個實驗")
             return
+        self._set_exports_enabled(False)
         self._submit(
             _bundle_work, (self._selected.experiment_id, self.repository_path),
             self._on_bundle, "建立研究包…")
 
     def _on_bundle(self, ok: bool, payload: Any) -> None:
+        self._set_exports_enabled(True)
         if not ok:
             detail = (f"{type(payload).__name__}: {payload}"
                       if isinstance(payload, BaseException) else str(payload))

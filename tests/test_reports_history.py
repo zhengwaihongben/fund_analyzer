@@ -18,6 +18,7 @@ from fa.models.estimation import EstimationResult, EstimationRun
 from fa.gui import history_window as history_mod
 from fa.gui.history_window import (HistoryWindow, backtest_history_rows,
                                    estimation_history_rows)
+from fa.gui.multi_run_comparison_window import MultiRunComparisonWindow
 from tests.fixtures.backtesting import NOW, build_store, make_spec
 
 
@@ -311,6 +312,9 @@ class HistoryComparisonTests(_HistoryWindowCase):
             spec = make_spec(store, sessions=40, drift_threshold=0.0,
                              spec_id="fixture-secondary")
             self.second_run, _ = run_backtest(spec, repository, now=NOW)
+            third = make_spec(store, sessions=40, drift_threshold=0.05,
+                              spec_id="fixture-third")
+            self.third_run, _ = run_backtest(third, repository, now=NOW)
         finally:
             repository.close()
 
@@ -344,7 +348,7 @@ class HistoryComparisonTests(_HistoryWindowCase):
         window = self._window()
         pane = window.backtest_pane
         self.assertTrue(self.pump(
-            lambda: len(pane.tree.get_children()) == 2))
+            lambda: len(pane.tree.get_children()) == 3))
         return window, pane
 
     def test_f7_compare_button_needs_exactly_two_rows(self):
@@ -354,6 +358,9 @@ class HistoryComparisonTests(_HistoryWindowCase):
         self.root.update()
         self.assertEqual(str(pane.compare_button.cget("state")), "disabled")
         pane.tree.selection_set(("0", "1"))
+        self.root.update()
+        self.assertEqual(str(pane.compare_button.cget("state")), "normal")
+        pane.tree.selection_set(("0", "1", "2"))
         self.root.update()
         self.assertEqual(str(pane.compare_button.cget("state")), "normal")
 
@@ -375,6 +382,20 @@ class HistoryComparisonTests(_HistoryWindowCase):
         self.assertIsNone(opened.target_dir)  # -> export_comparison uses REPORTS_DIR
         self.assertEqual(len(opened.metric_tree.get_children()), 13)
         self.assertIn("已開啟比較視窗", pane.status_var.get())
+
+    def test_f7_three_selected_rows_open_the_multi_comparison(self):
+        window, pane = self._loaded_window()
+        window._compare_selected(("0", "1", "2"))
+        self.root.update()
+        opened = window._comparison_window
+        self.assertIsInstance(opened, MultiRunComparisonWindow)
+        self.assertEqual(len(opened.rank_tree.get_children()), 3)
+        self.assertIn("已開啟比較視窗", pane.status_var.get())
+
+    def test_f7_more_than_six_rows_are_rejected(self):
+        window, pane = self._loaded_window()
+        window._compare_selected(("0", "1", "2", "3", "4", "5", "6"))
+        self.assertIn("最多比較 6 筆回測", pane.status_var.get())
 
     def test_f7_closing_the_history_window_closes_the_comparison(self):
         window, _pane = self._loaded_window()

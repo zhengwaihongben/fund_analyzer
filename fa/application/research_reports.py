@@ -560,7 +560,9 @@ def verify_research_bundle(path: str | Path, *, database_path: str | Path | None
                 ok=False, path=target, error=f"{type(exc).__name__}: {exc}")
         files = 1 + len(manifest.charts)
         ok = True
-        snapshot_state = "skipped" if not manifest.data_snapshot else "skipped"
+        # F2 (P3 review): the dead ternary is gone.  A bundle without
+        # data_snapshot can only be "skipped"; the CLI prints the reason.
+        snapshot_state = "skipped"
         error = ""
         if database_path is not None and manifest.data_snapshot:
             window = (manifest.data_snapshot or {}).get("window") or {}

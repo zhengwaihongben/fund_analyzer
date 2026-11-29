@@ -14,6 +14,7 @@ is closed in ``finally`` — importing this module must not start a backtest.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Sequence
 
 from fa.application import backtesting, estimation
 from fa.config import PROJECT_ROOT
@@ -23,6 +24,13 @@ from fa.reporting.run_comparison import (
     RunComparison,
     compare_runs,
     render_comparison,
+)
+from fa.reporting.multi_comparison import (
+    DEFAULT_RANK_METRIC,
+    MAX_COMPARE_RUNS,
+    MultiRunComparison,
+    compare_many_runs,
+    render_multi_comparison,
 )
 
 REPORTS_DIR = PROJECT_ROOT / "output" / "reports"
@@ -138,6 +146,58 @@ def export_comparison(
     return _write(text, name, COMPARISON_SUFFIX, target_dir)
 
 
+def compare_many_backtest_runs(
+    run_ids: Sequence[str],
+    *,
+    repository_path: str | Path | None = None,
+    rank_by: str = DEFAULT_RANK_METRIC,
+) -> MultiRunComparison:
+    """Load two to six persisted runs in one **read-only** repository."""
+    ids = [str(item if item is not None else "").strip() for item in run_ids]
+    if len(ids) < 2:
+        raise ValueError("多組比較至少需要 2 筆回測")
+    if len(ids) > MAX_COMPARE_RUNS:
+        raise ValueError(
+            f"多組比較最多 {MAX_COMPARE_RUNS} 筆回測（收到 {len(ids)} 筆）")
+    seen: set[str] = set()
+    for run_id in ids:
+        if not run_id:
+            raise ValueError("回測 run_id 不可為空")
+        if run_id in seen:
+            raise ValueError(f"run_id 重複：{run_id}")
+        seen.add(run_id)
+    if repository_path is None:
+        raise ValueError("比較需要明確指定資料庫路徑")
+
+    from fa.data.database.repository import Repository
+
+    repository = Repository(Path(repository_path), read_only=True)
+    try:
+        runs = []
+        for run_id in ids:
+            run = repository.load_backtest_run(run_id)
+            if run is None:
+                raise LookupError(f"找不到回測紀錄：{run_id}")
+            runs.append(run)
+    finally:
+        repository.close()
+    return compare_many_runs(runs, rank_by=rank_by)
+
+
+def render_multi_comparison_report(comparison: MultiRunComparison) -> str:
+    return render_multi_comparison(comparison)
+
+
+def export_multi_comparison(
+    comparison: MultiRunComparison,
+    *,
+    target_dir: str | Path | None = None,
+) -> Path:
+    text = render_multi_comparison(comparison)
+    name = f"multi_comparison_{len(comparison.runs)}runs"
+    return _write(text, name, COMPARISON_SUFFIX, target_dir)
+
+
 def _write(text: str, run_id: str, suffix: str,
            target_dir: str | Path | None) -> Path:
     directory = Path(target_dir) if target_dir is not None else REPORTS_DIR
@@ -153,8 +213,10 @@ __all__ = [
     "ESTIMATION_SUFFIX",
     "REPORTS_DIR",
     "compare_backtest_runs",
+    "compare_many_backtest_runs",
     "export_backtest",
     "export_comparison",
+    "export_multi_comparison",
     "export_estimation",
     "history_backtests",
     "history_estimations",
@@ -162,4 +224,5 @@ __all__ = [
     "render_backtest",
     "render_estimation",
     "render_run_comparison",
+    "render_multi_comparison_report",
 ]

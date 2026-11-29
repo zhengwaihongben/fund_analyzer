@@ -15,6 +15,7 @@ from typing import Any, Callable
 from fa.application import reporting as reporting_service
 from fa.gui import formatting
 from fa.gui import research_canvas as drawing
+from fa.gui.worker import WorkerBridge
 from fa.reporting import research_charts as charts
 
 METRIC_COLUMNS = (("指標", "指標", 140), ("left", "左", 120),
@@ -46,6 +47,12 @@ def _fill_tree(tree: ttk.Treeview, rows: list[list[str]]) -> None:
         tree.insert("", "end", values=tuple(row))
 
 
+def _export_work(reporter: Any, comparison: Any, target_dir: Any) -> Any:
+    reporter.report("匯出比較報告…")
+    from fa.application import reporting as service
+    return service.export_comparison(comparison, target_dir=target_dir)
+
+
 class RunComparisonWindow(tk.Toplevel):
     """Four read-only tabs plus one export button."""
 
@@ -55,6 +62,7 @@ class RunComparisonWindow(tk.Toplevel):
                  target_dir: str | None = None,
                  repository_path: Any = None) -> None:
         super().__init__(master)
+        self.worker = WorkerBridge(self)
         self.comparison = comparison
         self._on_close = on_close
         self.service = service_module
@@ -260,18 +268,35 @@ class RunComparisonWindow(tk.Toplevel):
 
     # -- actions -----------------------------------------------------------
     def export(self) -> None:
-        try:
-            path = self.service.export_comparison(
-                self.comparison, target_dir=self.target_dir)
-        except Exception as exc:  # noqa: BLE001 - status line, never a traceback
-            self.status_var.set(f"匯出失敗：{exc}")
+        self.export_button.configure(state="disabled")
+        self.status_var.set("匯出中…")
+        self.worker.submit(
+            _export_work, self.comparison, self.target_dir,
+            on_progress=self._on_progress, on_result=self._on_export)
+
+    def _on_progress(self, message: str) -> None:
+        if not self._closed:
+            self.status_var.set(f"進行中：{message}")
+
+    def _on_export(self, ok: bool, payload: Any) -> None:
+        if self._closed:
             return
-        self.status_var.set(f"已匯出：{path}")
+        self.export_button.configure(state="normal")
+        if not ok:
+            detail = (f"{type(payload).__name__}: {payload}"
+                      if isinstance(payload, BaseException) else str(payload))
+            self.status_var.set(f"匯出失敗：{detail}")
+            return
+        self.status_var.set(f"已匯出：{payload}")
 
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
+        try:
+            self.worker.close()
+        except Exception:
+            pass
         callback = self._on_close
         self._on_close = None
         if callback is not None:
