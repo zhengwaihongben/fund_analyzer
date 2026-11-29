@@ -19,6 +19,7 @@ import json
 import math
 from dataclasses import dataclass, field
 from datetime import datetime
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Callable
 
@@ -52,6 +53,8 @@ class EstimationView:
     warnings: list[str] = field(default_factory=list)
     message: str = ""
     inputs: dict[str, Any] = field(default_factory=dict)
+    quality: dict[str, Any] = field(default_factory=dict)
+    quality_source: str = ""
 
     @property
     def has_assets(self) -> bool:
@@ -68,8 +71,31 @@ class EstimationView:
             "warnings": list(self.warnings),
             "message": self.message,
             "inputs": dict(self.inputs),
+            "quality": dict(self.quality),
+            "quality_source": self.quality_source,
             "has_assets": self.has_assets,
         }
+
+
+def quality_detail(record: Mapping[str, Any],
+                   inputs: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
+    """品質明細的來源（D3-07）：紀錄本身 → 輸入快照 → 誠實留空。
+
+    本批不改 DDL，舊的 DB-only 紀錄沒有品質明細，回讀時就是 ``({}, "")``。
+    呼叫端必須把這種情況明確顯示成「明細不可得」，**不可**靜默省略或假造。
+    """
+    detail = (record or {}).get("quality")
+    if isinstance(detail, Mapping) and detail:
+        return dict(detail), "record"
+    run_id = str((record or {}).get("run_id") or "")
+    snapshots = (inputs or {}).get("snapshots")
+    if run_id and isinstance(snapshots, Mapping):
+        snapshot = snapshots.get(run_id)
+        if isinstance(snapshot, Mapping):
+            detail = snapshot.get("quality")
+            if isinstance(detail, Mapping) and detail:
+                return dict(detail), "inputs-snapshot"
+    return {}, ""
 
 
 def run_estimate(
@@ -112,6 +138,7 @@ def run_estimate(
             source = SOURCE_LIVE_RECORD if rows else ""
             message = "未寫入資料庫"
             warnings.append("估值結果未寫入資料庫，本次不會列入歷史清單")
+        quality, quality_source = quality_detail(record, inputs)
         return EstimationView(
             record=dict(record),
             mode="live",
@@ -122,6 +149,8 @@ def run_estimate(
             warnings=warnings,
             message=message,
             inputs=dict(inputs) if isinstance(inputs, dict) else {},
+            quality=quality,
+            quality_source=quality_source,
         )
     finally:
         repository.close()
@@ -154,6 +183,7 @@ def load_estimate(
         )
         warnings = [str(item) for item in summary.get("warnings") or []]
         message = "" if rows else NO_ASSET_SOURCE_TEXT
+        quality, quality_source = quality_detail(summary, inputs)
         return EstimationView(
             record=summary,
             mode="stored",
@@ -164,6 +194,8 @@ def load_estimate(
             warnings=warnings,
             message=message,
             inputs=dict(inputs) if isinstance(inputs, dict) else {},
+            quality=quality,
+            quality_source=quality_source,
         )
     finally:
         repository.close()

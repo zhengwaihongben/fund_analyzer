@@ -56,6 +56,7 @@ _QUALITY = {
     "medium": "中等",
     "high": "高",
     "partial": "部分覆蓋",
+    "unusable": "不可用",
     "insufficient": "資料不足",
     "failed": "失敗",
     "unknown": "未知",

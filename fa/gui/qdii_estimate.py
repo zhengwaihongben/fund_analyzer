@@ -13,6 +13,7 @@ GUI 只決定「哪個已保存的欄位怎麼格式化」。
 from __future__ import annotations
 
 import tkinter as tk
+from collections.abc import Mapping
 from tkinter import ttk
 from typing import Any
 
@@ -35,6 +36,12 @@ from fa.gui.formatting import (
     status_text,
 )
 from fa.gui.worker import WorkerBridge
+from fa.utils.data_quality import (
+    QUALITY_BLOCKING_LABELS,
+    QualityGrade,
+    QualityReport,
+    output_policy,
+)
 from fa.utils.logging_setup import get_logger
 
 
@@ -113,6 +120,59 @@ def _weight(value: Any) -> str:
     return pct(value, digits=2, signed=False)
 
 
+def policy_from_record(record: Mapping[str, Any] | None) -> dict[str, Any]:
+    """顯示政策（D3-08）：新紀錄自帶 policy，舊紀錄才回頭由等級推導。
+
+    三層來源依序是 ``record["quality_policy"]``、``record["quality"]["policy"]``，
+    最後才是「只有等級、沒有政策」的相容路徑；未知等級不拋錯，降級成保守的
+    「顯示但標示為 muted」。
+    """
+    record = record or {}
+    stored = record.get("quality_policy")
+    if isinstance(stored, Mapping) and stored.get("grade"):
+        return dict(stored)
+    detail = record.get("quality")
+    if isinstance(detail, Mapping):
+        stored = detail.get("policy")
+        if isinstance(stored, Mapping) and "show_point_estimate" in stored:
+            return dict(stored)
+    grade = str(record.get("data_quality") or "")
+    try:
+        report = QualityReport(grade=QualityGrade(grade))
+    except ValueError:
+        return {"grade": grade, "show_point_estimate": True,
+                "emphasis": "muted", "banner": "", "blocking_reasons": []}
+    return output_policy(report).to_dict()
+
+
+def headline_text(view: EstimationView) -> tuple[str, str]:
+    """標題文字與強調程度（D3-08）：不顯示點估計時連數字都不出現。"""
+    record = view.record or {}
+    policy = policy_from_record(record)
+    if policy.get("show_point_estimate") is False:
+        return "無法估算（品質不可用）", "muted"
+    status = record.get("status")
+    change = record.get("estimated_return")
+    if status in _STATUS_HEADLINE and change is not None:
+        label = "預估" if status == "partial" else "估算"
+        grade = str(policy.get("grade") or record.get("data_quality") or "")
+        suffix = f"（{quality_text(grade)}）" if grade in ("low", "unusable") else ""
+        emphasis = "muted" if grade == "low" else ""
+        return f"{label}漲跌 {_return(change)}{suffix}", emphasis
+    return f"無法估算（{status_text(status)}）", "muted"
+
+
+def _quality_summary(record: Mapping[str, Any]) -> str:
+    """摘要面板用的品質欄位：等級＋分數，不可用時明講。"""
+    text = quality_text(record.get("data_quality"))
+    score = record.get("quality_score")
+    if isinstance(score, (int, float)) and not isinstance(score, bool):
+        text = f"{text}（{score:.1f}）"
+    if policy_from_record(record).get("show_point_estimate") is False:
+        text = f"{text}／不可用"
+    return text
+
+
 def summary_fields(view: EstimationView) -> list[tuple[str, str]]:
     """Summary panel: every field comes straight from the stored record."""
     record = view.record or {}
@@ -136,7 +196,7 @@ def summary_fields(view: EstimationView) -> list[tuple[str, str]]:
             f"{look_ahead_text(record.get('look_ahead_status'), safe=record.get('look_ahead_safe'))}"
             f"（嚴格模式：{'開' if record.get('strict_pit') else '關'}）",
         ),
-        ("資料品質", quality_text(record.get("data_quality"))),
+        ("資料品質", _quality_summary(record)),
         (
             "前視狀態",
             look_ahead_text(
@@ -196,6 +256,20 @@ def quality_lines(view: EstimationView) -> list[str]:
     meta = _holding_meta(inputs)
     lines: list[str] = []
 
+    policy = policy_from_record(record)
+    grade = str(policy.get("grade") or record.get("data_quality") or "")
+    codes = [str(code) for code in (policy.get("blocking_reasons") or [])]
+    lines.append(f"品質等級：{quality_text(grade)}（{grade}）")
+    if codes:
+        lines.append("阻斷原因：" + "；".join(
+            f"{QUALITY_BLOCKING_LABELS.get(code, code)}（{code}）"
+            for code in codes))
+    else:
+        lines.append("阻斷原因：（無）")
+    banner = str(policy.get("banner") or "")
+    if banner:
+        lines.append(f"輸出政策：{banner}")
+
     quarter = record.get("holdings_quarter") or meta.get("quarter") or MISSING
     scope = scope_text(record.get("holdings_scope") or meta.get("scope"))
     disclosed = record.get("total_weight")
@@ -204,6 +278,10 @@ def quality_lines(view: EstimationView) -> list[str]:
     lines.append(
         f"持倉季度：{quarter} · 口徑：{scope}"
         f" · 已揭露權重 {_weight(disclosed) if disclosed is not None else MISSING}")
+    if str(record.get("holdings_scope") or meta.get("scope") or "") == "top10":
+        lines.append(
+            "Top 10 揭露：是（只有前十大持倉，其餘資產按未覆蓋處理；"
+            "此口徑品質最高只到 medium）")
 
     disclosure = record.get("disclosure_date") or meta.get("disclosure_date")
     if disclosure:
@@ -522,16 +600,13 @@ class QdiiEstimateWindow(tk.Toplevel):
         status = record.get("status")
         change = record.get("estimated_return")
 
-        if status in _STATUS_HEADLINE and change is not None:
-            label = "預估" if status == "partial" else "估算"
-            self.lbl_headline.configure(
-                text=f"{label}漲跌 {_return(change)}", foreground=color_for(change)
-            )
-        elif view.mode == "handover":
+        if view.mode == "handover":
             self.lbl_headline.configure(text="估值結果（分析交接）", foreground=_MUTED)
         else:
+            text, emphasis = headline_text(view)
             self.lbl_headline.configure(
-                text=f"無法估算（{status_text(status)}）", foreground=_MUTED
+                text=text,
+                foreground=_MUTED if emphasis == "muted" else color_for(change),
             )
 
         self.lbl_status.configure(
@@ -565,10 +640,11 @@ class QdiiEstimateWindow(tk.Toplevel):
     def _render_assets(self, view: EstimationView) -> None:
         for item in self.asset_tree.get_children():
             self.asset_tree.delete(item)
+        muted_all = policy_from_record(view.record or {}).get("emphasis") == "muted"
         for row, raw in zip(asset_table_rows(view), view.asset_rows):
             ok = raw.get("status") == "ok"
             value = raw.get("cny_return")
-            if not ok:
+            if muted_all or not ok:
                 tag = "muted"
             elif value is not None and value > 0:
                 tag = "positive"

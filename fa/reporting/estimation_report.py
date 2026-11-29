@@ -10,11 +10,15 @@ whatever the stored record does not contain is shown as ``—``.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from datetime import date, datetime
 from typing import Any
 
+from fa.utils.data_quality import QUALITY_DIMENSION_LABELS, QUALITY_GRADE_LABELS
+
 MISSING = "—"
 NO_ASSET_SOURCE_TEXT = "此執行未保存可用資產明細（僅存摘要）"
+QUALITY_DETAIL_MISSING_TEXT = "（明細不可得：此筆執行沒有品質明細快照，只有等級與分數）"
 
 _SCOPE = {"top10": "前十大（揭露口徑）", "full_portfolio": "完整組合"}
 
@@ -83,6 +87,30 @@ def _warnings(record: dict[str, Any], view: Any) -> list[str]:
     return [str(item) for item in values if str(item).strip()]
 
 
+def _quality_detail(view: Any, record: dict[str, Any]) -> dict[str, Any]:
+    """明細優先取 view.quality（D3-07 已解析來源），退回 record 自帶的。"""
+    detail = getattr(view, "quality", None)
+    if isinstance(detail, Mapping) and detail:
+        return dict(detail)
+    detail = record.get("quality")
+    return dict(detail) if isinstance(detail, Mapping) else {}
+
+
+def _policy(record: dict[str, Any], quality: dict[str, Any]) -> dict[str, Any]:
+    """輸出政策：record.quality_policy → quality.policy → 舊紀錄預設顯示。"""
+    stored = record.get("quality_policy")
+    if isinstance(stored, Mapping) and "show_point_estimate" in stored:
+        return dict(stored)
+    stored = quality.get("policy")
+    if isinstance(stored, Mapping) and "show_point_estimate" in stored:
+        return dict(stored)
+    return {"show_point_estimate": True}
+
+
+def _show_point_estimate(policy: dict[str, Any]) -> bool:
+    return policy.get("show_point_estimate") is not False
+
+
 def render(view: Any) -> str:
     """Render one estimation view as Markdown, values taken as stored."""
     record = getattr(view, "record", None) or {}
@@ -91,6 +119,12 @@ def render(view: Any) -> str:
     meta = _holdings_meta(inputs)
     run_id = getattr(view, "run_id", None) or record.get("run_id")
     mode = getattr(view, "mode", "") or record.get("mode", "")
+    quality = _quality_detail(view, record)
+    policy = _policy(record, quality)
+    show_estimate = _show_point_estimate(policy)
+    estimated_nav = _number(record.get("estimated_nav")) if show_estimate else MISSING
+    estimated_return = (
+        _pct_signed(record.get("estimated_return")) if show_estimate else MISSING)
 
     lines = [
         f"# Estimation report — `{_text(run_id)}`",
@@ -106,8 +140,8 @@ def render(view: Any) -> str:
         "| Field | Value |",
         "| --- | --- |",
         f"| Official NAV | {_number(record.get('base_nav'))} |",
-        f"| Estimated NAV | {_number(record.get('estimated_nav'))} |",
-        f"| Estimated return | {_pct_signed(record.get('estimated_return'))} |",
+        f"| Estimated NAV | {estimated_nav} |",
+        f"| Estimated return | {estimated_return} |",
         f"| Target NAV date | {_date(record.get('target_nav_date'))} |",
         f"| Base NAV date | {_date(record.get('base_nav_date'))} |",
         f"| Coverage ratio | {_pct(record.get('coverage_ratio'))} |",
@@ -151,8 +185,45 @@ def render(view: Any) -> str:
         f"- Holdings source: {_text(record.get('holdings_source') or meta.get('source'))}",
         f"- Price types: {', '.join(_price_types(inputs)) or MISSING}",
         f"- Look-ahead status: `{_text(record.get('look_ahead_status'))}`",
-        "",
     ]
+    grade = str(policy.get("grade") or record.get("data_quality") or "")
+    grade_text = QUALITY_GRADE_LABELS.get(grade) or _text(grade)
+    score_value = _float(record.get("quality_score"))
+    codes = [
+        str(code) for code in
+        (policy.get("blocking_reasons") or quality.get("blocking_reasons") or [])
+    ]
+    lines += [
+        f"- Quality grade: {grade or MISSING}（{grade_text}）",
+        f"- Quality score: {MISSING if score_value is None else f'{score_value:.2f}'}",
+        f"- Point estimate shown: {'是' if show_estimate else '否'}",
+    ]
+    scope_value = str(record.get("holdings_scope") or meta.get("scope") or "")
+    if scope_value == "top10":
+        lines.append(
+            "- Top 10 揭露：是（只有前十大持倉，其餘資產按未覆蓋處理；"
+            "此口徑品質最高只到 medium）")
+    dimensions = quality.get("dimensions")
+    rows_dim = ([item for item in dimensions if isinstance(item, Mapping)]
+                if isinstance(dimensions, list) else [])
+    lines += ["", "### Quality dimensions", ""]
+    if rows_dim:
+        lines += ["| Dimension | Status | Coverage | Detail |",
+                  "| --- | --- | --- | --- |"]
+        for item in rows_dim:
+            name = str(item.get("name") or "")
+            lines.append(
+                f"| {QUALITY_DIMENSION_LABELS.get(name, _text(name))} | "
+                f"{_text(item.get('status'))} | {_pct(item.get('coverage'))} | "
+                f"{_text(item.get('detail'))} |")
+    else:
+        lines.append(QUALITY_DETAIL_MISSING_TEXT)
+    lines += ["", "### Blocking reasons", ""]
+    if codes:
+        lines.extend(f"- `{code}`" for code in codes)
+    else:
+        lines.append("- （無）")
+    lines.append("")
     warnings = _warnings(record, view)
     lines.append("### Warnings")
     lines.append("")

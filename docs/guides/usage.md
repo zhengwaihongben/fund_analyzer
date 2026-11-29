@@ -237,6 +237,24 @@ weight. Full design and schema: [qdii_d1_holdings.md](../development/qdii_d1_hol
   報價標成 `reciprocal`（整條拒絕）或 `out-of-band`（保留 bars + warning），
   不會靜默寫入。設計文件：[qdii_d2_data_quality.md](../development/qdii_d2_data_quality.md)。
 
+## 估算品質政策 (QDII-D3)
+
+估算結果現在附帶可機器判讀的品質資訊；四級（`high`／`medium`／`low`／
+`unusable`）都會顯示完整摘要，差別只在強調程度與是否顯示點估計。
+
+- **要不要相信數字** — `unusable` 代表資料不足以產生可信的點估計：估算淨值與
+  漲跌顯示 `—`，明細仍會列出六個維度（持倉、價格、匯率、對應、時點、估值範圍）
+  與對應的阻斷原因；`low` 會把標題標成「（偏低）」並把資產明細轉灰。GUI 的
+  「資料品質」欄位同時顯示等級與分數。
+
+- **Top 10 揭露** — 若持倉只取得前十大（`holdings_scope=top10`），品質等級
+  **最高只到 `medium`**：未揭露的權重按未覆蓋處理，不是 0% 報酬。GUI 與
+  Markdown 報告都會標示「Top 10 揭露」，請不要把前十大當成完整組合。
+
+- **舊紀錄** — 既有紀錄的 `partial`／`ok` 不會被改寫，畫面照原樣顯示；沒有品質
+  明細快照的紀錄（例如只從資料庫摘要回讀）會明確標示「明細不可得」，不會假造
+  維度。設計文件：[qdii_d3_quality_policy.md](../development/qdii_d3_quality_policy.md)。
+
 ## 盤中報價資料層（Monitor-M2）
 
 - **provider 能力** — `fa.data.providers` 宣告 `session_states`、`min_interval`、

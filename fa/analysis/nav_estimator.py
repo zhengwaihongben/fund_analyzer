@@ -47,6 +47,9 @@ from fa.data.fx_pipeline import FxRequest, update_fx
 from fa.data.nav import fetch_nav, load_nav_csv
 from fa.data.qdii_holdings import fetch_qdii_holdings, select_point_in_time
 from fa.data.qdii_market import fetch_holding_prices
+from fa.data.provider_health import provider_health
+from fa.data.providers import KIND_FX, KIND_PRICE
+from fa.data.quality_policy import assess_qdii_quality
 from fa.models.asset import Asset, normalise_currency
 from fa.models.estimation import (
     MODEL_VERSION,
@@ -59,7 +62,7 @@ from fa.models.estimation import (
 from fa.models.market_data import FxSeries
 from fa.utils.calendar import to_date
 from fa.utils.calendars import calendar_for, calendar_is_fallback
-from fa.utils.data_quality import assess_quality
+from fa.utils.data_quality import assess_quality  # 舊呼叫端相容層；估算路徑已改走 assess_qdii_quality（D3-05）
 from fa.utils.logging_setup import get_logger
 
 
@@ -182,6 +185,21 @@ def _resolve_fx(currencies, repository, *, start: date, end: date,
             warnings.append(
                 f"{code}: 截至 {moment.isoformat()} 尚無已公布匯率（PIT 排除）")
     return series, "pipeline-pit", warnings
+
+
+def _provider_evidence() -> dict[str, dict]:
+    """Price/FX 抓取來源的健康狀態，作為品質證據之一（D3-05）。
+
+    抓不到健康狀態（例如資料庫不存在或 health 模組本身出錯）時只記一筆警告，
+    對應的維度就當成「沒有 provider 證據」，不讓一次估算因此失敗。
+    """
+    evidence: dict[str, dict] = {}
+    for kind, name in ((KIND_PRICE, "price"), (KIND_FX, "fx")):
+        try:
+            evidence[name] = dict(provider_health(kind))
+        except Exception as exc:  # noqa: BLE001 - 證據缺席不應阻斷估算
+            log.warning("讀取 %s provider 健康狀態失敗：%s", name, exc)
+    return evidence
 
 
 def estimate_qdii_nav(fund_code: str, save_dir: Path, cfg: dict | None = None,
@@ -336,12 +354,25 @@ def estimate_qdii_nav(fund_code: str, save_dir: Path, cfg: dict | None = None,
     market_dates = [r.target_price_date for r in results if r.target_price_date]
     market_data_date = max(market_dates) if market_dates else None
 
-    quality = assess_quality(
+    holdings_scope = str(portfolio.get("holdings_scope") or "")
+    quality = assess_qdii_quality(
         results,
-        disclosure_date_estimated=bool(selection.get("disclosure_date_estimated", True)),
+        as_of=target_date,
+        valuation=summary,
+        holdings={
+            "holdings_scope": holdings_scope,
+            "disclosure_date_estimated": bool(
+                selection.get("disclosure_date_estimated", True)),
+            "disclosure_date_type": str(
+                selection.get("disclosure_date_type") or ""),
+            "pit_status": look_ahead_status.value,
+            "disclosed_weight": float(summary.disclosed_weight or 0.0),
+        },
+        providers=_provider_evidence(),
         base_nav_fresh=_base_nav_is_fresh(nav_df, base_date, target_date),
         calendar_fallback=calendar_fallback,
     )
+    policy = quality.policy
 
     warnings_list: list[str] = list(portfolio.get("warnings") or [])
     warnings_list.extend(fx_warnings)
@@ -364,6 +395,10 @@ def estimate_qdii_nav(fund_code: str, save_dir: Path, cfg: dict | None = None,
     warnings_list.extend(w for w in summary.warnings if w not in warnings_list)
     if quality.reasons:
         warnings_list.extend(r for r in quality.reasons if r not in warnings_list)
+    if not policy.show_point_estimate:
+        warnings_list.append(
+            "品質不可用：資料不足以產生可信的點估計，"
+            "明細僅顯示原因（見 quality 欄位）")
 
     if summary.status.value == "insufficient-data":
         warnings_list.append("沒有任何持倉可估值")
@@ -647,6 +682,7 @@ def _legacy_record(*, fund_code: str, cfg: dict, computed_at: str, dates: dict,
                    inputs: dict | None = None) -> dict:
     """Serialize the V2 objects into the field names existing consumers expect."""
     rows = [_legacy_row(result) for result in results]
+    policy = quality.policy
     interaction = (summary.estimated_return or 0.0) - summary.local_contribution - summary.fx_contribution
     return {
         "run_id": run_id,
@@ -704,6 +740,7 @@ def _legacy_record(*, fund_code: str, cfg: dict, computed_at: str, dates: dict,
         "data_quality": quality.grade.value,
         "quality_score": quality.score,
         "quality": quality.to_dict(),
+        "quality_policy": policy.to_dict(),
         "holdings": _rounded_rows(rows),
         "warnings": warnings_list,
         "message": "；".join(warnings_list) if warnings_list else None,
