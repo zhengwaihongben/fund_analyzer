@@ -1,0 +1,100 @@
+# -*- coding: utf-8 -*-
+"""Monitor-M2 M2-06/M2-09: standalone intraday cache, daily closes untouched."""
+from __future__ import annotations
+
+import datetime as dt
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from fa.data.database.repository import Repository
+from fa.data.intraday_repository import (
+    DEFAULT_PATH,
+    database_path,
+    load_quotes,
+    save_quotes,
+)
+from fa.market.quotes import MarketQuote
+
+UTC = dt.timezone.utc
+STAMP = dt.datetime(2026, 11, 27, 14, 30, tzinfo=UTC)
+
+
+def _quote(ticker="AAPL", *, ts=None, price=1.0, session="REGULAR_SESSION"):
+    stamp = ts or STAMP
+    return MarketQuote(
+        ticker=ticker, provider_symbol=ticker, market="US", currency="USD",
+        price=price, bid=None, ask=None, volume=1, market_timestamp=stamp,
+        available_at=None, fetched_at=stamp.replace(minute=31),
+        session_state=session, quote_type="minute_bar", provider="yahoo",
+        quote_age_seconds=None, quality_status="fresh")
+
+
+class IntradayRepositoryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+
+    def _path(self, name="intraday.db") -> Path:
+        return self.dir / name
+
+    def test_round_trip(self) -> None:
+        path = self._path()
+        save_quotes(path, (_quote(),), fetched_at=STAMP)
+        rows = load_quotes(path)
+        self.assertEqual(len(rows), 1)
+        quote = rows[0]
+        self.assertEqual(quote.ticker, "AAPL")
+        self.assertEqual(quote.price, 1.0)
+        self.assertEqual(quote.market_timestamp, STAMP)
+        self.assertEqual(quote.session_state, "REGULAR_SESSION")
+        self.assertEqual(quote.quote_type, "minute_bar")
+
+    def test_saving_twice_is_idempotent(self) -> None:
+        path = self._path()
+        first = save_quotes(path, (_quote(),), fetched_at=STAMP)
+        second = save_quotes(path, (_quote(),), fetched_at=STAMP)
+        self.assertEqual(first.inserted, 1)
+        self.assertEqual(second.inserted, 0)
+        self.assertEqual(len(load_quotes(path)), 1)
+
+    def test_session_date_filter(self) -> None:
+        path = self._path()
+        day_one = _quote("AAPL", ts=STAMP)
+        day_two = _quote("AAPL", ts=STAMP + dt.timedelta(days=1))
+        save_quotes(path, (day_one, day_two), fetched_at=STAMP)
+        only = load_quotes(path, session_date=STAMP.date())
+        self.assertEqual(len(only), 1)
+        self.assertEqual(only[0].market_timestamp, STAMP)
+
+    def test_the_default_path_is_not_the_research_database(self) -> None:
+        text = str(database_path()).replace("\\", "/")
+        self.assertNotIn("data/database/fund_analyzer.db", text)
+        self.assertIn("data/cache", text)
+        self.assertNotEqual(database_path(), DEFAULT_PATH.parent / "fund_analyzer.db")
+
+    def test_saving_intraday_quotes_does_not_touch_market_prices(self) -> None:
+        db = self.dir / "fund.db"
+        repo = Repository(db)
+        repo.save_prices("AAPL", [("2026-11-27", 100.0)])
+        before = self._price_rows(db)
+        self.assertEqual(len(before), 1)
+        save_quotes(self._path(), (_quote(), _quote("MSFT"),
+                                   _quote("NVDA")), fetched_at=STAMP)
+        self.assertEqual(self._price_rows(db), before)
+        self.assertFalse((db.parent / "intraday_quotes.db").exists())
+
+    @staticmethod
+    def _price_rows(db: Path):
+        conn = sqlite3.connect(str(db))
+        try:
+            return conn.execute(
+                "SELECT * FROM market_prices ORDER BY ticker, price_date").fetchall()
+        finally:
+            conn.close()
+
+
+if __name__ == "__main__":  # pragma: no cover - manual runs
+    unittest.main()

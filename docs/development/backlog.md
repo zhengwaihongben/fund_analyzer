@@ -298,3 +298,25 @@ G0–G6 的已知限制集中在此，來源是各批證據文件的「已知限
   本機無不可重建 v12 庫，故就地擴充 DDL 不升 v13。
 - 回歸測試補上 `outcome.direction`（FX 正／反向）與
   `outcome.providers`／`outcome.fallback`（價格正常／symbol fallback）。
+
+## Monitor-M2 — 行情資料層（2026-11-30）
+
+- `fa/data/providers.py`：`ProviderCapability` 補 `session_states`、`min_interval`、
+  `history_days`、`has_timestamp`、`has_bid_ask`、`rate_limit_per_minute`，新增
+  yahoo `intraday` 宣告（1m、5 交易日、PRE/REGULAR/EARLY/POST）。
+- `fa/data/ticker_mapping.py`：override → 舊規則 → 後綴 → 未映射，A 股等回
+  `unsupported-market`，未映射代碼保留在 payload。
+- `fa/data/intraday_provider.py`：`IntradayRequest`/`IntradayFetch`/`IntradayProvider`
+  介面、`RetryPolicy`、`RateLimiter`、`YahooIntradayProvider`；不支援的 session、
+  限流、空 ticker 皆 `unavailable` 且不發請求。
+- `fa/data/intraday_repository.py`：`data/cache/intraday_quotes.db`
+  （user_version 1、冪等 UPSERT、損毀重建），與 `market_prices` 完全分離。
+- `fa/analysis/market_monitor.py`：ticker 改 `resolve_tickers`、報價走
+  `get_intraday_provider()`；payload 增 `mapping` 與 provider `unavailable`／
+  `capability`；`NQ=F` 改 `fetch_daily_close_history` 兩日收盤比率。
+- `fa/gui/post_market.py`：詳情列只留一個「对净值贡献」，加「未覆盖权重」與
+  未映射代碼。
+- `fa/data/provider_health.py`／`scripts/provider_health.py`：支援 `intraday`。
+- `fa/data/database/repository.py`：`save_prices` 兼容 `(ticker, points)` 舊呼叫。
+- 測試：新增 5 檔（extended-hours/provider interface/ticker mapping/retry/
+  intraday repository）、擴充 3 檔；`specs/mon_m2_check.ps1` 28/28。

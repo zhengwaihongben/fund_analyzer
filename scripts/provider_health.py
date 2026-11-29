@@ -28,7 +28,7 @@ EXIT_CODES = {"ok": 0, "degraded": 1, "unknown": 2}
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="provider 健康狀態（只讀證據；--probe 才會連網）")
-    parser.add_argument("--kind", choices=("price", "fx"), required=True)
+    parser.add_argument("--kind", choices=("price", "fx", "intraday"), required=True)
     parser.add_argument("--database", type=Path, default=DEFAULT_DATABASE)
     parser.add_argument("--probe", action="store_true",
                         help="向 provider 抓一小段資料驗證可用性（會連網）")

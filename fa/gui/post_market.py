@@ -275,7 +275,12 @@ class PostMarketWindow(tk.Toplevel):
             detail += f"  |  持仓覆盖: {cov*100:.1f}%"
         if contrib is not None:
             detail += f"  |  已覆盖部分对净值贡献: {contrib:+.2f}%"
-            detail += f"  |  对净值贡献：{contrib:+.2f}%"
+        uncovered = data.get("uncovered_weight")
+        if uncovered is not None and uncovered > 0:
+            detail += f"  |  未覆盖权重: {uncovered*100:.1f}%（未估算）"
+        mapping = data.get("mapping") or {}
+        if mapping.get("unmapped"):
+            detail += "  |  未映射代码: " + "、".join(mapping["unmapped"])
 
         messages = data.get("messages") or []
         if messages:

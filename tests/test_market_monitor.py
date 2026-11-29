@@ -9,6 +9,8 @@ from unittest import mock
 import pandas as pd
 
 from fa.analysis import market_monitor
+from fa.data.intraday_provider import IntradayFetch
+from fa.data.providers import KIND_INTRADAY, require_capability
 from fa.market.quotes import IntradayBar
 
 UTC = dt.timezone.utc
@@ -17,6 +19,24 @@ FUND = "017436"
 
 def utc(*args) -> dt.datetime:
     return dt.datetime(*args, tzinfo=UTC)
+
+
+class _FakeProvider:
+    """Provider stub: the monitor must not touch vendor module functions."""
+
+    name = "yahoo"
+    capability = require_capability("yahoo", KIND_INTRADAY)
+
+    def __init__(self, bars):
+        self._bars = bars
+
+    def supports_session(self, session_state: str) -> bool:
+        return session_state in self.capability.session_states
+
+    def fetch(self, request):
+        return IntradayFetch(
+            provider=self.name, bars=tuple(self._bars), ok=bool(self._bars),
+            fetched_at=request.as_of, attempts=1)
 
 
 def _bar(ticker, *, end, close, session="REGULAR_SESSION"):
@@ -58,8 +78,8 @@ class _MonitorCase(unittest.TestCase):
         self.bars = []
         self.closes = {}
         patches = [
-            mock.patch.object(market_monitor, "fetch_intraday_bars",
-                              side_effect=self._bars),
+            mock.patch.object(market_monitor, "get_intraday_provider",
+                              side_effect=lambda: _FakeProvider(self.bars)),
             mock.patch.object(market_monitor, "fetch_daily_closes",
                               side_effect=lambda tickers, **kwargs: dict(self.closes)),
             mock.patch.object(market_monitor, "_nq_futures_return", return_value=1.0),
@@ -224,6 +244,26 @@ class PayloadTests(_MonitorCase):
     def test_a_naive_now_is_rejected(self):
         with self.assertRaises(ValueError):
             self.build(dt.datetime(2026, 11, 25, 15, 0))
+
+    def test_unmapped_tickers_are_reported(self):
+        frame = pd.DataFrame([
+            {"StockCode": "AAPL", "Stock": "Apple", "Weight": 60.0,
+             "QuarterLabel": "2026Q3"},
+            {"StockCode": "600519", "Stock": "Kweichow", "Weight": 40.0,
+             "QuarterLabel": "2026Q3"},
+        ])
+        frame.to_csv(self.save_dir / f"{FUND}_holdings_clean.csv",
+                     index=False, encoding="utf-8-sig")
+        now = utc(2026, 11, 25, 15, 0)
+        self.bars = [_bar("AAPL", end=utc(2026, 11, 25, 14, 59), close=110.0)]
+        self.closes = {"AAPL": (dt.date(2026, 11, 24), 100.0)}
+        data = self.build(now)
+        self.assertEqual(data["mapping"]["mapped"], 1)
+        self.assertEqual(data["mapping"]["unmapped"], ["600519"])
+        self.assertTrue(any("未映射" in message for message in data["messages"]))
+        unmapped_item = [h for h in data["holdings"] if h["ticker"] == "600519"][0]
+        self.assertEqual(unmapped_item["status"], "未映射（已排除）")
+        self.assertAlmostEqual(data["coverage_ratio"], 0.6, places=4)
 
 
 if __name__ == "__main__":  # pragma: no cover - manual runs

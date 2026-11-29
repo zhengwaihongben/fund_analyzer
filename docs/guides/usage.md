@@ -236,3 +236,30 @@ weight. Full design and schema: [qdii_d1_holdings.md](../development/qdii_d1_hol
 - **匯率方向** — 匯率一律是 CNY per unit；`validate_fx_direction` 會把顛倒的
   報價標成 `reciprocal`（整條拒絕）或 `out-of-band`（保留 bars + warning），
   不會靜默寫入。設計文件：[qdii_d2_data_quality.md](../development/qdii_d2_data_quality.md)。
+
+## 盤中報價資料層（Monitor-M2）
+
+- **provider 能力** — `fa.data.providers` 宣告 `session_states`、`min_interval`、
+  `history_days`、`has_bid_ask`、`rate_limit_per_minute`；盤中能力目前只有
+  `yahoo`/`intraday`（`1m`、近 5 個交易日、含盤前盤後）。
+
+  ```bash
+  python scripts/provider_health.py --kind intraday --database COPY.db --json
+  ```
+
+  `status` 只認資料庫證據：主庫沒有盤中報價，因此 `intraday` 正常情況下是
+  `unknown`（不是故障）；`--probe` 才會實際抓一小段。
+
+- **ticker 對映** — `fa.data.ticker_mapping.resolve_ticker` 依「override → 舊規則
+  （港股補零、`.`→`-`）→ 交易所後綴 → 未映射」決定，未映射代碼（例如 A 股）
+  會列在監控 payload 的 `mapping.unmapped`，權重計入「未覆盖权重」，不會被靜默忽略。
+
+- **盤中報價快取** — 存 `data/cache/intraday_quotes.db`（獨立 sqlite，
+  `PRAGMA user_version=1`），不寫 `market_prices` 或任何日線表；`data/cache/`
+  已被 `.gitignore`。損毀時自動重建，不影響研究資料庫。
+
+- **unavailable 與重試** — provider 不支援該 session、被限流或沒有 ticker 時回
+  `unavailable=True` 加固定 `unavailable_reason`（`session-not-supported:<state>`、
+  `rate-limited`、`no-tickers`），不發網路請求；暫時性失敗重試最多 3 次、總等待
+  不超過 1.5 秒，耗盡時 `error_kind=retry-exhausted`，不會偽裝成 `last_known`。
+  設計文件：[monitor_m2_market_data.md](../development/monitor_m2_market_data.md)。

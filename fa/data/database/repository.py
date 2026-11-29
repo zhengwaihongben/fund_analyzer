@@ -232,6 +232,20 @@ def _fx_revision_fields(
     return changed
 
 
+def _legacy_price_series(ticker: str, points: Iterable[Any]) -> PriceSeries:
+    """Build a :class:`PriceSeries` from legacy ``(date, close)`` pairs."""
+    built: list[PricePoint] = []
+    for point in points:
+        if isinstance(point, PricePoint):
+            built.append(point)
+            continue
+        day, close = point[0], point[1]
+        if isinstance(day, str):
+            day = date.fromisoformat(day)
+        built.append(PricePoint(price_date=day, close=float(close)))
+    return PriceSeries(ticker=str(ticker), points=built)
+
+
 def snapshot_id_for(fund_code: str, quarter: str) -> str:
     raw = f"{fund_code}|{quarter}".encode("utf-8")
     return hashlib.sha1(raw).hexdigest()[:20]
@@ -817,7 +831,12 @@ class Repository:
         )
 
     # -- market prices ---------------------------------------------------------
-    def save_prices(self, series: PriceSeries) -> int:
+    def save_prices(self, series: "PriceSeries | str",
+                    points: Iterable[Any] | None = None) -> int:
+        # 兼容舊式 (ticker, [(date, close), …]) 呼叫（Monitor-M2 驗收腳本與
+        # 既有外部腳本仍可能這樣呼叫）；新式一律傳 PriceSeries。
+        if isinstance(series, str):
+            series = _legacy_price_series(series, points or ())
         if not series.points:
             return 0
         with self._conn:

@@ -153,6 +153,14 @@ class PostMarketWindowM1Tests(unittest.TestCase):
         self.window._update_ui(_payload(refresh=60))
         self.assertEqual(self.window._refresh_interval_ms, 60000)
 
+    def test_the_contribution_is_printed_once(self):
+        """Monitor-M2 M2-01: one contribution line, never the same value twice."""
+        self.window._update_ui(_payload())
+        detail = self.window.lbl_detail.cget("text")
+        self.assertEqual(detail.count("对净值贡献"), 1)
+        self.assertIn("已覆盖部分对净值贡献", detail)
+        self.assertIn("未覆盖权重", detail)
+
     def test_a_provider_failure_keeps_the_previous_numbers(self):
         self.window._update_ui(_payload(last_success="2026-11-25T14:00:00+00:00"))
         before = self.window.lbl_estimate.cget("text")

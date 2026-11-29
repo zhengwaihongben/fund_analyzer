@@ -41,6 +41,13 @@ class ProviderCapability:
     delay_minutes: int = 0
     auth_required: bool = False
     notes: str = ""
+    # --- Monitor-M2 (M2-03): session/granularity/rate-limit declaration -----
+    session_states: frozenset[str] = field(default_factory=frozenset)
+    min_interval: str = "1d"
+    history_days: int = 0
+    has_timestamp: bool = True
+    has_bid_ask: bool = False
+    rate_limit_per_minute: int = 0
 
 
 PROVIDER_CAPABILITIES: tuple[ProviderCapability, ...] = (
@@ -59,6 +66,10 @@ PROVIDER_CAPABILITIES: tuple[ProviderCapability, ...] = (
         delay_minutes=15,
         auth_required=False,
         notes="延遲報價；日線含調整收盤；無盤中分鐘線與外匯",
+        min_interval="1d",
+        history_days=3650,
+        has_bid_ask=False,
+        rate_limit_per_minute=60,
     ),
     ProviderCapability(
         provider="yahoo",
@@ -75,6 +86,29 @@ PROVIDER_CAPABILITIES: tuple[ProviderCapability, ...] = (
         delay_minutes=15,
         auth_required=False,
         notes="匯率以 CNY per unit 儲存（D2-08）；無盤中資料",
+        min_interval="1d",
+        history_days=3650,
+        has_bid_ask=False,
+        rate_limit_per_minute=60,
+    ),
+    ProviderCapability(
+        provider="yahoo",
+        kind=KIND_INTRADAY,
+        markets=frozenset({"US"}),
+        asset_types=frozenset({"equity", "equity_etf"}),
+        intraday=True,
+        tz_metadata=True,
+        delay_minutes=15,
+        auth_required=False,
+        session_states=frozenset({
+            "PRE_MARKET", "REGULAR_SESSION", "EARLY_CLOSE", "POST_MARKET",
+        }),
+        min_interval="1m",
+        history_days=5,
+        has_timestamp=True,
+        has_bid_ask=False,
+        rate_limit_per_minute=60,
+        notes="yfinance 1m 含盤前盤後（prepost=True），僅近 5 個交易日",
     ),
 )
 

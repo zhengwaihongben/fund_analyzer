@@ -20,8 +20,11 @@ from fa.market.session import resolve_session
 from fa.utils.logging_setup import get_logger
 
 PROVIDER_NAME = "yfinance"
+ERROR_KIND_NO_TICKERS = "no-tickers"
+ERROR_KIND_PROVIDER = "provider-error"
 
 _LAST_ERROR: str | None = None
+_LAST_ERROR_KIND: str | None = None
 _LAST_SUCCESS_AT: datetime | None = None
 
 
@@ -31,21 +34,24 @@ def _require_aware(instant: datetime, name: str) -> datetime:
     return instant.astimezone(timezone.utc)
 
 
-def _record_error(message: str) -> None:
-    global _LAST_ERROR
+def _record_error(message: str, *, kind: str = ERROR_KIND_PROVIDER) -> None:
+    global _LAST_ERROR, _LAST_ERROR_KIND
     _LAST_ERROR = message
+    _LAST_ERROR_KIND = kind
 
 
 def _record_success(instant: datetime) -> None:
-    global _LAST_ERROR, _LAST_SUCCESS_AT
+    global _LAST_ERROR, _LAST_ERROR_KIND, _LAST_SUCCESS_AT
     _LAST_ERROR = None
+    _LAST_ERROR_KIND = None
     _LAST_SUCCESS_AT = instant
 
 
 def reset_provider_state() -> None:
     """Clear the module-level provider state (tests and explicit retries)."""
-    global _LAST_ERROR, _LAST_SUCCESS_AT
+    global _LAST_ERROR, _LAST_ERROR_KIND, _LAST_SUCCESS_AT
     _LAST_ERROR = None
+    _LAST_ERROR_KIND = None
     _LAST_SUCCESS_AT = None
 
 
@@ -81,6 +87,8 @@ def fetch_intraday_bars(
     fetched_at = _require_aware(fetched_at, "fetched_at")
     wanted = [str(t) for t in tickers if t]
     if not wanted:
+        _record_error("未提供任何 ticker（holdings 解析後為空）",
+                      kind=ERROR_KIND_NO_TICKERS)
         return ()
     frame = _yf_download_df(
         wanted,
@@ -133,15 +141,21 @@ def fetch_intraday_bars(
     return tuple(bars)
 
 
-def fetch_daily_closes(
+def fetch_daily_close_history(
     tickers: Sequence[str],
     *,
     period: str = "7d",
     timeout: int = 90,
-) -> dict[str, tuple[date, float]]:
-    """Latest daily close per ticker as ``{ticker: (session_date, close)}``."""
+) -> dict[str, tuple[tuple[date, float], ...]]:
+    """Ascending daily closes per ticker: ``{ticker: ((date, close), ...)}``.
+
+    Used where a ratio needs more than the latest close (e.g. the NQ proxy);
+    the daily-close contract itself is unchanged.
+    """
     wanted = [str(t) for t in tickers if t]
     if not wanted:
+        _record_error("未提供任何 ticker（holdings 解析後為空）",
+                      kind=ERROR_KIND_NO_TICKERS)
         return {}
     frame = _yf_download_df(
         wanted,
@@ -154,7 +168,7 @@ def fetch_daily_closes(
         _record_error("yfinance 日線下載失敗或回傳空資料")
         return {}
 
-    closes: dict[str, tuple[date, float]] = {}
+    out: dict[str, tuple[tuple[date, float], ...]] = {}
     for ticker in wanted:
         sub = _ticker_frame(frame, ticker)
         if sub is None or sub.empty:
@@ -165,16 +179,31 @@ def fetch_daily_closes(
         valid = closes_column.dropna()
         if valid.empty:
             continue
-        stamp = pd.Timestamp(valid.index[-1])
-        if stamp.tzinfo is None:
-            stamp = stamp.tz_localize("UTC")
-        session_day = stamp.tz_convert("America/New_York").date()
-        close = _finite(valid.iloc[-1])
-        if close is not None:
-            closes[ticker] = (session_day, close)
-    if closes:
+        rows: list[tuple[date, float]] = []
+        for stamp, value in valid.items():
+            close = _finite(value)
+            if close is None:
+                continue
+            moment = pd.Timestamp(stamp)
+            if moment.tzinfo is None:
+                moment = moment.tz_localize("UTC")
+            rows.append((moment.tz_convert("America/New_York").date(), close))
+        if rows:
+            out[ticker] = tuple(rows)
+    if out:
         _record_success(datetime.now(timezone.utc))
-    return closes
+    return out
+
+
+def fetch_daily_closes(
+    tickers: Sequence[str],
+    *,
+    period: str = "7d",
+    timeout: int = 90,
+) -> dict[str, tuple[date, float]]:
+    """Latest daily close per ticker as ``{ticker: (session_date, close)}``."""
+    history = fetch_daily_close_history(tickers, period=period, timeout=timeout)
+    return {ticker: rows[-1] for ticker, rows in history.items() if rows}
 
 
 def provider_status(
@@ -186,6 +215,7 @@ def provider_status(
         "provider": PROVIDER_NAME,
         "ok": bool(items) and _LAST_ERROR is None,
         "error": _LAST_ERROR,
+        "error_kind": _LAST_ERROR_KIND,
         "last_success_at": (
             _LAST_SUCCESS_AT.isoformat() if _LAST_SUCCESS_AT is not None else None
         ),
@@ -194,7 +224,10 @@ def provider_status(
 
 
 __all__ = [
+    "ERROR_KIND_NO_TICKERS",
+    "ERROR_KIND_PROVIDER",
     "PROVIDER_NAME",
+    "fetch_daily_close_history",
     "fetch_daily_closes",
     "fetch_intraday_bars",
     "provider_status",

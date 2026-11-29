@@ -44,7 +44,9 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(fields, (
             "provider", "kind", "markets", "asset_types", "daily_bars",
             "adjusted_close", "dividends", "splits", "intraday", "fx_pairs",
-            "tz_metadata", "delay_minutes", "auth_required", "notes"))
+            "tz_metadata", "delay_minutes", "auth_required", "notes",
+            "session_states", "min_interval", "history_days", "has_timestamp",
+            "has_bid_ask", "rate_limit_per_minute"))
 
     def test_unknown_provider_is_none_and_raises_on_require(self) -> None:
         self.assertIsNone(capabilities("nope", KIND_PRICE))
@@ -63,6 +65,28 @@ class RegistryTests(unittest.TestCase):
         imported = set(vars(providers))
         for banned in ("requests", "yfinance", "pandas", "numpy"):
             self.assertNotIn(banned, imported)
+
+    # --- Monitor-M2 (M2-03) -------------------------------------------------
+    def test_intraday_capability_declares_sessions_and_granularity(self) -> None:
+        cap = capabilities("yahoo", KIND_INTRADAY)
+        self.assertIsNotNone(cap)
+        assert cap is not None
+        self.assertTrue(cap.intraday)
+        self.assertEqual(cap.min_interval, "1m")
+        self.assertEqual(cap.history_days, 5)
+        self.assertEqual(cap.rate_limit_per_minute, 60)
+        self.assertIn("US", cap.markets)
+        self.assertLessEqual(
+            {"PRE_MARKET", "REGULAR_SESSION", "EARLY_CLOSE", "POST_MARKET"},
+            set(cap.session_states))
+
+    def test_providers_for_filters_by_market(self) -> None:
+        self.assertEqual(providers_for(KIND_INTRADAY, market="US"), ("yahoo",))
+        self.assertEqual(providers_for(KIND_INTRADAY, market="HK"), ())
+
+    def test_unknown_kind_raises_unsupported_provider(self) -> None:
+        with self.assertRaises(UnsupportedProvider):
+            require_capability("yahoo", "minute-ticks")
 
 
 if __name__ == "__main__":

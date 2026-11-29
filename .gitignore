@@ -69,3 +69,6 @@ data/qdii_raw/
 # README files are tracked so the archive itself can carry them.
 fund_analyzer_F1-*_review.zip
 data/database/*.bak-*
+
+# Monitor-M2：盤中報價快取（獨立 sqlite，不進研究資料庫）
+data/cache/intraday_quotes.db

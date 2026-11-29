@@ -15,12 +15,13 @@ import pandas as pd
 
 from fa.data.extended_hours_provider import (
     PROVIDER_NAME,
+    fetch_daily_close_history,
     fetch_daily_closes,
-    fetch_intraday_bars,
     provider_status,
 )
 from fa.data.holdings import top_holdings
-from fa.data.market import _yf_ticker_history
+from fa.data.intraday_provider import IntradayRequest, get_intraday_provider
+from fa.data.ticker_mapping import resolve_tickers
 from fa.market.quotes import (
     FRESHNESS_THRESHOLDS,
     MarketQuote,
@@ -31,7 +32,6 @@ from fa.market.quotes import (
 )
 from fa.market.session import MarketSession, SessionState, resolve_session
 from fa.utils.logging_setup import get_logger
-from fa.utils.tickers import to_yf_ticker
 
 log = get_logger(__name__)
 
@@ -68,11 +68,13 @@ def _yesterday_official_return(fund_code: str, save_dir: Path) -> float | None:
 
 
 def _nq_futures_return() -> float | None:
+    """NQ proxy move from two daily closes (M2-F; no intraday series for futures)."""
     try:
-        history = _yf_ticker_history("NQ=F", period="5d")
-        if history is not None and len(history) >= 2:
-            last = float(history["Close"].iloc[-1])
-            prev = float(history["Close"].iloc[-2])
+        history = fetch_daily_close_history(("NQ=F",), period="5d")
+        rows = history.get("NQ=F") or ()
+        if len(rows) >= 2:
+            last = float(rows[-1][1])
+            prev = float(rows[-2][1])
             if prev:
                 return (last / prev - 1) * 100
     except Exception as exc:  # noqa: BLE001 - 參考指標，失敗不影響主流程
@@ -125,6 +127,8 @@ def build_market_monitor(
     if thresholds:
         limits.update(thresholds)
     reference = reference_price(session, calendar=calendar)
+    provider = get_intraday_provider()
+    capability = provider.capability
 
     result: dict = {
         "status": "success",
@@ -132,6 +136,7 @@ def build_market_monitor(
         "session": session.to_dict(),
         "snapshot": {"time_range": [None, None], "fetched_at": now, "quote_count": 0},
         "provider": provider_status(()),
+        "mapping": {"mapped": 0, "unmapped": [], "fallbacks": []},
         "overall_quality": "missing",
         "messages": [],
         "yesterday_official_return": _yesterday_official_return(fund_code, save_dir),
@@ -160,20 +165,37 @@ def build_market_monitor(
         result["messages"].append(f"读取持仓失败: {exc}")
         return result
 
-    ticker_map: dict[str, str] = {}
-    for _, row in latest.iterrows():
-        raw = str(row["StockCode"]).strip()
-        yf_ticker = to_yf_ticker(raw)
-        if yf_ticker:
-            ticker_map[raw] = yf_ticker
+    raw_codes = [str(row["StockCode"]).strip() for _, row in latest.iterrows()]
+    mappings = resolve_tickers(raw_codes)
+    mapping_by_raw = {mapping.raw: mapping for mapping in mappings}
+    ticker_map: dict[str, str] = {
+        mapping.raw: mapping.provider_symbol
+        for mapping in mappings if mapping.mapped and mapping.provider_symbol
+    }
+    unmapped = [mapping.raw for mapping in mappings if not mapping.mapped]
+    result["mapping"] = {
+        "mapped": len(ticker_map),
+        "unmapped": unmapped,
+        "fallbacks": [
+            {"raw": m.raw, "symbol": m.provider_symbol, "source": m.source}
+            for m in mappings if m.mapped and m.source != "legacy"
+        ],
+    }
     tickers = list(ticker_map.values())
     if not tickers:
         result["status"] = "error"
-        result["messages"].append("持仓中无美股代码。")
+        result["messages"].append("持仓中没有可映射的美股/港股代码。")
         return result
 
     closes = fetch_daily_closes(tickers)
-    bars = fetch_intraday_bars(tickers, fetched_at=now)
+    intraday = provider.fetch(
+        IntradayRequest(
+            tickers=tuple(tickers),
+            session_state=session.session_state.value,
+            as_of=now,
+        )
+    )
+    bars = intraday.bars
 
     last_bar: dict[str, object] = {}
     for bar in bars:
@@ -214,12 +236,17 @@ def build_market_monitor(
         }
 
         if raw not in ticker_map:
-            item["status"] = "非美股代码"
+            item["status"] = "未映射（已排除）"
+            item["mapping_source"] = "unmapped"
+            item["mapping_reason"] = mapping_by_raw[raw].reason if raw in mapping_by_raw else ""
             result["holdings"].append(item)
             missing_data = True
             continue
 
         ticker = ticker_map[raw]
+        mapping = mapping_by_raw.get(raw)
+        item["mapping_source"] = mapping.source if mapping else ""
+        item["provider_symbol"] = ticker
         ref_day, ref_close = _reference_value(closes, ticker, reference.price_date)
         item["reference_date"] = ref_day
         item["reference_price"] = ref_close
@@ -278,9 +305,24 @@ def build_market_monitor(
         "fetched_at": now,
         "quote_count": len(quotes),
     }
-    result["provider"] = provider_status(quotes)
+    result["provider"] = payload = provider_status(quotes)
+    payload["unavailable"] = intraday.unavailable
+    payload["unavailable_reason"] = intraday.unavailable_reason
+    payload["attempts"] = intraday.attempts
+    payload["capability"] = {
+        "provider": capability.provider,
+        "kind": capability.kind,
+        "min_interval": capability.min_interval,
+        "history_days": capability.history_days,
+        "rate_limit_per_minute": capability.rate_limit_per_minute,
+        "session_states": sorted(capability.session_states),
+        "delay_minutes": capability.delay_minutes,
+    }
+    if intraday.error and not payload.get("error"):
+        payload["error"] = intraday.error
+        payload["error_kind"] = intraday.error_kind
     result["overall_quality"] = _overall_quality(
-        session, quotes, result["provider"]["ok"]
+        session, quotes, result["provider"]["ok"] and not intraday.unavailable
     )
 
     if covered_weight > 0:
@@ -305,9 +347,21 @@ def build_market_monitor(
         result["uncovered_weight"] = round(total_weight, 4)
         result["messages"].append("❌ 所有股票均无法获取盘后数据，无法预估")
 
-    if result["provider"]["error"]:
+    if unmapped:
         result["messages"].append(
-            f"provider 失敗（{PROVIDER_NAME}）：{result['provider']['error']}"
+            "未映射持倉（已排除，不計入覆蓋）：" + "、".join(unmapped)
+        )
+    if intraday.unavailable and intraday.unavailable_reason.startswith(
+            "session-not-supported:"):
+        result["messages"].append(
+            f"此工作階段不提供盤中報價（{intraday.unavailable_reason}）"
+        )
+    elif intraday.unavailable_reason == "rate-limited":
+        result["messages"].append("已達 provider 速率限制（rate-limited），本輪不抓取新報價")
+    if result["provider"]["error"]:
+        kind = result["provider"].get("error_kind") or "provider-error"
+        result["messages"].append(
+            f"provider 失敗（{PROVIDER_NAME}/{kind}）：{result['provider']['error']}"
         )
         if result["provider"]["last_success_at"]:
             result["messages"].append(

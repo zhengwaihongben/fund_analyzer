@@ -13,7 +13,7 @@ import sqlite3
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from fa.data.providers import KIND_FX, KIND_PRICE, capabilities
+from fa.data.providers import KIND_FX, KIND_INTRADAY, KIND_PRICE, capabilities
 
 HEALTH_STATES = ("ok", "degraded", "unknown")
 ERROR_KINDS = ("timeout", "network", "http", "invalid-json", "no-data",
@@ -81,6 +81,9 @@ def _error_kind_text(text: str) -> str:
 
 
 def _stored_last_date(path: Path, kind: str) -> tuple[date | None, str | None]:
+    if kind == KIND_INTRADAY:
+        # 盤中報價不落在研究資料庫（M2-06 獨立快取），因此主庫沒有可用證據。
+        return None, None
     conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
     try:
         if kind == KIND_FX:
@@ -172,6 +175,9 @@ def _probe(info: dict, kind: str, timeout: float | None) -> None:
         if kind == KIND_FX:
             from fa.data.fx_provider import fetch_fx_bars
             fetch_fx_bars("USD")
+        elif kind == KIND_INTRADAY:
+            from fa.data.extended_hours_provider import fetch_intraday_bars
+            fetch_intraday_bars(("AAPL",), fetched_at=datetime.now(timezone.utc))
         else:
             from fa.data.price_provider import fetch_price_bars
             fetch_price_bars("AAPL")
