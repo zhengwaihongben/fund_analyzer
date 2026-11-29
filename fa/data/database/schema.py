@@ -14,7 +14,7 @@ run inside the same transaction as the SQL body.
 from __future__ import annotations
 
 #: Current schema version, i.e. the highest applied migration.
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 MIGRATION_001 = """
 CREATE TABLE IF NOT EXISTS funds (
@@ -600,6 +600,110 @@ CREATE INDEX IF NOT EXISTS idx_validation_folds_status
     ON validation_folds (study_id, status);
 """
 
+#: v12 — QDII-D1: same-quarter revisions, real disclosure dates, scope and
+#: asset mapping.  ``holdings_snapshots`` stays the per-quarter head; history
+#: lives in ``holdings_snapshot_revisions``.
+MIGRATION_012_COLUMNS: dict[str, dict[str, str]] = {
+    "holdings_snapshots": {
+        "disclosure_date_type": "TEXT NOT NULL DEFAULT 'unknown'",
+        "holdings_scope": "TEXT NOT NULL DEFAULT 'unknown_scope'",
+        "current_revision_id": "TEXT",
+    },
+    "estimation_runs": {
+        "holdings_revision_id": "TEXT",
+        "holdings_pit_status": "TEXT NOT NULL DEFAULT 'unknown'",
+        "strict_pit": "INTEGER NOT NULL DEFAULT 0",
+    },
+    "estimation_results": {
+        "holdings_coverage": "REAL",
+        "price_coverage": "REAL",
+        "fx_coverage": "REAL",
+    },
+}
+
+MIGRATION_012 = """
+CREATE TABLE IF NOT EXISTS holdings_snapshot_revisions (
+    revision_id            TEXT PRIMARY KEY,
+    snapshot_id            TEXT NOT NULL REFERENCES holdings_snapshots(snapshot_id) ON DELETE CASCADE,
+    fund_code              TEXT NOT NULL REFERENCES funds(fund_code),
+    quarter                TEXT NOT NULL,
+    revision_no            INTEGER NOT NULL,
+    holding_date           TEXT NOT NULL,
+    disclosure_date        TEXT,
+    disclosure_date_type   TEXT NOT NULL DEFAULT 'unknown',
+    disclosure_source      TEXT,
+    disclosure_confidence  REAL,
+    disclosure_evidence    TEXT,
+    disclosure_checked_at  TEXT,
+    source                 TEXT,
+    source_url             TEXT,
+    source_record_id       TEXT,
+    fetched_at             TEXT,
+    available_at           TEXT,
+    raw_payload_hash       TEXT,
+    raw_payload_path       TEXT,
+    holdings_scope         TEXT NOT NULL DEFAULT 'unknown_scope',
+    total_reported_weight  REAL,
+    created_at             TEXT NOT NULL,
+    UNIQUE (snapshot_id, revision_no)
+);
+
+CREATE TABLE IF NOT EXISTS holdings_revision_assets (
+    revision_id            TEXT NOT NULL REFERENCES holdings_snapshot_revisions(revision_id) ON DELETE CASCADE,
+    asset_id               TEXT NOT NULL,
+    name                   TEXT,
+    ticker                 TEXT,
+    identifier             TEXT,
+    weight                 REAL NOT NULL,
+    asset_type             TEXT NOT NULL DEFAULT 'unknown',
+    asset_type_source      TEXT,
+    asset_type_confidence  REAL,
+    market                 TEXT,
+    currency               TEXT,
+    PRIMARY KEY (revision_id, asset_id)
+);
+
+CREATE TABLE IF NOT EXISTS asset_symbol_mappings (
+    asset_id        TEXT NOT NULL,
+    provider        TEXT NOT NULL,
+    provider_symbol TEXT NOT NULL,
+    mapping_source  TEXT,
+    mapping_version TEXT,
+    mapping_status  TEXT NOT NULL DEFAULT 'mapped',
+    updated_at      TEXT NOT NULL,
+    PRIMARY KEY (asset_id, provider)
+);
+
+CREATE INDEX IF NOT EXISTS idx_holdings_rev_fund_quarter
+    ON holdings_snapshot_revisions (fund_code, quarter);
+CREATE INDEX IF NOT EXISTS idx_holdings_rev_disclosure
+    ON holdings_snapshot_revisions (fund_code, disclosure_date);
+CREATE INDEX IF NOT EXISTS idx_holdings_rev_available
+    ON holdings_snapshot_revisions (fund_code, available_at);
+CREATE INDEX IF NOT EXISTS idx_asset_mappings_symbol
+    ON asset_symbol_mappings (provider, provider_symbol);
+
+-- Derived mirror: the type is the source of truth from v12 on.  Never infer
+-- 'observed' from the old boolean (that would invent evidence we do not have).
+UPDATE holdings_snapshots
+   SET disclosure_date_type = CASE WHEN disclosure_date_estimated = 1
+                                   THEN 'estimated' ELSE 'unknown' END
+ WHERE disclosure_date_type = 'unknown';
+
+-- Head rows keep the highest-level scope we can defend from the data alone:
+-- never 'full_portfolio' (a top-ten page cannot prove completeness).
+UPDATE holdings_snapshots
+   SET holdings_scope = CASE
+       WHEN (SELECT COUNT(*) FROM holdings h
+              WHERE h.snapshot_id = holdings_snapshots.snapshot_id) <= 10
+       THEN 'top10' ELSE 'partial' END
+ WHERE holdings_scope = 'unknown_scope';
+
+UPDATE estimation_runs
+   SET holdings_pit_status = look_ahead_status
+ WHERE holdings_pit_status = 'unknown';
+"""
+
 #: Ordered migrations; append new versions, never edit old ones.
 MIGRATIONS: list[tuple[int, str]] = [
     (1, MIGRATION_001),
@@ -613,11 +717,13 @@ MIGRATIONS: list[tuple[int, str]] = [
     (9, MIGRATION_009),
     (10, MIGRATION_010),
     (11, MIGRATION_011),
+    (12, MIGRATION_012),
 ]
 
 #: Per-version column additions applied before the SQL body.
 MIGRATION_COLUMNS: dict[int, dict[str, dict[str, str]]] = {
     2: MIGRATION_002_COLUMNS,
+    12: MIGRATION_012_COLUMNS,
 }
 
 #: Repair list for a column added to an already-applied migration while V2.3.2

@@ -79,13 +79,18 @@ def run_estimate(
     *,
     db_path: Path | str | None = None,
     estimator: Callable[..., dict[str, Any]] | None = None,
+    strict_pit: bool = False,
 ) -> EstimationView:
     """執行一次實際估算並確認是否真的寫入 SQLite。"""
     estimator = estimator or estimate_qdii_nav
     save_dir = Path(save_dir)
     repository = Repository(Path(db_path) if db_path else DEFAULT_DATABASE)
     try:
-        record = estimator(fund_code, save_dir, as_of=as_of, repository=repository)
+        if strict_pit:
+            record = estimator(fund_code, save_dir, as_of=as_of,
+                               repository=repository, strict_pit=True)
+        else:
+            record = estimator(fund_code, save_dir, as_of=as_of, repository=repository)
         if not isinstance(record, dict):
             raise TypeError("估算函數必須回傳 dict")
         run_id = record.get("run_id")

@@ -87,6 +87,40 @@ def new_run_id() -> str:
     return uuid.uuid4().hex
 
 
+def resolve_pit_status(
+    *,
+    disclosure_date: date | None,
+    disclosure_date_type: str,
+    target_date: date,
+    available_at: datetime | date | None = None,
+    disclosure_source: str = "",
+    disclosure_evidence: str = "",
+) -> LookAheadStatus:
+    """Four-state point-in-time classification (QDII-D1 §4).
+
+    An observation that became public after the target is ``unsafe`` no matter
+    how well sourced; an estimated date can never be ``verified-safe``; an
+    ``observed`` date without source + evidence is ``unknown``.
+    """
+    kind = str(disclosure_date_type or "unknown").strip().lower()
+    disclosed = _coerce_date(disclosure_date)
+    available = _coerce_date(available_at)
+    target = _coerce_date(target_date)
+    if disclosed is None and available is None:
+        return LookAheadStatus.UNKNOWN
+    if target is not None:
+        for value in (disclosed, available):
+            if value is not None and value > target:
+                return LookAheadStatus.UNSAFE
+    if kind == "estimated":
+        return LookAheadStatus.ESTIMATED_DISCLOSURE
+    if kind == "observed":
+        if str(disclosure_source or "").strip() and str(disclosure_evidence or "").strip():
+            return LookAheadStatus.VERIFIED_SAFE
+        return LookAheadStatus.UNKNOWN
+    return LookAheadStatus.UNKNOWN
+
+
 @dataclass
 class EstimationRun:
     """Identity and timing of one estimate."""
@@ -105,6 +139,9 @@ class EstimationRun:
     disclosure_date: date | None = None
     disclosure_date_estimated: bool = False
     holdings_source: str = ""
+    holdings_revision_id: str = ""
+    holdings_pit_status: str = "unknown"
+    strict_pit: bool = False
     look_ahead_status: LookAheadStatus = LookAheadStatus.UNKNOWN
     timezone: str = "Asia/Shanghai"
     cutoff: str = "15:00"
@@ -138,6 +175,9 @@ class EstimationRun:
             "disclosure_date": self.disclosure_date.isoformat() if self.disclosure_date else None,
             "disclosure_date_estimated": 1 if self.disclosure_date_estimated else 0,
             "holdings_source": self.holdings_source,
+            "holdings_revision_id": self.holdings_revision_id,
+            "holdings_pit_status": self.holdings_pit_status,
+            "strict_pit": 1 if self.strict_pit else 0,
             "look_ahead_safe": 1 if self.look_ahead_safe else 0,
             "look_ahead_status": self.look_ahead_status.value,
             "timezone": self.timezone,
@@ -155,6 +195,10 @@ class EstimationResult:
     estimated_nav: float | None = None
     estimated_return: float | None = None
     coverage_ratio: float = 0.0
+    holdings_coverage: float = 0.0
+    price_coverage: float = 0.0
+    fx_coverage: float = 0.0
+    valuation_coverage: float = 0.0
     uncovered_weight: float = 1.0
     local_contribution: float = 0.0
     fx_contribution: float = 0.0
@@ -186,6 +230,10 @@ class EstimationResult:
             "estimated_nav": self.estimated_nav,
             "estimated_return": self.estimated_return,
             "coverage_ratio": self.coverage_ratio,
+            "holdings_coverage": self.holdings_coverage,
+            "price_coverage": self.price_coverage,
+            "fx_coverage": self.fx_coverage,
+            "valuation_coverage": self.valuation_coverage,
             "uncovered_weight": self.uncovered_weight,
             "local_contribution": self.local_contribution,
             "fx_contribution": self.fx_contribution,

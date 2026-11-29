@@ -24,6 +24,8 @@ from typing import Iterable
 
 from fa.models.holding import HoldingSnapshot
 from fa.models.return_result import (
+    LOW_VALUATION_COVERAGE_REASON,
+    MIN_VALUATION_COVERAGE_FOR_POINT_ESTIMATE,
     AssetReturnResult,
     PortfolioReturnResult,
     PortfolioStatus,
@@ -41,8 +43,12 @@ def value_portfolio(
     """
     results = list(results)
     disclosed = float(snapshot.total_weight) if snapshot is not None else 0.0
+    if disclosed <= 0.0:                      # results-only callers (synthetic views)
+        disclosed = sum(float(result.weight) for result in results)
 
     covered = 0.0
+    priced = 0.0
+    hedged = 0.0
     estimated = 0.0
     local = 0.0
     fx = 0.0
@@ -51,6 +57,10 @@ def value_portfolio(
     warnings: list[str] = []
 
     for result in results:
+        if result.price_usable:
+            priced += result.weight
+        if result.fx_usable:
+            hedged += result.weight
         if result.is_usable:
             covered += result.weight
             estimated += result.contribution
@@ -59,6 +69,16 @@ def value_portfolio(
             included += 1
         else:
             excluded += 1
+
+    # Four coverage layers share one denominator: the weight of the *disclosed*
+    # portfolio (QDII-D1 D4).  The old ``coverage_ratio`` stays "share of the
+    # fund", which is what every pre-D1 caller and report expects.
+    denominator = disclosed if disclosed > 0.0 else 1.0
+    holdings_coverage = min(1.0, sum(
+        float(result.weight) for result in results) / denominator)
+    price_coverage = min(1.0, priced / denominator)
+    fx_coverage = min(1.0, hedged / denominator)
+    valuation_coverage = min(1.0, covered / denominator)
 
     uncovered = max(0.0, 1.0 - covered)
     if covered <= 0.0:
@@ -72,6 +92,12 @@ def value_portfolio(
         )
     else:
         status = PortfolioStatus.ESTIMATED
+
+    if valuation_coverage < MIN_VALUATION_COVERAGE_FOR_POINT_ESTIMATE:
+        warnings.append(
+            f"可估值覆蓋率 {valuation_coverage * 100:.1f}% 低於 "
+            f"{MIN_VALUATION_COVERAGE_FOR_POINT_ESTIMATE * 100:.0f}%"
+            f"（{LOW_VALUATION_COVERAGE_REASON}）")
 
     for result in results:
         for warning in result.warnings:
@@ -92,6 +118,10 @@ def value_portfolio(
         assets=results,
         warnings=warnings,
         disclosed_weight=disclosed,
+        holdings_coverage=holdings_coverage,
+        price_coverage=price_coverage,
+        fx_coverage=fx_coverage,
+        valuation_coverage=valuation_coverage,
     )
     return portfolio
 

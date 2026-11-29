@@ -32,6 +32,8 @@ def main():
                         help="QDII 估算的基準時間（YYYY-MM-DD[THH:MM]），用於補算歷史日期")
     parser.add_argument("--qdii-backtest", action="store_true",
                         help="對已保存的 QDII 估算記錄做回測，輸出 MAE/RMSE")
+    parser.add_argument("--qdii-strict-pit", action="store_true",
+                        help="嚴格 PIT：只使用已驗證披露日的持倉（預設關閉）")
     parser.add_argument("--no-cache", action="store_true",
                         help="忽略持仓缓存，强制重新拉取")
     parser.add_argument("--show", action="store_true",
@@ -50,6 +52,7 @@ def main():
         "start_date": args.start_date,
         "fund_type":  args.fund_type,
         "qdii_as_of": args.qdii_as_of,
+        "qdii_strict_pit": args.qdii_strict_pit,
     }
 
     summary = analyze_fund(
@@ -85,21 +88,32 @@ def _print_qdii_summary(fund_code: str, estimate: dict) -> None:
           f"（{estimate.get('holdings_included')} 隻採用，"
           f"{estimate.get('holdings_excluded')} 隻排除；"
           f"未覆蓋 {estimate.get('uncovered_weight', 0) * 100:.1f}% 按 0% 計算）")
+    print(f"  覆蓋分層        : 已揭露 {estimate.get('holdings_coverage', 0) * 100:.1f}%"
+          f"／有效價格 {estimate.get('price_coverage', 0) * 100:.1f}%"
+          f"／有效匯率 {estimate.get('fx_coverage', 0) * 100:.1f}%"
+          f"／可估值 {estimate.get('valuation_coverage', 0) * 100:.1f}%"
+          f"（未覆蓋 {estimate.get('uncovered_weight', 0) * 100:.1f}%）")
     print(f"  貢獻拆解        : 本地 {estimate.get('local_contribution', 0) * 100:+.2f}%"
           f" + 匯率 {estimate.get('fx_contribution', 0) * 100:+.2f}%"
           f" + 交叉項 {estimate.get('interaction_contribution', 0) * 100:+.2f}%")
     disclosure_date = estimate.get("disclosure_date") or "--"
-    if estimate.get("disclosure_date_estimated", True):
-        disclosure_date += "（推算）"
+    disclosure_type = estimate.get("disclosure_date_type") or (
+        "estimated" if estimate.get("disclosure_date_estimated", True) else "unknown")
+    type_text = {"observed": "已驗證", "estimated": "推算",
+                 "unknown": "未知"}.get(disclosure_type, disclosure_type)
     print(f"  持倉披露        : {estimate.get('holdings_quarter')}"
-          f"（{estimate.get('holdings_date')}，披露日 {disclosure_date}，"
+          f"（{estimate.get('holdings_date')}，披露日 {disclosure_date}（{type_text}），"
           f"僅用目標日已披露季度）")
     scope = {"top10": "前十大（揭露口徑）",
-             "full_portfolio": "完整組合"}.get(
+             "partial": "部分揭露",
+             "full_portfolio": "完整組合",
+             "unknown_scope": "口徑未知"}.get(
                  estimate.get("holdings_scope"), estimate.get("holdings_scope") or "--")
     quarters = estimate.get("quarters_available") or []
     print(f"  持倉範圍        : {scope}，來源 {estimate.get('holdings_source')}"
           f"，本機季度 {len(quarters)} 個（{'、'.join(quarters) or '--'}）")
+    print(f"  PIT 狀態        : {estimate.get('look_ahead_status') or 'unknown'}"
+          f"（嚴格模式：{'開' if estimate.get('strict_pit') else '關'}）")
     if estimate.get("warnings"):
         for warning in estimate["warnings"]:
             print(f"  ⚠ {warning}")

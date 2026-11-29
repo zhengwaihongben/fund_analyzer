@@ -42,6 +42,7 @@ __all__ = [
     "rebalance_status_text",
     "rolling_rows",
     "scope_text",
+    "disclosure_type_text",
     "status_text",
     "weights_preview",
     "weights_preview_text",
@@ -155,7 +156,15 @@ def color_for(value: Any) -> str:
 
 _SCOPE = {
     "top10": "前十大（揭露口徑）",
+    "partial": "部分揭露",
     "full_portfolio": "完整組合",
+    "unknown_scope": "口徑未知",
+}
+
+_DISCLOSURE_TYPE = {
+    "observed": "已驗證",
+    "estimated": "推算",
+    "unknown": "未知",
 }
 
 _LOOK_AHEAD = {
@@ -171,6 +180,13 @@ def scope_text(value: Any) -> str:
     if _is_missing(value):
         return MISSING
     return _SCOPE.get(str(value), str(value))
+
+
+def disclosure_type_text(value: Any) -> str:
+    """Disclosure date type (``observed``/``estimated``/``unknown``)."""
+    if _is_missing(value):
+        return MISSING
+    return _DISCLOSURE_TYPE.get(str(value), str(value))
 
 
 def look_ahead_text(value: Any, *, safe: Any = None) -> str:

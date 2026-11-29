@@ -38,6 +38,7 @@ python fund_analyzer.py <fund_code> [options]
 | `--start-date DATE` | — | Tracking start date (`YYYY-MM-DD`) |
 | `--fund-type TYPE` | `auto` | `auto`, `standard` or `qdii` (force the estimate) |
 | `--qdii-as-of TIME` | now | Base time for the QDII estimate (`YYYY-MM-DD[THH:MM]`) |
+| `--qdii-strict-pit` | off | Only use holdings whose disclosure date is verified (`verified-safe`) |
 | `--qdii-backtest` | — | Score stored estimates against published NAV (MAE / RMSE) |
 | `--no-cache` | — | Ignore the holdings cache |
 | `--show` | — | Open all HTML reports in the browser |
@@ -105,6 +106,39 @@ Since P3 the manifest also records `environment` (Python/Tk/fa versions, package
 versions, git commit plus the reason it is unavailable) and `data_snapshot`
 (schema version, window, per-table and per-series row counts, first/last dates
 and SHA-256, plus the rebuild SQL). It never embeds price or FX rows.
+
+## QDII holdings revisions, strict PIT and coverage (QDII-D1)
+
+QDII holdings now live in an append-only revision ledger. Every import keeps the
+disclosure type (`observed` / `estimated` / `unknown`), its source and evidence,
+the raw payload hash, and a `revision_no`; re-importing identical content is a
+no-op, while a changed weight appends a new revision. Use the importer rather
+than editing the database by hand:
+
+```bash
+python scripts/import_qdii_holdings.py --database data/database/fund_analyzer.db \
+  --fund 017436 --csv holdings.csv --quarter 2026Q3 \
+  --holding-date 2026-09-30 --disclosure-date 2026-10-21 \
+  --disclosure-type observed --disclosure-source eastmoney \
+  --disclosure-evidence "sha256:<原文摘要>" --scope top10 --apply
+```
+
+It defaults to a dry run; `--apply` writes. It refuses (exit 2) an `observed`
+disclosure without source/evidence, a weight sum above 100 %, duplicate asset
+ids, or a database that still uses schema v11 (run
+`python scripts/upgrade_database.py --database PATH --yes` first). Audit the
+ledger with `python scripts/audit_qdii_holdings.py --database PATH [--json]`;
+`--strict` exits 1 when any quarter still relies on an estimated or unknown
+disclosure date.
+
+Estimates default to the lenient point-in-time rule; `--qdii-strict-pit` (or the
+GUI checkbox「嚴格 PIT（僅用已驗證披露日）」) drops estimated quarters and may fall
+back to the last verified one. Run records store `strict_pit` and
+`holdings_pit_status`. Quality lines report the scope (`top10` / 部分揭露 /
+`unknown_scope`), the disclosed weight, and four coverage layers (holdings,
+price, FX, valuation); a valuation coverage below 10 % only lowers the quality
+grade (reason code `low-valuation-coverage`) and never renormalises the missing
+weight. Full design and schema: [qdii_d1_holdings.md](../development/qdii_d1_holdings.md).
 
 ## Empirical loop and cross-currency comparison (P6)
 

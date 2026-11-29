@@ -25,8 +25,14 @@ class AssetType(str, Enum):
     """
 
     EQUITY = "equity"
+    EQUITY_ETF = "equity_etf"
     ETF = "etf"
+    BOND = "bond"
     BOND_ETF = "bond_etf"
+    MONEY_MARKET = "money_market"
+    FUND = "fund"
+    DERIVATIVE = "derivative"
+    OTHER = "other"
     CASH = "cash"
     UNKNOWN = "unknown"
 
@@ -45,10 +51,16 @@ class AssetType(str, Enum):
             "share": cls.EQUITY,
             "equity": cls.EQUITY,
             "etf": cls.ETF,
-            "fund": cls.ETF,
+            "equity_etf": cls.EQUITY_ETF,
+            "equityetf": cls.EQUITY_ETF,
+            "fund": cls.FUND,
             "bond_etf": cls.BOND_ETF,
             "bondetf": cls.BOND_ETF,
-            "bond": cls.BOND_ETF,
+            "bond": cls.BOND,
+            "money_market": cls.MONEY_MARKET,
+            "moneymarket": cls.MONEY_MARKET,
+            "derivative": cls.DERIVATIVE,
+            "other": cls.OTHER,
             "cash": cls.CASH,
             "money": cls.CASH,
             "deposit": cls.CASH,
@@ -56,12 +68,16 @@ class AssetType(str, Enum):
         return aliases.get(text, cls.UNKNOWN)
 
 
-#: Asset types V2 can value with real market data.
-PRICED_ASSET_TYPES = frozenset({AssetType.EQUITY, AssetType.ETF, AssetType.BOND_ETF})
+PRICED_ASSET_TYPES = frozenset(
+    {AssetType.EQUITY, AssetType.EQUITY_ETF, AssetType.ETF, AssetType.BOND_ETF}
+)
 
 #: Asset types the estimator is allowed to include in a portfolio return.
+#: ``equity_etf`` is the only addition in QDII-D1; bond/fund/derivative stay
+#: unknown to the estimator (they are classified and reported, not priced).
 SUPPORTED_ASSET_TYPES = frozenset(
-    {AssetType.EQUITY, AssetType.ETF, AssetType.BOND_ETF, AssetType.CASH}
+    {AssetType.EQUITY, AssetType.EQUITY_ETF, AssetType.ETF, AssetType.BOND_ETF,
+     AssetType.CASH}
 )
 
 #: Currencies that need no FX conversion.
@@ -133,6 +149,12 @@ class Asset:
     weight: float = 0.0
     holding_date: date | None = None
     source: str = ""
+    # Identification / classification provenance (QDII-D1) ----------------------
+    identifier: str = ""
+    asset_type_source: str = ""
+    asset_type_confidence: float | None = None
+    provider_symbol: str = ""
+    mapping_status: str = "unknown"
     # Type-specific attributes -------------------------------------------------
     price_type: str | None = None
     exchange: str | None = None
@@ -150,6 +172,21 @@ class Asset:
         self.currency = normalise_currency(self.currency)
         self.holding_date = _coerce_date(self.holding_date, "holding_date")
         self.source = str(self.source or "").strip()
+        self.identifier = str(self.identifier or "").strip()
+        self.asset_type_source = str(self.asset_type_source or "").strip()
+        self.provider_symbol = str(self.provider_symbol or "").strip()
+        self.mapping_status = str(self.mapping_status or "unknown").strip() or "unknown"
+        if self.asset_type_confidence is not None:
+            try:
+                self.asset_type_confidence = float(self.asset_type_confidence)
+            except (TypeError, ValueError) as exc:
+                raise AssetValidationError(
+                    f"{self.asset_id}: asset_type_confidence 不是數字: "
+                    f"{self.asset_type_confidence!r}") from exc
+            if not 0.0 <= self.asset_type_confidence <= 1.0:
+                raise AssetValidationError(
+                    f"{self.asset_id}: asset_type_confidence 必須在 0–1: "
+                    f"{self.asset_type_confidence}")
         if not self.asset_id:
             raise AssetValidationError("asset_id 不可為空")
         if not self.name:
@@ -214,6 +251,11 @@ class Asset:
             "weight": self.weight,
             "holding_date": self.holding_date.isoformat() if self.holding_date else None,
             "source": self.source,
+            "identifier": self.identifier,
+            "asset_type_source": self.asset_type_source,
+            "asset_type_confidence": self.asset_type_confidence,
+            "provider_symbol": self.provider_symbol,
+            "mapping_status": self.mapping_status,
             "price_type": self.price_type,
             "exchange": self.exchange,
             "benchmark": self.benchmark,
@@ -234,6 +276,11 @@ class Asset:
             "weight": data.get("weight", 0.0),
             "holding_date": data.get("holding_date"),
             "source": data.get("source", ""),
+            "identifier": data.get("identifier", ""),
+            "asset_type_source": data.get("asset_type_source", ""),
+            "asset_type_confidence": data.get("asset_type_confidence"),
+            "provider_symbol": data.get("provider_symbol", ""),
+            "mapping_status": data.get("mapping_status", "unknown"),
             "price_type": data.get("price_type"),
             "exchange": data.get("exchange"),
             "benchmark": data.get("benchmark"),

@@ -187,7 +187,7 @@ def _resolve_fx(currencies, repository, *, start: date, end: date,
 def estimate_qdii_nav(fund_code: str, save_dir: Path, cfg: dict | None = None,
                       as_of: datetime | None = None, target_nav_date=None,
                       use_cache: bool = True, write: bool = True,
-                      repository=None) -> dict:
+                      repository=None, strict_pit: bool = False) -> dict:
     """Estimate the latest unpublished fund NAV.  Never raises on data gaps."""
     cfg = cfg or {}
     save_dir = Path(save_dir)
@@ -225,15 +225,22 @@ def estimate_qdii_nav(fund_code: str, save_dir: Path, cfg: dict | None = None,
     # 需要更早日期時只能靠已匯入／已存進資料庫的歷史快照。
     portfolio = fetch_qdii_holdings(fund_code, save_dir, use_cache=use_cache,
                                     repository=repository)
-    selection = select_point_in_time(portfolio.get("holdings"), target_date)
+    selection = select_point_in_time(portfolio.get("holdings"), target_date,
+                                     strict=strict_pit)
 
     if selection is None or selection["holdings"].empty:
         available = portfolio.get("quarters") or []
         detail = f"（本機季度：{', '.join(available)}）" if available else ""
+        if strict_pit:
+            message = (
+                "嚴格 PIT 模式：目標日之前沒有已驗證披露日的持倉，無法估算"
+                "（可關閉嚴格模式檢視以估算揭露日建立的估算結果）")
+        else:
+            message = (f"目標日 {target_date} 之前沒有已披露的 QDII 持倉{detail}；"
+                       f"需要更早的季度持倉，請先匯入歷史快照")
         return _empty_record(
             fund_code, computed_at, "insufficient-data",
-            (f"目標日 {target_date} 之前沒有已披露的 QDII 持倉{detail}；"
-             f"需要更早的季度持倉，請先匯入歷史快照"),
+            message,
             **{k: dates.get(k) for k in ("trade_date", "target_nav_date",
                                          "base_nav_date", "timezone", "cutoff",
                                          "as_of_beijing")},
@@ -241,6 +248,7 @@ def estimate_qdii_nav(fund_code: str, save_dir: Path, cfg: dict | None = None,
             look_ahead_safe=False,
             look_ahead_status=LookAheadStatus.UNKNOWN.value,
             quarters_available=available,
+            strict_pit=strict_pit,
         )
     holdings = selection["holdings"]
 
@@ -248,11 +256,14 @@ def estimate_qdii_nav(fund_code: str, save_dir: Path, cfg: dict | None = None,
     # history CSV, input snapshot), so re-estimating the same target date never
     # destroys the earlier run.
     run_id = new_run_id()
-    look_ahead_status = resolve_look_ahead_status(
-        disclosure_date=selection.get("disclosure_date"),
-        disclosure_date_estimated=bool(selection.get("disclosure_date_estimated", True)),
-        target_date=target_date,
-    )
+    if selection.get("pit_status"):
+        look_ahead_status = LookAheadStatus.parse(selection["pit_status"])
+    else:
+        look_ahead_status = resolve_look_ahead_status(
+            disclosure_date=selection.get("disclosure_date"),
+            disclosure_date_estimated=bool(selection.get("disclosure_date_estimated", True)),
+            target_date=target_date,
+        )
 
     tickers = [str(t) for t in holdings["ticker"].tolist() if str(t).strip()]
     look_start = base_date - timedelta(days=10)
@@ -334,6 +345,10 @@ def estimate_qdii_nav(fund_code: str, save_dir: Path, cfg: dict | None = None,
 
     warnings_list: list[str] = list(portfolio.get("warnings") or [])
     warnings_list.extend(fx_warnings)
+    if look_ahead_status is LookAheadStatus.ESTIMATED_DISCLOSURE:
+        warnings_list.append(
+            "持倉披露日為推算值（estimated），嚴格 PIT 模式不會採用；"
+            "估算結果帶有揭露日不確定性")
     if portfolio.get("source") == "cache-stale":
         warnings_list.append("持倉無法更新，改用本機較舊快照，權重可能已偏離實際")
     if portfolio.get("holdings_scope") == "top10":
@@ -379,6 +394,7 @@ def estimate_qdii_nav(fund_code: str, save_dir: Path, cfg: dict | None = None,
         warnings_list=warnings_list,
         run_id=run_id,
         look_ahead_status=look_ahead_status,
+        strict_pit=strict_pit,
         inputs=_inputs_snapshot(
             fund_code=fund_code,
             cfg=cfg,
@@ -397,6 +413,14 @@ def estimate_qdii_nav(fund_code: str, save_dir: Path, cfg: dict | None = None,
     record["fx_source"] = fx_source
     if isinstance(record.get("inputs"), dict):
         record["inputs"]["fx_source"] = fx_source
+        record["inputs"].update({
+            "holdings_coverage": summary.holdings_coverage,
+            "price_coverage": summary.price_coverage,
+            "fx_coverage": summary.fx_coverage,
+            "valuation_coverage": summary.valuation_coverage,
+            "holdings_revision_id": record.get("holdings_revision_id"),
+            "pit_status": record.get("holdings_pit_status"),
+        })
 
     if estimated_nav is None:
         log.warning(f"[{fund_code}] QDII 估算 {target_date}: 沒有可估值的持倉"
@@ -581,6 +605,10 @@ def _inputs_snapshot(*, fund_code: str, cfg: dict, base_date: date,
             "disclosure_date": _iso(selection.get("disclosure_date")),
             "disclosure_date_estimated": bool(
                 selection.get("disclosure_date_estimated", True)),
+            "disclosure_date_type": selection.get("disclosure_date_type"),
+            "disclosure_source": selection.get("disclosure_source") or "",
+            "revision_id": selection.get("revision_id") or "",
+            "pit_status": selection.get("pit_status") or "",
             "source": portfolio.get("source"),
             "scope": portfolio.get("holdings_scope"),
             "total_weight": float(selection["holdings"]["weight"].sum()),
@@ -615,6 +643,7 @@ def _legacy_record(*, fund_code: str, cfg: dict, computed_at: str, dates: dict,
                    portfolio: dict, quality, market_data_date,
                    warnings_list: list[str], run_id: str = "",
                    look_ahead_status: LookAheadStatus = LookAheadStatus.UNKNOWN,
+                   strict_pit: bool = False,
                    inputs: dict | None = None) -> dict:
     """Serialize the V2 objects into the field names existing consumers expect."""
     rows = [_legacy_row(result) for result in results]
@@ -641,6 +670,10 @@ def _legacy_record(*, fund_code: str, cfg: dict, computed_at: str, dates: dict,
         "estimated_return": summary.estimated_return,
         "coverage_ratio": summary.coverage_ratio,
         "coverage_of_known": summary.coverage_of_known,
+        "holdings_coverage": summary.holdings_coverage,
+        "price_coverage": summary.price_coverage,
+        "fx_coverage": summary.fx_coverage,
+        "valuation_coverage": summary.valuation_coverage,
         "covered_weight": summary.covered_weight,
         "total_weight": summary.disclosed_weight,
         "uncovered_weight": summary.uncovered_weight,
@@ -655,6 +688,13 @@ def _legacy_record(*, fund_code: str, cfg: dict, computed_at: str, dates: dict,
         "holdings_date": _iso(selection.get("holding_date")),
         "disclosure_date": _iso(selection.get("disclosure_date")),
         "disclosure_date_estimated": selection.get("disclosure_date_estimated", True),
+        "disclosure_date_type": (selection.get("disclosure_date_type")
+                                 or ("estimated" if selection.get(
+                                     "disclosure_date_estimated", True) else "unknown")),
+        "disclosure_source": selection.get("disclosure_source") or "",
+        "holdings_revision_id": selection.get("revision_id") or "",
+        "holdings_pit_status": selection.get("pit_status") or look_ahead_status.value,
+        "strict_pit": bool(strict_pit),
         "look_ahead_safe": look_ahead_status.is_strictly_safe,
         "look_ahead_status": look_ahead_status.value,
         "quarters_available": portfolio.get("quarters") or [],
@@ -722,6 +762,10 @@ def _save_to_database(repository, record: dict, nav_df: pd.DataFrame,
                              if record.get("disclosure_date") else None),
             disclosure_date_estimated=bool(record.get("disclosure_date_estimated")),
             holdings_source=record.get("holdings_source") or "",
+            holdings_revision_id=record.get("holdings_revision_id") or "",
+            holdings_pit_status=(record.get("holdings_pit_status")
+                                 or record.get("look_ahead_status") or "unknown"),
+            strict_pit=bool(record.get("strict_pit")),
             look_ahead_status=LookAheadStatus.parse(record.get("look_ahead_status")),
         )
         result = EstimationResult(
@@ -731,6 +775,10 @@ def _save_to_database(repository, record: dict, nav_df: pd.DataFrame,
             estimated_nav=record.get("estimated_nav"),
             estimated_return=record.get("estimated_return"),
             coverage_ratio=record.get("coverage_ratio") or 0.0,
+            holdings_coverage=record.get("holdings_coverage") or 0.0,
+            price_coverage=record.get("price_coverage") or 0.0,
+            fx_coverage=record.get("fx_coverage") or 0.0,
+            valuation_coverage=record.get("valuation_coverage") or 0.0,
             uncovered_weight=record.get("uncovered_weight") or 0.0,
             local_contribution=record.get("local_contribution") or 0.0,
             fx_contribution=record.get("fx_contribution") or 0.0,

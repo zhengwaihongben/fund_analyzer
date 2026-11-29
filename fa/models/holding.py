@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Iterable
 
 from fa.models.asset import Asset, AssetType, _coerce_date
+
+DISCLOSURE_TYPES = ("observed", "estimated", "unknown")
+HOLDINGS_SCOPES = ("top10", "full_portfolio", "partial", "unknown_scope")
 
 
 class HoldingValidationError(ValueError):
@@ -29,7 +32,19 @@ class HoldingSnapshot:
     holding_date: date | None = None
     disclosure_date: date | None = None
     disclosure_date_estimated: bool = False
+    disclosure_date_type: str = "unknown"
+    disclosure_source: str = ""
+    disclosure_confidence: float | None = None
+    disclosure_evidence: str = ""
+    disclosure_checked_at: datetime | None = None
+    holdings_scope: str = "unknown_scope"
+    total_reported_weight: float = 0.0
     source: str = ""
+    source_url: str = ""
+    source_record_id: str = ""
+    fetched_at: datetime | None = None
+    available_at: datetime | None = None
+    raw_payload_hash: str = ""
     warnings: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -40,6 +55,33 @@ class HoldingSnapshot:
         self.holding_date = _coerce_date(self.holding_date, "holding_date")
         self.disclosure_date = _coerce_date(self.disclosure_date, "disclosure_date")
         self.source = str(self.source or "").strip()
+        self.source_url = str(self.source_url or "").strip()
+        self.source_record_id = str(self.source_record_id or "").strip()
+        self.raw_payload_hash = str(self.raw_payload_hash or "").strip()
+        self.disclosure_date_type = str(self.disclosure_date_type or "unknown").strip()
+        if self.disclosure_date_type not in DISCLOSURE_TYPES:
+            self.disclosure_date_type = "unknown"
+        self.disclosure_source = str(self.disclosure_source or "").strip()
+        self.disclosure_evidence = str(self.disclosure_evidence or "").strip()
+        self.holdings_scope = str(self.holdings_scope or "unknown_scope").strip()
+        if self.holdings_scope not in HOLDINGS_SCOPES:
+            self.holdings_scope = "unknown_scope"
+        self.total_reported_weight = float(self.total_reported_weight or 0.0)
+        self.disclosure_confidence = (
+            None if self.disclosure_confidence is None
+            else float(self.disclosure_confidence))
+        # The boolean is a *derived* compatibility mirror (QDII-D1 D3): 0 only
+        # for an observed filing date, 1 for estimated/unknown.  A legacy row
+        # that passes the flag without a type keeps its historical value.
+        if self.disclosure_date_type == "unknown" and not self.disclosure_date_estimated:
+            self.disclosure_date_estimated = False
+        else:
+            self.disclosure_date_estimated = self.disclosure_date_type != "observed"
+        if self.disclosure_date_type == "observed" and not (
+                self.disclosure_source and self.disclosure_evidence):
+            raise HoldingValidationError(
+                f"{self.fund_code}: disclosure_date_type=observed 但缺少 "
+                "disclosure_source/disclosure_evidence（不得聲稱已驗證卻沒有證據）")
         self.assets = list(self.assets or [])
         for asset in self.assets:
             if not isinstance(asset, Asset):  # pragma: no cover - defensive
@@ -108,7 +150,21 @@ class HoldingSnapshot:
             "holding_date": self.holding_date.isoformat() if self.holding_date else None,
             "disclosure_date": self.disclosure_date.isoformat() if self.disclosure_date else None,
             "disclosure_date_estimated": self.disclosure_date_estimated,
+            "disclosure_date_type": self.disclosure_date_type,
+            "disclosure_source": self.disclosure_source,
+            "disclosure_confidence": self.disclosure_confidence,
+            "disclosure_evidence": self.disclosure_evidence,
+            "disclosure_checked_at": (
+                self.disclosure_checked_at.isoformat()
+                if self.disclosure_checked_at else None),
+            "holdings_scope": self.holdings_scope,
+            "total_reported_weight": self.total_reported_weight,
             "source": self.source,
+            "source_url": self.source_url,
+            "source_record_id": self.source_record_id,
+            "fetched_at": self.fetched_at.isoformat() if self.fetched_at else None,
+            "available_at": self.available_at.isoformat() if self.available_at else None,
+            "raw_payload_hash": self.raw_payload_hash,
             "warnings": list(self.warnings),
             "assets": [asset.to_dict() for asset in self.assets],
         }
@@ -122,7 +178,19 @@ class HoldingSnapshot:
             holding_date=data.get("holding_date"),
             disclosure_date=data.get("disclosure_date"),
             disclosure_date_estimated=bool(data.get("disclosure_date_estimated")),
+            disclosure_date_type=data.get("disclosure_date_type", "unknown"),
+            disclosure_source=data.get("disclosure_source", ""),
+            disclosure_confidence=data.get("disclosure_confidence"),
+            disclosure_evidence=data.get("disclosure_evidence", ""),
+            disclosure_checked_at=data.get("disclosure_checked_at"),
+            holdings_scope=data.get("holdings_scope", "unknown_scope"),
+            total_reported_weight=data.get("total_reported_weight", 0.0),
             source=data.get("source", ""),
+            source_url=data.get("source_url", ""),
+            source_record_id=data.get("source_record_id", ""),
+            fetched_at=data.get("fetched_at"),
+            available_at=data.get("available_at"),
+            raw_payload_hash=data.get("raw_payload_hash", ""),
             warnings=list(data.get("warnings") or []),
         )
 
@@ -136,6 +204,18 @@ def snapshot_from_rows(
     disclosure_date: date | None = None,
     disclosure_date_estimated: bool = False,
     source: str = "",
+    disclosure_date_type: str = "unknown",
+    disclosure_source: str = "",
+    disclosure_confidence: float | None = None,
+    disclosure_evidence: str = "",
+    disclosure_checked_at: datetime | None = None,
+    holdings_scope: str = "unknown_scope",
+    total_reported_weight: float = 0.0,
+    source_url: str = "",
+    source_record_id: str = "",
+    fetched_at: datetime | None = None,
+    available_at: datetime | None = None,
+    raw_payload_hash: str = "",
 ) -> HoldingSnapshot:
     """Build a snapshot from loose dict rows (as produced by the data layer)."""
     assets: list[Asset] = []
@@ -151,6 +231,11 @@ def snapshot_from_rows(
                 weight=row.get("weight", 0.0),
                 holding_date=row.get("holding_date") or holding_date,
                 source=row.get("source") or source,
+                identifier=row.get("identifier") or row.get("ticker") or "",
+                asset_type_source=row.get("asset_type_source") or "",
+                asset_type_confidence=row.get("asset_type_confidence"),
+                provider_symbol=row.get("provider_symbol") or "",
+                mapping_status=row.get("mapping_status") or "unknown",
                 price_type=row.get("price_type"),
                 exchange=row.get("exchange"),
                 benchmark=row.get("benchmark"),
@@ -167,4 +252,16 @@ def snapshot_from_rows(
         disclosure_date=disclosure_date,
         disclosure_date_estimated=disclosure_date_estimated,
         source=source,
+        disclosure_date_type=disclosure_date_type,
+        disclosure_source=disclosure_source,
+        disclosure_confidence=disclosure_confidence,
+        disclosure_evidence=disclosure_evidence,
+        disclosure_checked_at=disclosure_checked_at,
+        holdings_scope=holdings_scope,
+        total_reported_weight=total_reported_weight,
+        source_url=source_url,
+        source_record_id=source_record_id,
+        fetched_at=fetched_at,
+        available_at=available_at,
+        raw_payload_hash=raw_payload_hash,
     )

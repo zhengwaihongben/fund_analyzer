@@ -76,14 +76,18 @@ def calculate_asset(
         raise ReturnCalculatorError("calculate_asset() 需要 Asset 物件")
     calculator = _CALCULATORS.get(asset.asset_type)
     if calculator is None:
+        if asset.asset_type is AssetType.UNKNOWN:
+            warning = "因資產類型無法確認而未估值"
+        else:
+            warning = f"未知資產類型 {asset.asset_type.value}，保留但不估值"
         return AssetReturnResult(
             asset_id=asset.asset_id,
             status=ReturnStatus.UNSUPPORTED_ASSET,
             weight=asset.weight,
             currency=asset.currency,
-            warnings=[f"未知資產類型 {asset.asset_type.value}，保留但不估值"],
+            warnings=[warning],
         )
-    return calculator.calculate(
+    result = calculator.calculate(
         asset,
         base_date=base_date,
         target_date=target_date,
@@ -91,6 +95,10 @@ def calculate_asset(
         fx=fx,
         calendar=calendar,
     )
+    if asset.asset_type is AssetType.UNKNOWN and not any(
+            "因資產類型無法確認而未估值" in warning for warning in result.warnings):
+        result.warnings.append("因資產類型無法確認而未估值")
+    return result
 
 
 __all__ = [

@@ -48,8 +48,9 @@ class AssetTypeTests(unittest.TestCase):
         self.assertIs(AssetType.parse("cash"), AssetType.CASH)
 
     def test_parse_unknown_is_explicit(self):
-        for value in (None, "", "warrant", "derivative"):
+        for value in (None, "", "warrant"):
             self.assertIs(AssetType.parse(value), AssetType.UNKNOWN)
+        self.assertIs(AssetType.parse("derivative"), AssetType.DERIVATIVE)
         self.assertNotIn(AssetType.UNKNOWN, {AssetType.EQUITY})
 
 

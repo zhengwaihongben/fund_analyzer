@@ -31,6 +31,7 @@ from fa.gui.formatting import (
     pct,
     quality_text,
     scope_text,
+    disclosure_type_text,
     status_text,
 )
 from fa.gui.worker import WorkerBridge
@@ -130,6 +131,11 @@ def summary_fields(view: EstimationView) -> list[tuple[str, str]]:
         ("基準淨值日", date_text(record.get("base_nav_date"))),
         ("持倉覆蓋率", _ratio(record.get("coverage_ratio"))),
         ("未覆蓋權重", _ratio(record.get("uncovered_weight"))),
+        (
+            "PIT 狀態",
+            f"{look_ahead_text(record.get('look_ahead_status'), safe=record.get('look_ahead_safe'))}"
+            f"（嚴格模式：{'開' if record.get('strict_pit') else '關'}）",
+        ),
         ("資料品質", quality_text(record.get("data_quality"))),
         (
             "前視狀態",
@@ -192,16 +198,27 @@ def quality_lines(view: EstimationView) -> list[str]:
 
     quarter = record.get("holdings_quarter") or meta.get("quarter") or MISSING
     scope = scope_text(record.get("holdings_scope") or meta.get("scope"))
-    lines.append(f"持倉季度：{quarter} · 口徑：{scope}")
+    disclosed = record.get("total_weight")
+    if disclosed is None:
+        disclosed = meta.get("total_weight")
+    lines.append(
+        f"持倉季度：{quarter} · 口徑：{scope}"
+        f" · 已揭露權重 {_weight(disclosed) if disclosed is not None else MISSING}")
 
     disclosure = record.get("disclosure_date") or meta.get("disclosure_date")
     if disclosure:
-        estimated = bool(
-            record.get("disclosure_date_estimated")
-            or meta.get("disclosure_date_estimated")
-        )
-        suffix = "（推算）" if estimated else ""
-        lines.append(f"披露日：{date_text(disclosure)}{suffix}")
+        disclosure_type = record.get("disclosure_date_type") or meta.get(
+            "disclosure_date_type")
+        if not disclosure_type:
+            disclosure_type = ("estimated" if (
+                record.get("disclosure_date_estimated")
+                or meta.get("disclosure_date_estimated")) else "unknown")
+        lines.append(
+            f"披露日：{date_text(disclosure)}（{disclosure_type_text(disclosure_type)}）")
+
+    disclosure_source = record.get("disclosure_source") or meta.get("disclosure_source")
+    if disclosure_source:
+        lines.append(f"披露來源：{disclosure_source}")
 
     holdings_source = record.get("holdings_source") or meta.get("source")
     if holdings_source:
@@ -226,7 +243,20 @@ def quality_lines(view: EstimationView) -> list[str]:
         + look_ahead_text(
             record.get("look_ahead_status"), safe=record.get("look_ahead_safe")
         )
+        + f"（嚴格模式：{'開' if record.get('strict_pit') else '關'}）"
     )
+
+    coverage = (
+        record.get("holdings_coverage"), record.get("price_coverage"),
+        record.get("fx_coverage"), record.get("valuation_coverage"),
+    )
+    if any(value is not None for value in coverage):
+        lines.append(
+            "覆蓋：已揭露 "
+            f"{_ratio(coverage[0])}／有效價格 {_ratio(coverage[1])}"
+            f"／有效匯率 {_ratio(coverage[2])}／可估值 {_ratio(coverage[3])}"
+            f"（未覆蓋 {_ratio(record.get('uncovered_weight'))}）"
+        )
 
     uncovered = record.get("uncovered_weight")
     if uncovered is not None:
@@ -264,9 +294,9 @@ def history_rows(rows: list[dict[str, Any]]) -> list[tuple]:
 # --------------------------------------------------------------------------- #
 
 
-def _live_estimate_job(reporter, fund_code, save_dir):
+def _live_estimate_job(reporter, fund_code, save_dir, strict_pit=False):
     reporter.report("正在估算 QDII 淨值…")
-    view = run_estimate(fund_code, save_dir)
+    view = run_estimate(fund_code, save_dir, strict_pit=bool(strict_pit))
     reporter.report("估算完成")
     return view
 
@@ -383,8 +413,12 @@ class QdiiEstimateWindow(tk.Toplevel):
 
         bar = ttk.Frame(self, padding=(12, 0, 12, 10))
         bar.pack(fill="x")
+        self.strict_pit_var = tk.BooleanVar(value=False)
         self.action_btn = ttk.Button(bar, text="重新估算", command=self.refresh)
         self.action_btn.pack(side="left")
+        self.strict_pit_check = ttk.Checkbutton(
+            bar, text="嚴格 PIT（僅用已驗證披露日）", variable=self.strict_pit_var)
+        self.strict_pit_check.pack(side="left", padx=(12, 0))
         ttk.Button(bar, text="關閉", command=self.close).pack(side="right")
 
     def start_live(self) -> None:
@@ -434,6 +468,7 @@ class QdiiEstimateWindow(tk.Toplevel):
             _live_estimate_job,
             self.fund_code,
             self.save_dir,
+            self.strict_pit_var.get(),
             on_progress=self._on_progress,
             on_result=self._on_worker_result,
         )

@@ -73,6 +73,31 @@ class PortfolioStatus(str, Enum):
         return cls(str(value or "").strip().lower() or cls.INSUFFICIENT_DATA.value)
 
 
+#: Statuses whose numbers never prove a usable local price.
+_PRICE_LESS_STATUSES = frozenset({
+    ReturnStatus.MISSING_PRICE,
+    ReturnStatus.MISSING_BASE_PRICE,
+    ReturnStatus.MISSING_TARGET_PRICE,
+    ReturnStatus.MISSING_CURRENCY,
+    ReturnStatus.CURRENCY_MISMATCH,
+    ReturnStatus.UNSUPPORTED_ASSET,
+    ReturnStatus.INVALID_INPUT,
+})
+#: Statuses whose numbers never prove a usable FX rate.
+_FX_LESS_STATUSES = frozenset({
+    ReturnStatus.MISSING_FX,
+    ReturnStatus.STALE_FX,
+    ReturnStatus.STALE_BASE_FX,
+    ReturnStatus.MISSING_CURRENCY,
+    ReturnStatus.UNSUPPORTED_ASSET,
+    ReturnStatus.INVALID_INPUT,
+})
+
+#: Below this valuation coverage the estimate is downgraded (never rejected).
+MIN_VALUATION_COVERAGE_FOR_POINT_ESTIMATE = 0.10
+LOW_VALUATION_COVERAGE_REASON = "low-valuation-coverage"
+
+
 def shapley_contributions(
     weight: float, local_return: float, fx_return: float
 ) -> tuple[float, float]:
@@ -108,6 +133,8 @@ class AssetReturnResult:
     price_type_used: str = ""
     local_contribution: float | None = None
     fx_contribution: float | None = None
+    price_usable: bool = False
+    fx_usable: bool = False
     warnings: list[str] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -136,6 +163,17 @@ class AssetReturnResult:
                 self.local_contribution, self.fx_contribution = shapley_contributions(
                     self.weight, self.local_return, self.fx_return
                 )
+        # Four-layer coverage (QDII-D1 A9): price usability and FX usability are
+        # separate facts, so a priced holding with no FX is not counted in the
+        # FX layer (and vice versa).
+        if not self.price_usable:
+            self.price_usable = bool(
+                self.local_return is not None
+                and self.status not in _PRICE_LESS_STATUSES)
+        if not self.fx_usable:
+            self.fx_usable = bool(
+                self.fx_return is not None
+                and self.status not in _FX_LESS_STATUSES)
 
     @property
     def is_ok(self) -> bool:
@@ -174,6 +212,8 @@ class AssetReturnResult:
             "target_fx_date": self.target_fx_date.isoformat() if self.target_fx_date else None,
             "currency": self.currency,
             "price_type_used": self.price_type_used,
+            "price_usable": self.price_usable,
+            "fx_usable": self.fx_usable,
             "warnings": list(self.warnings),
             "extra": dict(self.extra),
         }
@@ -195,6 +235,10 @@ class PortfolioReturnResult:
     assets: list[AssetReturnResult] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     disclosed_weight: float = 0.0
+    holdings_coverage: float = 0.0
+    price_coverage: float = 0.0
+    fx_coverage: float = 0.0
+    valuation_coverage: float = 0.0
 
     def __post_init__(self) -> None:
         if not isinstance(self.status, PortfolioStatus):
@@ -202,6 +246,10 @@ class PortfolioReturnResult:
         self.covered_weight = float(self.covered_weight or 0.0)
         self.uncovered_weight = float(self.uncovered_weight or 0.0)
         self.disclosed_weight = float(self.disclosed_weight or 0.0)
+        self.holdings_coverage = float(self.holdings_coverage or 0.0)
+        self.price_coverage = float(self.price_coverage or 0.0)
+        self.fx_coverage = float(self.fx_coverage or 0.0)
+        self.valuation_coverage = float(self.valuation_coverage or 0.0)
 
     @property
     def total_contribution(self) -> float:
@@ -232,6 +280,10 @@ class PortfolioReturnResult:
             "uncovered_weight": self.uncovered_weight,
             "coverage_ratio": self.coverage_ratio,
             "coverage_of_known": self.coverage_of_known,
+            "holdings_coverage": self.holdings_coverage,
+            "price_coverage": self.price_coverage,
+            "fx_coverage": self.fx_coverage,
+            "valuation_coverage": self.valuation_coverage,
             "disclosed_weight": self.disclosed_weight,
             "local_contribution": self.local_contribution,
             "fx_contribution": self.fx_contribution,

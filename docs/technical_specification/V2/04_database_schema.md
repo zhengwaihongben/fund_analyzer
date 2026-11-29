@@ -303,6 +303,27 @@ it is required before any validation study can be stored. Details:
 `docs/technical_specification/G/03_g2_versioning.md`,
 `G/04_g3_experiments.md` and `G/05_g4_validation.md`.
 
+### 4.5 Version 12 (QDII-D1 — holdings revisions and provenance)
+
+`SCHEMA_VERSION = 12`. Append-only migration `MIGRATION_012` creates three tables
+(`holdings_snapshot_revisions`, `holdings_revision_assets`, `asset_symbol_mappings`)
+and four indexes, adds columns to `holdings_snapshots`, `estimation_runs` and
+`estimation_results`, and back-fills one `revision_no = 1` revision per existing
+snapshot inside the migration transaction.
+
+The back-fill never invents evidence: `disclosure_date_type` becomes `estimated`
+or `unknown` (never `observed`), `holdings_scope` becomes `top10` or `partial`
+(never `full_portfolio`), provenance timestamps stay `NULL`, and revision assets
+carry `asset_type_source = 'legacy:unknown'`. Symbol mappings are seeded from
+`SYMBOL_OVERRIDES` with `mapping_source = 'legacy:override-table'`.
+
+A writable `connect()` backs up `<db>.bak-<UTC>` plus existing `-wal`/`-shm`
+before upgrading an old database, and verifies `PRAGMA integrity_check` and
+`foreign_key_check` afterwards; a failure raises
+`DatabaseError("資料庫遷移後完整性檢查失敗: …")`. Read-only connections keep
+refusing an old schema instead of migrating it. Full design and acceptance
+evidence: `docs/development/qdii_d1_holdings.md`.
+
 ## 5. Repository API (`fa/data/database/repository.py`)
 
 ```python

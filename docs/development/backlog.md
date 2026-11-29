@@ -162,3 +162,30 @@ G0–G6 的已知限制集中在此，來源是各批證據文件的「已知限
   基準幣別（不再寫死 CNY）；`restore` 改為同目錄暫存檔 + `os.replace` 原子替換，
   複製失敗時原 DB 不動；P6 證據補記實驗 `status=completed_with_warnings`
   （4 筆變體皆有 cash-limited anomaly）與變體 2 的 `-1` run_id 去重後綴。
+
+## QDII-D1 — holdings provenance & PIT (2026-11-29)
+
+- Schema v12：`holdings_snapshot_revisions`／`holdings_revision_assets`／
+  `asset_symbol_mappings`；既有的 `holdings_snapshots`、`estimation_runs`、
+  `estimation_results` 補 provenance、PIT 與四層 coverage 欄位。舊資料回填
+  `revision_no = 1`，披露型別只回填 `estimated`／`unknown`、scope 只回填
+  `top10`／`partial`，不假造 `observed` 或 `full_portfolio`。
+- Revision 身分用 canonical JSON 的 sha256 + `fetched_at` 取 sha1 20 碼；
+  `(fund_code, quarter)` 內 `revision_no` 遞增，同內容重跑不新增 revision。
+- 四態 PIT（`verified-safe`／`estimated-disclosure`／`unsafe`／`unknown`）與
+  嚴格模式：CLI `--qdii-strict-pit`、GUI 勾選，run record 記 `strict_pit` 與
+  `holdings_pit_status`。
+- `holdings_scope` 四值（`top10`／`partial`／`full_portfolio`／`unknown_scope`）
+  加 `total_reported_weight`；四層 coverage（holdings／price／fx／valuation）
+  分母固定為已揭露權重，`coverage_ratio` 保留為 valuation 層。可估值覆蓋率
+  低於 10 % 只降級（`low-valuation-coverage`），不拒絕估算。
+- `scripts/import_qdii_holdings.py`（dry-run／`--apply`、observed 需來源＋證據、
+  原始 payload 存 `data/qdii_raw/`）與 `scripts/audit_qdii_holdings.py`
+  （`--json`／`--strict`）。
+- 資產分類新增 `equity_etf`／`bond`／`money_market`／`fund`／`derivative`／
+  `other`；`bond`／`fund` 不再別名成 ETF，未支援時明示「因資產類型無法確認而
+  未估值」。symbol mapping 以 `asset_symbol_mappings` 優先，
+  `SYMBOL_OVERRIDES` 降為 fallback。
+- 文件：`docs/development/qdii_d1_holdings.md`（設計＋驗收）、
+  `docs/technical_specification/V2/04_database_schema.md` §4.5、`usage.md`
+  新增 QDII-D1 章節。

@@ -84,6 +84,7 @@ class UpgradeReport:
     row_counts: Mapping[str, int]
     backup_size_bytes: int = 0
     removed_backups: tuple[Path, ...] = ()
+    integrity: str = "ok"
 
 
 def _sha256(path: Path) -> str:
@@ -221,7 +222,8 @@ def upgrade_database(path: str | Path, *, to_version: int | None = None,
     if plan.current >= target:
         counts = _counts_read_only(resolved)
         return UpgradeReport(plan=plan, before_sha256=before, after_sha256=before,
-                             backup_path=None, row_counts=counts)
+                             backup_path=None, row_counts=counts,
+                             integrity=_integrity_ok(resolved))
     if not confirm:
         raise UpgradeNotConfirmed(
             "升級會寫入資料庫；請加 --yes（或 confirm=True）確認")
@@ -241,15 +243,18 @@ def upgrade_database(path: str | Path, *, to_version: int | None = None,
         if after_counts.get(name) != count:
             raise UpgradeError(
                 f"升級改動了既有資料表 {name}（{count} → {after_counts.get(name)}）")
-    # Only after the upgrade and the row-count proof succeeded: prune older
-    # timestamp groups.  Exception paths never delete a backup.
+    # Only after the upgrade, the row-count proof and the integrity checks
+    # succeeded: prune older timestamp groups.  Exception paths never delete a
+    # backup.
+    integrity = _integrity_ok(resolved)
     removed = prune_backups(backup.database.parent, resolved.name,
                             keep=keep_backups, protect=backup.database)
     return UpgradeReport(plan=plan, before_sha256=before,
                          after_sha256=_sha256(resolved), backup_path=backup.database,
                          row_counts=after_counts,
                          backup_size_bytes=backup.size_bytes,
-                         removed_backups=removed)
+                         removed_backups=removed,
+                         integrity=integrity)
 
 
 def _counts_read_only(path: Path) -> dict[str, int]:
@@ -258,3 +263,19 @@ def _counts_read_only(path: Path) -> dict[str, int]:
         return _table_counts(conn)
     finally:
         conn.close()
+
+
+def _integrity_ok(path: Path) -> str:
+    """Prove the upgraded file is structurally sound (QDII-D1 A11)."""
+    conn = connect(path, read_only=True, allow_old_schema=True)
+    try:
+        check = conn.execute("PRAGMA integrity_check").fetchone()[0]
+        foreign = conn.execute("PRAGMA foreign_key_check").fetchall()
+    finally:
+        conn.close()
+    if str(check) != "ok":
+        raise UpgradeError(f"資料庫遷移後完整性檢查失敗: integrity_check={check}")
+    if foreign:
+        raise UpgradeError(
+            f"資料庫遷移後完整性檢查失敗: foreign_key_check={len(foreign)} rows")
+    return "ok"

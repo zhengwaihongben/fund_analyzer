@@ -115,6 +115,7 @@ def analyze_fund(fund_code: str, base_output: Path = Path("output"),
                 as_of=cfg.get("qdii_as_of"),
                 use_cache=use_cache,
                 repository=repository,
+                strict_pit=bool(cfg.get("qdii_strict_pit")),
             )
         except Exception as exc:  # noqa: BLE001 - 估算失敗不應讓整份分析失敗
             log.exception(f"[{fund_code}] QDII 淨值估算失敗")

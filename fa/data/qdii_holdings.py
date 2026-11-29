@@ -19,14 +19,27 @@ hints and the disclosure-date logic.
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
+
+from dataclasses import replace
 
 import pandas as pd
 
+from fa.data.database.holdings_history import (
+    SCOPE_PARTIAL,
+    SCOPE_TOP10,
+    SCOPE_UNKNOWN,
+    TYPE_ESTIMATED,
+    TYPE_OBSERVED,
+    TYPE_UNKNOWN,
+)
 from fa.data.holdings import _clean_holdings, fetch_holdings_page
 from fa.data.qdii_market import SYMBOL_OVERRIDES
+from fa.data.qdii_pit import resolve_pit_status
 from fa.models.asset import Asset, AssetType
+from fa.models.estimation import LookAheadStatus
 from fa.models.holding import HoldingSnapshot, snapshot_from_rows
 from fa.utils.cache import is_cache_fresh, read_cache_df, write_cache_df
 from fa.utils.calendar import to_date
@@ -42,7 +55,9 @@ QDII_DISCLOSURE_LAG_DAYS = 21
 COLUMNS = [
     "ticker", "name", "weight", "currency_hint", "market",
     "quarter", "holding_date", "disclosure_date", "disclosure_date_estimated",
-    "asset_type",
+    "disclosure_date_type", "disclosure_source", "disclosure_confidence",
+    "asset_type", "asset_type_source", "asset_type_confidence",
+    "revision_id", "revision_no", "available_at",
 ]
 
 #: The Eastmoney table this data comes from is literally 「股票投资明细」 (equity
@@ -89,6 +104,8 @@ def save_quarters_to_db(repository, fund_code: str, frame: pd.DataFrame,
                 "disclosure_date": row.get("disclosure_date"),
                 # 保留來源聲明的資產類型；沒有聲明就是 unknown，不能在這裡重新假設。
                 "asset_type": AssetType.parse(row.get("asset_type")),
+                "asset_type_source": row.get("asset_type_source") or "",
+                "asset_type_confidence": row.get("asset_type_confidence"),
             })
         try:
             snapshot = snapshot_from_rows(
@@ -97,6 +114,22 @@ def save_quarters_to_db(repository, fund_code: str, frame: pd.DataFrame,
                 holding_date=to_date(chunk["holding_date"].iloc[0]) if "holding_date" in chunk else None,
                 disclosure_date=to_date(chunk["disclosure_date"].iloc[0]) if "disclosure_date" in chunk else None,
                 disclosure_date_estimated=True,
+                disclosure_date_type=str(
+                    chunk["disclosure_date_type"].iloc[0]
+                    if "disclosure_date_type" in chunk else TYPE_ESTIMATED),
+                disclosure_source=str(
+                    chunk["disclosure_source"].iloc[0]
+                    if "disclosure_source" in chunk else "rule:quarter_end+21"),
+                disclosure_confidence=(
+                    float(chunk["disclosure_confidence"].iloc[0])
+                    if "disclosure_confidence" in chunk
+                    and pd.notna(chunk["disclosure_confidence"].iloc[0]) else None),
+                holdings_scope=str(
+                    chunk["holdings_scope"].iloc[0]
+                    if "holdings_scope" in chunk else SCOPE_UNKNOWN),
+                total_reported_weight=float(
+                    pd.to_numeric(chunk["weight"], errors="coerce").fillna(0.0).sum()),
+                fetched_at=datetime.now(timezone.utc),
                 source=source,
             )
             repository.save_snapshot(snapshot)
@@ -114,12 +147,21 @@ def load_quarters_from_db(repository, fund_code: str) -> pd.DataFrame:
     if repository is None:
         return pd.DataFrame(columns=COLUMNS)
     rows = []
+    revisions: dict[str, Any] = {}
+    try:
+        for revision in repository.load_snapshot_revisions(fund_code):
+            current = revisions.get(revision.quarter)
+            if current is None or revision.revision_no > current.revision_no:
+                revisions[revision.quarter] = revision
+    except Exception as exc:  # noqa: BLE001 - 沒有 revision 表時退回 head 資料
+        log.debug(f"[{fund_code}] 讀取 revision 失敗: {exc}")
     try:
         snapshots = repository.load_snapshots(fund_code)
     except Exception as exc:  # noqa: BLE001 - 資料庫不可用視同沒有歷史
         log.debug(f"[{fund_code}] 讀取資料庫持倉失敗: {exc}")
         return pd.DataFrame(columns=COLUMNS)
     for snapshot in snapshots or []:
+        revision = revisions.get(snapshot.quarter or "")
         for asset in snapshot.assets:
             rows.append({
                 "ticker": asset.ticker or asset.asset_id,
@@ -130,10 +172,19 @@ def load_quarters_from_db(repository, fund_code: str) -> pd.DataFrame:
                 # 資料庫存的是「來源聲明的類型」，讀回來時必須一起帶上，
                 # 否則離線 fallback 會把每隻持倉都變成 unknown（無法估值）。
                 "asset_type": asset.asset_type.value,
+                "asset_type_source": asset.asset_type_source,
+                "asset_type_confidence": asset.asset_type_confidence,
                 "quarter": snapshot.quarter,
                 "holding_date": snapshot.holding_date.isoformat() if snapshot.holding_date else "",
                 "disclosure_date": snapshot.disclosure_date.isoformat() if snapshot.disclosure_date else "",
                 "disclosure_date_estimated": snapshot.disclosure_date_estimated,
+                "disclosure_date_type": snapshot.disclosure_date_type,
+                "disclosure_source": snapshot.disclosure_source,
+                "disclosure_confidence": snapshot.disclosure_confidence,
+                "revision_id": revision.revision_id if revision else "",
+                "revision_no": revision.revision_no if revision else None,
+                "available_at": (revision.available_at.isoformat()
+                                 if revision and revision.available_at else ""),
             })
     if not rows:
         return pd.DataFrame(columns=COLUMNS)
@@ -177,15 +228,17 @@ def market_and_currency(ticker: str) -> tuple[str | None, str | None]:
     return None, None
 
 
-def _source_asset_type(row) -> str:
+def _source_asset_type(row) -> tuple[str, str, float | None]:
     """Asset type declared by the source table, never inferred from the ticker.
 
     Eastmoney's 「股票投资明细」 table is the equity-holdings table; its label is
-    trustworthy evidence.  Anything else returns ``""`` so the classifier keeps
-    the holding as ``unknown`` instead of guessing.
+    trustworthy evidence.  Anything else returns ``unknown`` with no evidence
+    so the classifier keeps the holding as ``unknown`` instead of guessing.
     """
     label = str(row.get("Quarter") or "") or str(row.get("_quarter") or "")
-    return "equity" if EQUITY_TABLE_MARKER in label else ""
+    if EQUITY_TABLE_MARKER in label:
+        return "equity", f"source-declared:{EQUITY_TABLE_MARKER}", 0.9
+    return TYPE_UNKNOWN, "", None
 
 
 def build_qdii_holdings(raw: pd.DataFrame, quarter: str | None = None,
@@ -224,6 +277,7 @@ def build_qdii_holdings(raw: pd.DataFrame, quarter: str | None = None,
         end = quarter_end(label) if label else None
         # 真實披露日無法取得 → 季末 + 21 天推算，並標記為 estimated
         disclosed = end + timedelta(days=QDII_DISCLOSURE_LAG_DAYS) if end else None
+        asset_type, type_source, type_confidence = _source_asset_type(row)
         rows.append({
             "ticker": ticker,
             "name": str(row.get("Stock", "") or "").strip(),
@@ -234,7 +288,15 @@ def build_qdii_holdings(raw: pd.DataFrame, quarter: str | None = None,
             "holding_date": end.isoformat() if end else "",
             "disclosure_date": disclosed.isoformat() if disclosed else "",
             "disclosure_date_estimated": True,
-            "asset_type": _source_asset_type(row),
+            "disclosure_date_type": TYPE_ESTIMATED,
+            "disclosure_source": "rule:quarter_end+21",
+            "disclosure_confidence": 0.3,
+            "asset_type": asset_type,
+            "asset_type_source": type_source,
+            "asset_type_confidence": type_confidence,
+            "revision_id": "",
+            "revision_no": None,
+            "available_at": "",
         })
 
     out = pd.DataFrame(rows, columns=COLUMNS)
@@ -243,13 +305,18 @@ def build_qdii_holdings(raw: pd.DataFrame, quarter: str | None = None,
     return out.reset_index(drop=True)
 
 
-def select_point_in_time(holdings: pd.DataFrame, target_date) -> dict | None:
+def select_point_in_time(holdings: pd.DataFrame, target_date,
+                         *, strict: bool = False) -> dict | None:
     """The newest portfolio that was **public** on ``target_date``.
 
     A quarter enters the estimate only when both its ``holding_date`` and its
     ``disclosure_date`` are on or before the target NAV date; otherwise the
     estimate would use information the market did not have yet (look-ahead
     bias).  Returns ``None`` when no disclosed quarter qualifies.
+
+    ``strict=True`` keeps only quarters whose four-state PIT status is
+    ``verified-safe``; an estimated disclosure date is never treated as an
+    observed one, and the search falls back to an earlier verified quarter.
     """
     if holdings is None or holdings.empty or "disclosure_date" not in holdings.columns:
         return None
@@ -268,21 +335,46 @@ def select_point_in_time(holdings: pd.DataFrame, target_date) -> dict | None:
     if usable.empty:
         return None
 
-    latest = usable["_hold"].max()
-    picked = usable[usable["_hold"] == latest].drop(columns=["_disc", "_hold"])
-    picked = picked.reset_index(drop=True)
-    estimated = True
-    if "disclosure_date_estimated" in picked.columns:
-        flags = picked["disclosure_date_estimated"].astype(str).str.strip().str.lower()
-        estimated = bool(flags.isin(["true", "1", "yes"]).any())
-    return {
-        "holdings": picked,
-        "quarter": _first(picked, "quarter"),
-        "holding_date": _first(picked, "holding_date"),
-        "disclosure_date": _first(picked, "disclosure_date"),
-        "disclosure_date_estimated": estimated,
-        "look_ahead_safe": True,
-    }
+    for latest in sorted({value for value in usable["_hold"]}, reverse=True):
+        picked = usable[usable["_hold"] == latest].drop(columns=["_disc", "_hold"])
+        picked = picked.reset_index(drop=True)
+        if picked.empty:
+            continue
+        date_type = str(_first(picked, "disclosure_date_type", TYPE_UNKNOWN)
+                        or TYPE_UNKNOWN).strip().lower()
+        if "disclosure_date_estimated" in picked.columns:
+            flags = picked["disclosure_date_estimated"].astype(str).str.strip().str.lower()
+            estimated = bool(flags.isin(["true", "1", "yes"]).any())
+        else:
+            estimated = False
+        if date_type == TYPE_UNKNOWN and estimated:
+            date_type = TYPE_ESTIMATED
+        status = resolve_pit_status(
+            disclosure_date=_first(picked, "disclosure_date"),
+            disclosure_date_type=date_type,
+            target_date=to_date(target_date),
+            available_at=_first(picked, "available_at") or None,
+            disclosure_source=str(_first(picked, "disclosure_source", "") or ""),
+            disclosure_evidence=str(_first(picked, "disclosure_evidence", "") or ""),
+        )
+        if strict and status is not LookAheadStatus.VERIFIED_SAFE:
+            continue
+        return {
+            "holdings": picked,
+            "quarter": _first(picked, "quarter"),
+            "holding_date": _first(picked, "holding_date"),
+            "disclosure_date": _first(picked, "disclosure_date"),
+            "disclosure_date_estimated": estimated,
+            "disclosure_date_type": date_type,
+            "disclosure_source": str(_first(picked, "disclosure_source", "") or ""),
+            "disclosure_confidence": _first(picked, "disclosure_confidence", None),
+            "pit_status": status.value,
+            "revision_id": _first(picked, "revision_id", ""),
+            "revision_no": _first(picked, "revision_no", None),
+            "available_at": _first(picked, "available_at", ""),
+            "look_ahead_safe": True,
+        }
+    return None
 
 
 def _cached_holdings(cache_path: Path, fund_code: str, source: str,
@@ -332,13 +424,25 @@ def _assemble(fund_code: str, holdings: pd.DataFrame, source: str | None,
         newest = holdings[holdings["quarter"].astype(str) == latest]
     else:
         newest = holdings
-    scope = "top10" if len(newest) <= 10 else "full_portfolio"
+    scope = SCOPE_TOP10 if len(newest) <= 10 else SCOPE_PARTIAL
+    weights = pd.to_numeric(newest["weight"], errors="coerce") if "weight" in newest else []
+    total_reported = float(pd.Series(weights).fillna(0.0).sum()) if len(newest) else 0.0
+    date_type = str(_first(newest, "disclosure_date_type", TYPE_UNKNOWN) or TYPE_UNKNOWN)
+    estimated = date_type != TYPE_OBSERVED
     return {
         "holdings": holdings.reset_index(drop=True),
         "quarters": quarters,
         "quarter": latest,
         "holding_date": _first(newest, "holding_date"),
         "disclosure_date": _first(newest, "disclosure_date"),
+        "disclosure_date_estimated": estimated,
+        "disclosure_date_type": date_type,
+        "disclosure_source": _first(newest, "disclosure_source", ""),
+        "disclosure_confidence": _first(newest, "disclosure_confidence", None),
+        "revision_id": _first(newest, "revision_id", ""),
+        "revision_no": _first(newest, "revision_no", None),
+        "available_at": _first(newest, "available_at", ""),
+        "total_reported_weight": total_reported,
         "source": source,
         "cache_hit": cache_hit,
         "holdings_scope": scope,
@@ -352,8 +456,14 @@ def _empty_result() -> dict:
         "holdings": pd.DataFrame(columns=COLUMNS),
         "quarters": [],
         "quarter": None, "holding_date": None, "disclosure_date": None,
+        "disclosure_date_estimated": True,
+        "disclosure_date_type": TYPE_UNKNOWN,
+        "disclosure_source": "",
+        "disclosure_confidence": None,
+        "revision_id": "", "revision_no": None, "available_at": "",
+        "total_reported_weight": 0.0,
         "source": None, "cache_hit": False,
-        "holdings_scope": None, "history_available": False,
+        "holdings_scope": "unknown_scope", "history_available": False,
         "warnings": [],
     }
 
@@ -433,8 +543,8 @@ def _quarters(frame: pd.DataFrame) -> list[str]:
     return sorted({str(q) for q in frame["quarter"] if str(q).strip()})
 
 
-def _first(frame: pd.DataFrame, column: str):
+def _first(frame: pd.DataFrame, column: str, default=None):
     if column not in frame.columns or frame.empty:
-        return None
+        return default
     value = frame.iloc[0][column]
-    return None if pd.isna(value) else str(value)
+    return default if pd.isna(value) else str(value)

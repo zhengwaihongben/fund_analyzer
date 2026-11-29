@@ -221,7 +221,7 @@ class AssetClassificationTests(unittest.TestCase):
             "占净值比例": ["10.43"], "季度": ["2026年3季度债券投资明细"],
         })
         holdings = build_qdii_holdings(raw)
-        self.assertEqual(holdings.iloc[0]["asset_type"], "")
+        self.assertEqual(holdings.iloc[0]["asset_type"], "unknown")
 
     def test_etf_and_bond_etf_names_win_over_the_ticker_rule(self):
         self.assertIs(classify_asset_type(ticker="510300", name="华夏沪深300ETF")[0], AssetType.ETF)

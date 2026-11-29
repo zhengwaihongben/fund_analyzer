@@ -93,6 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"before sha256：{report.before_sha256}")
     print(f"after  sha256：{report.after_sha256}")
     print(f"新 schema：{plan_upgrade(plan.path).current}")
+    print(f"integrity：{report.integrity}")
     kept = "、".join(f"{name}={count}" for name, count in sorted(report.row_counts.items()))
     print(f"資料列數：{kept}")
     return 0

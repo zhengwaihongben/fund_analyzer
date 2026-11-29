@@ -17,6 +17,12 @@ from typing import Any, Iterable
 
 from fa.config import PRICE_REVISION_TOLERANCE
 from fa.data.database.connection import DatabaseError, connect, dumps, loads
+from fa.data.database.holdings_history import (
+    HoldingRevision,
+    content_digest,
+    revision_from_row,
+    revision_id_for,
+)
 from fa.data.price_canonical import PIT_AVAILABILITY_SOURCES, version_key
 from fa.models.asset import Asset, AssetType
 from fa.models.estimation import EstimationResult, EstimationRun
@@ -28,6 +34,31 @@ from fa.models.market_data import (
     PriceSeries,
     iso_utc,
 )
+
+
+def snapshot_from_assets(revision: HoldingRevision,
+                         snapshot_id: str | None = None) -> HoldingSnapshot:
+    """Build the head-row snapshot that mirrors one revision (migration path)."""
+    return HoldingSnapshot(
+        fund_code=revision.fund_code,
+        assets=list(revision.assets),
+        quarter=revision.quarter,
+        holding_date=revision.holding_date,
+        disclosure_date=revision.disclosure_date,
+        disclosure_date_type=revision.disclosure_date_type,
+        disclosure_source=revision.disclosure_source,
+        disclosure_confidence=revision.disclosure_confidence,
+        disclosure_evidence=revision.disclosure_evidence,
+        disclosure_checked_at=revision.disclosure_checked_at,
+        holdings_scope=revision.holdings_scope,
+        total_reported_weight=revision.total_reported_weight,
+        source=revision.source,
+        source_url=revision.source_url,
+        source_record_id=revision.source_record_id,
+        fetched_at=revision.fetched_at,
+        available_at=revision.available_at,
+        raw_payload_hash=revision.raw_payload_path or "",
+    )
 
 
 class DuplicateRunError(DatabaseError):
@@ -213,29 +244,11 @@ class Repository:
         snapshot_id = snapshot_id_for(snapshot.fund_code, snapshot.quarter or "")
         self.upsert_fund(snapshot.fund_code, source=snapshot.source)
         with self._conn:
-            self._conn.execute(
-                """
-                INSERT INTO holdings_snapshots
-                    (snapshot_id, fund_code, quarter, holding_date, disclosure_date,
-                     disclosure_date_estimated, source, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(snapshot_id) DO UPDATE SET
-                    holding_date = excluded.holding_date,
-                    disclosure_date = excluded.disclosure_date,
-                    disclosure_date_estimated = excluded.disclosure_date_estimated,
-                    source = excluded.source
-                """,
-                (
-                    snapshot_id,
-                    snapshot.fund_code,
-                    snapshot.quarter or "",
-                    snapshot.holding_date.isoformat(),
-                    snapshot.disclosure_date.isoformat(),
-                    1 if snapshot.disclosure_date_estimated else 0,
-                    snapshot.source,
-                    datetime.now().isoformat(timespec="seconds"),
-                ),
-            )
+            # The head row must exist before the revision (revisions.snapshot_id
+            # is a foreign key); the revision then fills current_revision_id.
+            self._write_head(snapshot, snapshot_id, None)
+            revision = self._record_revision(snapshot, snapshot_id)
+            self._write_head(snapshot, snapshot_id, revision.revision_id)
             for asset in snapshot.assets:
                 self._conn.execute(
                     """
@@ -270,6 +283,237 @@ class Repository:
                     (snapshot_id, asset.asset_id, float(asset.weight)),
                 )
         return snapshot_id
+
+    def _write_head(self, snapshot: HoldingSnapshot, snapshot_id: str,
+                    revision_id: str) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO holdings_snapshots
+                (snapshot_id, fund_code, quarter, holding_date, disclosure_date,
+                 disclosure_date_estimated, disclosure_date_type, holdings_scope,
+                 current_revision_id, source, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(snapshot_id) DO UPDATE SET
+                holding_date = excluded.holding_date,
+                disclosure_date = excluded.disclosure_date,
+                disclosure_date_estimated = excluded.disclosure_date_estimated,
+                disclosure_date_type = excluded.disclosure_date_type,
+                holdings_scope = excluded.holdings_scope,
+                current_revision_id = excluded.current_revision_id,
+                source = excluded.source
+            """,
+            (
+                snapshot_id,
+                snapshot.fund_code,
+                snapshot.quarter or "",
+                snapshot.holding_date.isoformat(),
+                snapshot.disclosure_date.isoformat(),
+                1 if snapshot.disclosure_date_estimated else 0,
+                snapshot.disclosure_date_type,
+                snapshot.holdings_scope,
+                revision_id,
+                snapshot.source,
+                datetime.now().isoformat(timespec="seconds"),
+            ),
+        )
+
+    def _latest_revision(self, fund_code: str, quarter: str):
+        return self._conn.execute(
+            """
+            SELECT * FROM holdings_snapshot_revisions
+             WHERE fund_code = ? AND quarter = ?
+             ORDER BY revision_no DESC LIMIT 1
+            """,
+            (str(fund_code), str(quarter or "")),
+        ).fetchone()
+
+    def _record_revision(self, snapshot: HoldingSnapshot,
+                         snapshot_id: str) -> HoldingRevision:
+        """Append a revision when the content changed; reuse it otherwise.
+
+        The same content with the same ``fetched_at`` hashes to the same id, so
+        a retried import is idempotent (D1).  A real change to any asset, date
+        or source produces the next ``revision_no`` for this (fund, quarter).
+        """
+        digest = content_digest(
+            fund_code=snapshot.fund_code, quarter=snapshot.quarter or "",
+            holding_date=snapshot.holding_date,
+            disclosure_date=snapshot.disclosure_date,
+            disclosure_date_type=snapshot.disclosure_date_type,
+            source=snapshot.source, assets=snapshot.assets)
+        latest = self._latest_revision(snapshot.fund_code, snapshot.quarter or "")
+        if latest is not None and latest["raw_payload_hash"] == digest:
+            return revision_from_row(latest)
+        revision_no = int(latest["revision_no"]) + 1 if latest else 1
+        revision = HoldingRevision(
+            fund_code=snapshot.fund_code,
+            quarter=snapshot.quarter or "",
+            revision_id=revision_id_for(snapshot.fund_code, snapshot.quarter or "",
+                                       digest, snapshot.fetched_at),
+            revision_no=revision_no,
+            holding_date=snapshot.holding_date,
+            disclosure_date=snapshot.disclosure_date,
+            disclosure_date_type=snapshot.disclosure_date_type,
+            disclosure_source=snapshot.disclosure_source,
+            disclosure_confidence=snapshot.disclosure_confidence,
+            disclosure_evidence=snapshot.disclosure_evidence,
+            disclosure_checked_at=snapshot.disclosure_checked_at,
+            source=snapshot.source,
+            source_url=snapshot.source_url,
+            source_record_id=snapshot.source_record_id,
+            fetched_at=snapshot.fetched_at,
+            available_at=snapshot.available_at,
+            raw_payload_hash=digest,
+            raw_payload_path=snapshot.raw_payload_hash,
+            holdings_scope=snapshot.holdings_scope,
+            total_reported_weight=float(snapshot.total_reported_weight
+                                       or snapshot.total_weight),
+            assets=list(snapshot.assets),
+        )
+        self._insert_revision(snapshot_id, revision)
+        return revision
+
+    def _insert_revision(self, snapshot_id: str, revision: HoldingRevision) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO holdings_snapshot_revisions
+                (revision_id, snapshot_id, fund_code, quarter, revision_no,
+                 holding_date, disclosure_date, disclosure_date_type,
+                 disclosure_source, disclosure_confidence, disclosure_evidence,
+                 disclosure_checked_at, source, source_url, source_record_id,
+                 fetched_at, available_at, raw_payload_hash, raw_payload_path,
+                 holdings_scope, total_reported_weight, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                revision.revision_id, snapshot_id, revision.fund_code,
+                revision.quarter, revision.revision_no,
+                revision.holding_date.isoformat() if revision.holding_date else "",
+                revision.disclosure_date.isoformat() if revision.disclosure_date else None,
+                revision.disclosure_date_type,
+                revision.disclosure_source or None,
+                revision.disclosure_confidence,
+                revision.disclosure_evidence or None,
+                (revision.disclosure_checked_at.isoformat()
+                 if revision.disclosure_checked_at else None),
+                revision.source or None,
+                revision.source_url or None,
+                revision.source_record_id or None,
+                revision.fetched_at.isoformat() if revision.fetched_at else None,
+                revision.available_at.isoformat() if revision.available_at else None,
+                revision.raw_payload_hash or None,
+                revision.raw_payload_path or None,
+                revision.holdings_scope,
+                float(revision.total_reported_weight or 0.0),
+                datetime.now().isoformat(timespec="seconds"),
+            ),
+        )
+        for asset in revision.assets:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO holdings_revision_assets
+                    (revision_id, asset_id, name, ticker, identifier, weight,
+                     asset_type, asset_type_source, asset_type_confidence,
+                     market, currency)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    revision.revision_id, asset.asset_id, asset.name,
+                    asset.ticker, asset.identifier or asset.ticker or "",
+                    float(asset.weight), asset.asset_type.value,
+                    asset.asset_type_source or "", asset.asset_type_confidence,
+                    asset.market, asset.currency,
+                ),
+            )
+
+    def save_snapshot_revision(self, revision: HoldingRevision) -> str:
+        """Store one revision (creating the head row when necessary)."""
+        if not revision.fund_code or not revision.quarter:
+            raise DatabaseError("revision 需要 fund_code 與 quarter")
+        snapshot_id = snapshot_id_for(revision.fund_code, revision.quarter)
+        self.upsert_fund(revision.fund_code, source=revision.source)
+        head = snapshot_from_assets(revision, snapshot_id)
+        with self._conn:
+            self._write_head(head, snapshot_id, revision.revision_id)
+            existing = self._conn.execute(
+                "SELECT 1 FROM holdings_snapshot_revisions WHERE revision_id = ?",
+                (revision.revision_id,)).fetchone()
+            if existing is not None:
+                return revision.revision_id
+            latest = self._latest_revision(revision.fund_code, revision.quarter)
+            revision.revision_no = (int(latest["revision_no"]) + 1) if latest else 1
+            self._insert_revision(snapshot_id, revision)
+        return revision.revision_id
+
+    def load_snapshot_revisions(self, fund_code: str,
+                                quarter: str | None = None) -> list[HoldingRevision]:
+        sql = ("SELECT * FROM holdings_snapshot_revisions WHERE fund_code = ?")
+        params = [str(fund_code).strip()]
+        if quarter is not None:
+            sql += " AND quarter = ?"
+            params.append(str(quarter))
+        sql += " ORDER BY holding_date ASC, revision_no ASC"
+        out: list[HoldingRevision] = []
+        for row in self._conn.execute(sql, params).fetchall():
+            assets = self._conn.execute(
+                "SELECT * FROM holdings_revision_assets WHERE revision_id = ? "
+                "ORDER BY weight DESC, asset_id ASC",
+                (row["revision_id"],)).fetchall()
+            out.append(revision_from_row(row, assets))
+        return out
+
+    def snapshot_revision_as_of(self, fund_code: str,
+                                day: date) -> HoldingRevision | None:
+        """Newest revision publicly disclosed on or before ``day`` (PIT)."""
+        row = self._conn.execute(
+            """
+            SELECT * FROM holdings_snapshot_revisions
+             WHERE fund_code = ? AND disclosure_date IS NOT NULL
+               AND disclosure_date <= ? AND holding_date <= ?
+             ORDER BY holding_date DESC, revision_no DESC LIMIT 1
+            """,
+            (str(fund_code).strip(), day.isoformat(), day.isoformat()),
+        ).fetchone()
+        if row is None:
+            return None
+        assets = self._conn.execute(
+            "SELECT * FROM holdings_revision_assets WHERE revision_id = ? "
+            "ORDER BY weight DESC, asset_id ASC", (row["revision_id"],)).fetchall()
+        return revision_from_row(row, assets)
+
+    # -- asset symbol mappings -------------------------------------------------
+    def save_symbol_mapping(self, asset_id: str, provider: str,
+                            provider_symbol: str, *, source: str = "manual",
+                            version: str = "", status: str = "mapped") -> None:
+        self._conn.execute(
+            """
+            INSERT INTO asset_symbol_mappings
+                (asset_id, provider, provider_symbol, mapping_source,
+                 mapping_version, mapping_status, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(asset_id, provider) DO UPDATE SET
+                provider_symbol = excluded.provider_symbol,
+                mapping_source = excluded.mapping_source,
+                mapping_version = excluded.mapping_version,
+                mapping_status = excluded.mapping_status,
+                updated_at = excluded.updated_at
+            """,
+            (str(asset_id), str(provider), str(provider_symbol), source,
+             version, status, datetime.now().isoformat(timespec="seconds")),
+        )
+        self._conn.commit()
+
+    def load_symbol_mapping(self, asset_id: str, provider: str) -> dict | None:
+        row = self._conn.execute(
+            "SELECT * FROM asset_symbol_mappings WHERE asset_id = ? AND provider = ?",
+            (str(asset_id), str(provider))).fetchone()
+        return dict(row) if row else None
+
+    def list_symbol_mappings(self, provider: str = "yahoo") -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT * FROM asset_symbol_mappings WHERE provider = ? "
+            "ORDER BY asset_id", (str(provider),)).fetchall()
+        return [dict(row) for row in rows]
 
     def load_snapshots(self, fund_code: str) -> list[HoldingSnapshot]:
         rows = self._conn.execute(

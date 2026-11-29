@@ -357,7 +357,7 @@ class LegacyWorkerIsolationTests(unittest.TestCase):
             self.assertIs(work, _bridge_blocker)
             self.assertIsNone(getattr(work, "__self__", None))
             self.assertIsNone(getattr(work, "__closure__", None))
-            self.assertEqual(args, ("017436", self.tmp))
+            self.assertEqual(args, ("017436", self.tmp, False))
             self.assertEqual(kwargs, {})
             self.assertIsNot(args[0], window)
             self.assertEqual(

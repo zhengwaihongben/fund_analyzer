@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable
 from urllib.parse import quote
@@ -94,8 +95,44 @@ def connect(path: str | Path | None = None, *, read_only: bool = False,
         conn.execute("PRAGMA query_only = ON")
         return conn
     conn.execute("PRAGMA journal_mode = WAL")
+    version = _stored_version(conn)
+    if 0 < version < SCHEMA_VERSION:
+        # QDII-D1: never migrate an existing file without a recoverable copy of
+        # its db and sidecars.  A brand-new empty database has nothing to lose.
+        _backup_before_migration(db_path)
     initialise(conn)
     return conn
+
+
+def _migration_backup_paths(db_path: Path) -> tuple[Path, ...]:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    base = Path(str(db_path) + f".bak-{stamp}")
+    paths = [base]
+    for suffix in ("-wal", "-shm"):
+        if Path(str(db_path) + suffix).exists():
+            paths.append(Path(str(base) + suffix))
+    return tuple(paths)
+
+
+def _backup_before_migration(db_path: Path) -> tuple[Path, ...]:
+    """Copy the database (and existing sidecars) before an implicit upgrade."""
+    sources = [db_path]
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(str(db_path) + suffix)
+        if sidecar.exists():
+            sources.append(sidecar)
+    targets = _migration_backup_paths(db_path)
+    created: list[Path] = []
+    try:
+        for source, target in zip(sources, targets):
+            shutil.copy2(source, target)
+            created.append(target)
+    except OSError as exc:
+        for path in created:
+            path.unlink(missing_ok=True)
+        raise DatabaseError(f"升級前備份失敗（{db_path}）: {exc}") from exc
+    log.info("升級前已備份資料庫：%s", ", ".join(path.name for path in created))
+    return tuple(created)
 
 
 def _read_only_uri(db_path: Path) -> str:
@@ -220,6 +257,8 @@ def initialise(
                 if _statement_hook is not None:
                     _statement_hook(statement)
                 conn.execute(statement)
+            if migration_version == 12:
+                _backfill_holdings_revisions(conn)
             conn.execute(
                 "INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (?, ?)",
                 (migration_version, datetime.now().isoformat(timespec="seconds")),
@@ -243,7 +282,112 @@ def initialise(
         except Exception as exc:  # pragma: no cover - defensive
             conn.rollback()
             raise DatabaseError(f"資料庫欄位修補失敗: {exc}") from exc
+    _verify_integrity(conn)
     return version
+
+
+def _verify_integrity(conn: sqlite3.Connection) -> None:
+    """Run the two SQLite integrity checks required after any migration."""
+    row = conn.execute("PRAGMA integrity_check").fetchone()
+    result = str(row[0]) if row else "unknown"
+    if result.lower() != "ok":
+        raise DatabaseError(f"資料庫遷移後完整性檢查失敗: {result}")
+    broken = conn.execute("PRAGMA foreign_key_check").fetchall()
+    if broken:
+        first = tuple(broken[0])
+        raise DatabaseError(f"資料庫遷移後完整性檢查失敗: foreign_key_check {first}")
+
+
+def _backfill_holdings_revisions(conn: sqlite3.Connection) -> None:
+    """Materialise one revision for every legacy head row (idempotent).
+
+    Runs inside the v12 migration transaction.  Provenance timestamps stay
+    NULL: the old schema never recorded when the payload was fetched, and
+    inventing ``fetched_at = created_at`` would fabricate history.
+    """
+    from fa.data.database.holdings_history import (  # local: avoid import cycle
+        PROVIDER_YAHOO, content_digest, revision_id_for)
+    from fa.data.qdii_market import SYMBOL_OVERRIDES
+    from fa.models.asset import Asset, AssetType
+
+    heads = conn.execute(
+        "SELECT * FROM holdings_snapshots WHERE current_revision_id IS NULL"
+    ).fetchall()
+    for head in heads:
+        snapshot_id = head["snapshot_id"]
+        rows = conn.execute(
+            """
+            SELECT a.asset_id, a.ticker, a.name, a.asset_type, a.market,
+                   a.currency, h.weight
+              FROM holdings h JOIN assets a ON a.asset_id = h.asset_id
+             WHERE h.snapshot_id = ? ORDER BY a.asset_id
+            """,
+            (snapshot_id,),
+        ).fetchall()
+        assets = [
+            Asset(asset_id=row["asset_id"],
+                  name=row["name"] or row["asset_id"],
+                  asset_type=AssetType.parse(row["asset_type"]),
+                  ticker=row["ticker"], market=row["market"],
+                  currency=row["currency"] or "", weight=row["weight"],
+                  asset_type_source="legacy:unknown")
+            for row in rows
+        ]
+        total = sum(float(asset.weight) for asset in assets)
+        scope = head["holdings_scope"] or "unknown_scope"
+        if scope == "unknown_scope":
+            scope = "top10" if len(assets) <= 10 else "partial"
+        dtype = head["disclosure_date_type"] or "unknown"
+        digest = content_digest(
+            fund_code=head["fund_code"], quarter=head["quarter"],
+            holding_date=head["holding_date"], disclosure_date=head["disclosure_date"],
+            disclosure_date_type=dtype, source=head["source"] or "", assets=assets)
+        revision_id = revision_id_for(head["fund_code"], head["quarter"], digest)
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO holdings_snapshot_revisions
+                (revision_id, snapshot_id, fund_code, quarter, revision_no,
+                 holding_date, disclosure_date, disclosure_date_type, source,
+                 holdings_scope, total_reported_weight, created_at)
+            VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (revision_id, snapshot_id, head["fund_code"], head["quarter"],
+             head["holding_date"], head["disclosure_date"], dtype,
+             head["source"], scope, total,
+             datetime.now().isoformat(timespec="seconds")),
+        )
+        for asset in assets:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO holdings_revision_assets
+                    (revision_id, asset_id, name, ticker, identifier, weight,
+                     asset_type, asset_type_source, asset_type_confidence,
+                     market, currency)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'legacy:unknown', NULL, ?, ?)
+                """,
+                (revision_id, asset.asset_id, asset.name, asset.ticker,
+                 asset.ticker or asset.asset_id, float(asset.weight),
+                 asset.asset_type.value, asset.market, asset.currency),
+            )
+        conn.execute(
+            "UPDATE holdings_snapshots SET current_revision_id = ? WHERE snapshot_id = ?",
+            (revision_id, snapshot_id))
+    # Seed provider mappings from the legacy override table (D8): the new code
+    # reads the table first and only falls back to SYMBOL_OVERRIDES.
+    now = datetime.now().isoformat(timespec="seconds")
+    for asset in conn.execute("SELECT asset_id, ticker FROM assets").fetchall():
+        ticker = (asset["ticker"] or "").strip().upper()
+        symbol = SYMBOL_OVERRIDES.get(ticker) or ticker
+        status = "mapped" if symbol else "unmapped"
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO asset_symbol_mappings
+                (asset_id, provider, provider_symbol, mapping_source,
+                 mapping_version, mapping_status, updated_at)
+            VALUES (?, ?, ?, 'legacy:override-table', 'v1', ?, ?)
+            """,
+            (asset["asset_id"], PROVIDER_YAHOO, symbol or ticker, status, now),
+        )
 
 
 def schema_version(conn: sqlite3.Connection) -> int:

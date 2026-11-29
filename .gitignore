@@ -62,6 +62,9 @@ _scratch/
 # 保留空的 cache 目錄
 !data/cache/.gitkeep
 
+# QDII 原始持倉 payload（QDII-D1 A3：DB 只存 hash 與相對路徑）
+data/qdii_raw/
+
 # F1 review archives are built from git archive; their companion diff and
 # README files are tracked so the archive itself can carry them.
 fund_analyzer_F1-*_review.zip

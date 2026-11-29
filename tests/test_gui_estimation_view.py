@@ -124,6 +124,7 @@ class SummaryFieldTests(unittest.TestCase):
                 "基準淨值日",
                 "持倉覆蓋率",
                 "未覆蓋權重",
+                "PIT 狀態",
                 "資料品質",
                 "前視狀態",
                 "模型版本",
@@ -341,7 +342,7 @@ class WindowTests(_TkCase):
 
         release = threading.Event()
 
-        def slow(reporter, fund_code, save_dir):
+        def slow(reporter, fund_code, save_dir, strict_pit=False):
             release.wait(2.0)
             return _view(run_id="late")
 
@@ -514,7 +515,7 @@ class WindowModeSwitchTests(_TkCase):
     def test_handover_refresh_switches_to_live_and_calls_the_service(self):
         canned = _view(mode="live", run_id="live-2", persisted=True)
         with mock.patch.object(view_module, "_live_estimate_job",
-                               mock.Mock(side_effect=lambda reporter, fund_code, save_dir: canned)) as job:
+                               mock.Mock(side_effect=lambda reporter, fund_code, save_dir, strict_pit=False: canned)) as job:
             window = QdiiEstimateWindow(self.root, "000369", Path(self.dir.name),
                                         estimate=_record(status="estimated"))
             self.assertEqual(window.mode, "handover")
