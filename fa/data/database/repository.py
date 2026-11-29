@@ -1509,11 +1509,14 @@ class Repository:
         return [(_as_date(row["nav_date"]), row["nav"]) for row in rows]
 
     def nav_on_or_before(self, fund_code: str, day: date) -> tuple[date, float] | None:
+        # nav_date 可能是 "YYYY-MM-DD" 或 "YYYY-MM-DDT00:00:00"（importer 寫入
+        # str(datetime)）；直接比字串會把當日的時間戳判成「大於當日」，因此在
+        # SQL 端統一取前 10 碼比較，查詢日當天必須被包含。
         row = self._conn.execute(
             """
             SELECT nav_date, nav FROM official_nav
-            WHERE fund_code = ? AND nav_date <= ?
-            ORDER BY nav_date DESC LIMIT 1
+            WHERE fund_code = ? AND substr(nav_date, 1, 10) <= ?
+            ORDER BY substr(nav_date, 1, 10) DESC, nav_date DESC LIMIT 1
             """,
             (str(fund_code).strip(), day.isoformat()),
         ).fetchone()

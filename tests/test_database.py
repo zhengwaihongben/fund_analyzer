@@ -409,6 +409,33 @@ class MarketDataTests(DatabaseTestCase):
         self.assertEqual(self.repo.nav_on_or_before("000369", date(2026, 11, 12)), (date(2026, 11, 12), 2.815))
         self.assertIsNone(self.repo.nav_on_or_before("000369", date(2026, 11, 10)))
 
+    def test_nav_on_or_before_includes_the_requested_day_for_timestamp_rows(self) -> None:
+        # 正式庫的 official_nav.nav_date 是 "YYYY-MM-DDT00:00:00"（importer 寫入
+        # str(datetime)）。純字串比較會把 "2026-11-25T00:00:00" 判成大於
+        # "2026-11-25"，於是查 11-25 退回 11-24 的值——查詢必須按日期前綴比較。
+        self.repo.save_official_nav(
+            "000369",
+            [(date(2026, 11, 24), 2.773), (date(2026, 11, 25), 2.768)],
+        )
+        with self.repo._conn:  # noqa: SLF001 - 模擬 importer 寫入的時間戳格式
+            self.repo._conn.execute(
+                "UPDATE official_nav SET nav_date = nav_date || 'T00:00:00' WHERE fund_code = ?",
+                ("000369",),
+            )
+        self.assertEqual(
+            self.repo.nav_on_or_before("000369", date(2026, 11, 25)),
+            (date(2026, 11, 25), 2.768),
+        )
+        self.assertEqual(
+            self.repo.nav_on_or_before("000369", date(2026, 11, 24)),
+            (date(2026, 11, 24), 2.773),
+        )
+        self.assertEqual(
+            self.repo.nav_on_or_before("000369", date(2026, 11, 26)),
+            (date(2026, 11, 25), 2.768),
+        )
+        self.assertIsNone(self.repo.nav_on_or_before("000369", date(2026, 11, 23)))
+
 
 class EstimationTests(DatabaseTestCase):
     def _run_and_result(self) -> tuple[EstimationRun, EstimationResult]:
