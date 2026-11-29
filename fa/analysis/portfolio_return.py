@@ -37,6 +37,25 @@ _CNY_ALIASES = ("CNY", "RMB")
 _UNKNOWN_ALIASES = ("", "NAN", "NONE", "NULL", "UNKNOWN", "?", "-")
 
 
+def price_return(base: float, target: float) -> float:
+    """``target / base - 1`` — the local (own-market) price return.
+
+    Monitor-M3 (M3-05) reuses this helper for the per-row ``r_local`` so the
+    monitor cannot drift into a second, slightly different formula.
+    """
+    return target / base - 1.0
+
+
+def rate_return(base: float, target: float) -> float:
+    """``target / base - 1`` — the FX return (CNY per unit of currency)."""
+    return target / base - 1.0
+
+
+def combine_returns(local: float, fx: float) -> float:
+    """``(1 + local) * (1 + fx) - 1`` — the CNY return (single formula, M3-05)."""
+    return (1.0 + local) * (1.0 + fx) - 1.0
+
+
 def _last_on_or_before(series: pd.Series, day) -> tuple[float | None, date | None]:
     """Last value at or before ``day`` plus the date it belongs to."""
     if series is None or len(series) == 0:
@@ -117,7 +136,7 @@ def holding_return(prices: pd.DataFrame, fx_series: pd.Series | None,
         return result
 
     currency = normalise_currency(currency)
-    local = p_target / p_base - 1.0
+    local = price_return(p_base, p_target)
     if currency in _CNY_ALIASES:
         fx_return = 0.0
     elif not currency:
@@ -144,13 +163,13 @@ def holding_return(prices: pd.DataFrame, fx_series: pd.Series | None,
             result["status"] = "stale-base-fx"
             result["notes"].append("基準日匯率過期，與 NAV 比較區間不一致")
             return result
-        fx_return = fx_target / fx_base - 1.0
+        fx_return = rate_return(fx_base, fx_target)
         result["fx_date"] = fx_d_target.isoformat()
         result["base_fx_date"] = fx_d_base.isoformat()
 
     result["local_return"] = local
     result["fx_return"] = fx_return
-    result["cny_return"] = (1.0 + local) * (1.0 + fx_return) - 1.0
+    result["cny_return"] = combine_returns(local, fx_return)
     return result
 
 

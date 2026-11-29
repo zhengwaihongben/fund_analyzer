@@ -33,6 +33,14 @@ QUOTE_SPREAD_WARNING_SECONDS = 900
 #: Session states whose quotes are never "live" (D3/D7).
 LAST_KNOWN_STATES = frozenset({"CLOSED", "HOLIDAY", "UNKNOWN"})
 
+#: Monitor-M3 (M3-03, ruling M3-Q3): FX freshness is independent of the equity
+#: session.  A 5-minute FX bar is fresh for 15 minutes and stale after 2 hours;
+#: daily FX points are never upgraded past ``stale`` by their provider.
+FX_FRESHNESS_THRESHOLDS: dict[str, int] = {
+    "fresh": 900,
+    "stale": 7200,
+}
+
 
 def _require_aware(instant: datetime, name: str) -> datetime:
     if not isinstance(instant, datetime) or instant.tzinfo is None:
@@ -105,6 +113,33 @@ def quote_age_seconds(market_timestamp: datetime | None, *, now: datetime) -> in
     now = _require_aware(now, "now")
     stamp = _require_aware(market_timestamp, "market_timestamp")
     return int((now - stamp).total_seconds())
+
+
+def fx_quality_status(
+    market_timestamp: datetime | None,
+    *,
+    now: datetime,
+    thresholds: Mapping[str, int] | None = None,
+) -> str:
+    """FX freshness from the rate's own timestamp (M3-03, ruling M3-Q3).
+
+    ``fresh`` inside ``FX_FRESHNESS_THRESHOLDS["fresh"]`` (900 s), ``stale``
+    beyond it, and ``missing`` when there is no timestamp at all.  The function
+    never returns ``fresh`` for something older than the threshold, and it
+    never upgrades a daily FX close: callers that only have a daily point pass
+    ``quality_status="stale"`` on the quote itself.
+    """
+    if market_timestamp is None:
+        return "missing"
+    limits = dict(FX_FRESHNESS_THRESHOLDS)
+    if thresholds:
+        limits.update(thresholds)
+    age = quote_age_seconds(market_timestamp, now=now)
+    if age is None:
+        return "missing"
+    if age <= limits["fresh"]:
+        return "fresh"
+    return "stale"
 
 
 def classify_quote(
@@ -203,6 +238,7 @@ def reference_price(session: MarketSession, *, calendar=None) -> ReferencePrice:
 
 __all__ = [
     "FRESHNESS_THRESHOLDS",
+    "FX_FRESHNESS_THRESHOLDS",
     "LAST_KNOWN_STATES",
     "QUALITY_STATUSES",
     "QUOTE_SPREAD_WARNING_SECONDS",
@@ -211,6 +247,7 @@ __all__ = [
     "MarketQuote",
     "ReferencePrice",
     "classify_quote",
+    "fx_quality_status",
     "quote_age_seconds",
     "reference_price",
     "snapshot_time_range",

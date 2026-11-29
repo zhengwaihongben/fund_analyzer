@@ -49,6 +49,40 @@ On CLOSED/HOLIDAY/UNKNOWN days the window only shows last-known data and says so
 flat 0%. A provider failure shows `provider error: <type>`, the last successful
 update time, and keeps the previous snapshot instead of inventing numbers.
 
+## 匯率貢獻拆解與覆蓋口徑（Monitor-M3）
+
+The monitor now decomposes every covered holding into three parts that multiply
+back to the renminbi move — `(1 + 本地) × (1 + 匯率) − 1` — so the row shows
+本地涨跌、汇率涨跌、人民币涨跌 and 净值贡献 side by side. The fund-level
+`local_contribution` / `fx_contribution` / `interaction_contribution` are the
+weighted sums over the covered bucket only, and they add up to
+`known_nav_contribution` exactly (the cross term is really accumulated, not
+dropped).
+
+**分母已改（M3）**：`coverage_ratio` 的**分母是基金總權重**（即 1.0），不再是
+已揭露的前十大權重；`uncovered_weight` = 1 − `coverage_ratio`。因此同一份持倉的
+`coverage_ratio` 會比 M2 小（例如 000369 的 10 檔只佔 46.09%，舊版顯示 100%，
+M3 顯示 46.09%）。兩個舊語義改用新鍵承載：
+
+- `total_weight` 仍是**已揭露權重之和**（000369 → 0.4609），不是 1.0；
+- `disclosed_weight` 與 `total_weight` 同義，`undisclosed_weight` = 1 −
+  `disclosed_weight`（000369 → 0.5391，落在「未揭露」桶）；
+- `coverage_of_known` = `covered_weight / disclosed_weight`，回答「已揭露的部分
+  裡有多少拿到了報價」；舊版的 `coverage_ratio` 就是這個數。
+
+`covered_average_return`（= 舊鍵 `estimate_return`）依舊是**已覆蓋持倉的平均**，
+不是基金漲跌；`known_nav_contribution` 是該權重加權後的淨值貢獻，兩者只差一個
+除數。權重分成五桶且互斥：`covered` / `stale` / `missing` / `unsupported` /
+`undisclosed`，總和為 1.0，payload 的 `weights` 與 `covered_weight`、
+`stale_weight`、`missing_weight`、`unsupported_weight`、`undisclosed_weight`
+同時提供；`contribution_version` 為 `M3`。
+
+匯率缺失**不當 0%**：若某幣別沒有可用匯率（只有日線參考點、或完全沒資料），
+該列的 `fx_change`／`cny_change`／`nav_contribution` 一律是 `None`，整列歸入
+`missing`（原因為 `missing-fx`、`missing-reference-fx` 等），不進入已覆蓋桶；
+`stale-fx` 同理歸入 `stale`。設計文件：
+[monitor_m3_fx_contribution.md](../development/monitor_m3_fx_contribution.md)。
+
 ## Command line
 
 ```bash

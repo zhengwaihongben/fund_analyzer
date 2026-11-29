@@ -97,6 +97,13 @@ market_timestamp`）。`data/cache/` 在 `.gitignore`。
 - legacy 鍵 `estimate_return`／`covered_weighted_return`／`coverage_ratio`／`holdings`
   語義完全不變（裁決 M2-E）。
 
+> **M3 更新（分母已改）**：上表 legacy 鍵的**鍵名**仍然保留，但 `coverage_ratio`
+> 的**分母在 Monitor-M3 改成基金總權重**（即 1.0），不再用已揭露的前十大權重；
+> 舊的「已揭露口徑覆蓋率」改名為 `coverage_of_known`（= `covered_weight /
+> disclosed_weight`），`total_weight` 仍是已揭露權重之和，另新增
+> `disclosed_weight`／`undisclosed_weight`。詳見
+> [monitor_m3_fx_contribution.md](monitor_m3_fx_contribution.md)。
+
 ## 7. Provider health（M2-10）
 
 `fa/data/provider_health.py` 接受 `intraday`：capability 來自 registry；證據只認

@@ -9,16 +9,75 @@ from unittest import mock
 import pandas as pd
 
 from fa.analysis import market_monitor
+from fa.data.fx_quote import (
+    FX_RATE_DIRECTION,
+    FxQuote,
+    FxQuoteFetch,
+    regular_close_instant,
+)
 from fa.data.intraday_provider import IntradayFetch
-from fa.data.providers import KIND_INTRADAY, require_capability
+from fa.data.providers import KIND_FX, KIND_INTRADAY, require_capability
 from fa.market.quotes import IntradayBar
 
 UTC = dt.timezone.utc
 FUND = "017436"
+QUARTER_LABEL = "2026年3季度股票投资明细"
 
 
 def utc(*args) -> dt.datetime:
     return dt.datetime(*args, tzinfo=UTC)
+
+
+class _FakeFx:
+    """FX provider stub: one reference point and one latest point per currency."""
+
+    name = "fake-fx"
+    capability = require_capability("yahoo", KIND_FX)
+
+    def __init__(self, rates=None):
+        # currency -> (reference_rate, latest_rate); latest None = reference only
+        self._rates = dict(rates or {})
+
+    def fetch(self, request):
+        series = {}
+        missing = []
+        for currency in request.currencies:
+            reference_rate, latest_rate = self._rates.get(currency, (7.0, 7.0))
+            points = [
+                FxQuote(
+                    currency=currency,
+                    symbol=f"{currency}=X",
+                    rate=reference_rate,
+                    market_timestamp=request.reference_time,
+                    rate_date=request.reference_time.date(),
+                    quote_type="fx_intraday",
+                    provider=self.name,
+                    quality_status="fresh",
+                    quote_age_seconds=0,
+                    direction=FX_RATE_DIRECTION,
+                )
+            ]
+            if latest_rate is not None:
+                points.append(
+                    FxQuote(
+                        currency=currency,
+                        symbol=f"{currency}=X",
+                        rate=latest_rate,
+                        market_timestamp=request.as_of,
+                        rate_date=request.as_of.date(),
+                        quote_type="fx_intraday",
+                        provider=self.name,
+                        quality_status="fresh",
+                        quote_age_seconds=0,
+                        direction=FX_RATE_DIRECTION,
+                    )
+                )
+            else:
+                missing.append(currency)
+            series[currency] = tuple(points)
+        return FxQuoteFetch(provider=self.name, series=series, ok=True,
+                            fetched_at=request.as_of, attempts=1,
+                            missing=tuple(missing))
 
 
 class _FakeProvider:
@@ -66,10 +125,11 @@ class _MonitorCase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.save_dir = Path(self._tmp.name)
+        self.fx_rates = {}
         frame = pd.DataFrame(
             [
                 {"StockCode": code, "Stock": name, "Weight": weight,
-                 "QuarterLabel": "2026Q3"}
+                 "Quarter": QUARTER_LABEL, "QuarterLabel": "2026Q3"}
                 for code, name, weight in self.rows
             ]
         )
@@ -80,6 +140,8 @@ class _MonitorCase(unittest.TestCase):
         patches = [
             mock.patch.object(market_monitor, "get_intraday_provider",
                               side_effect=lambda: _FakeProvider(self.bars)),
+            mock.patch.object(market_monitor, "get_fx_quote_provider",
+                              side_effect=lambda *args, **kwargs: _FakeFx(self.fx_rates)),
             mock.patch.object(market_monitor, "fetch_daily_closes",
                               side_effect=lambda tickers, **kwargs: dict(self.closes)),
             mock.patch.object(market_monitor, "_nq_futures_return", return_value=1.0),
@@ -118,6 +180,12 @@ class PayloadTests(_MonitorCase):
         self.assertEqual(data["known_nav_contribution"], data["covered_weighted_return"])
         self.assertAlmostEqual(data["coverage_ratio"], 1.0, places=4)
         self.assertAlmostEqual(data["uncovered_weight"], 0.0, places=4)
+        self.assertAlmostEqual(data["disclosed_weight"], 1.0, places=4)
+        self.assertAlmostEqual(data["coverage_of_known"], 1.0, places=4)
+        self.assertEqual(data["contribution_version"], "M3")
+        self.assertEqual(data["coverage_basis"], "fund_total_weight")
+        self.assertEqual(data["holdings"][0]["bucket"], "covered")
+        self.assertEqual(data["holdings"][0]["currency"], "USD")
         self.assertEqual(data["snapshot"]["quote_count"], 2)
         self.assertIn(market_monitor.COVERED_AVERAGE_DISCLAIMER, data["messages"])
         first = data["holdings"][0]
@@ -135,6 +203,8 @@ class PayloadTests(_MonitorCase):
         self.assertAlmostEqual(data["uncovered_weight"], 0.5, places=4)
         self.assertAlmostEqual(data["estimate_return"], 10.0, places=4)
         self.assertAlmostEqual(data["known_nav_contribution"], 5.0, places=4)
+        self.assertAlmostEqual(data["disclosed_weight"], 1.0, places=4)
+        self.assertAlmostEqual(data["coverage_of_known"], 0.5, places=4)
         self.assertTrue(any("僅" in message for message in data["messages"]))
         missing = [item for item in data["holdings"] if item["quote_time"] is None][0]
         self.assertEqual(missing["quality_status"], "missing")
@@ -247,10 +317,10 @@ class PayloadTests(_MonitorCase):
 
     def test_unmapped_tickers_are_reported(self):
         frame = pd.DataFrame([
-            {"StockCode": "AAPL", "Stock": "Apple", "Weight": 60.0,
-             "QuarterLabel": "2026Q3"},
-            {"StockCode": "600519", "Stock": "Kweichow", "Weight": 40.0,
-             "QuarterLabel": "2026Q3"},
+            {"StockCode": "AAPL", "Stock": "Apple", "Weight": 50.0,
+             "Quarter": QUARTER_LABEL, "QuarterLabel": "2026Q3"},
+            {"StockCode": "600519", "Stock": "Kweichow", "Weight": 10.0,
+             "Quarter": QUARTER_LABEL, "QuarterLabel": "2026Q3"},
         ])
         frame.to_csv(self.save_dir / f"{FUND}_holdings_clean.csv",
                      index=False, encoding="utf-8-sig")
@@ -263,7 +333,11 @@ class PayloadTests(_MonitorCase):
         self.assertTrue(any("未映射" in message for message in data["messages"]))
         unmapped_item = [h for h in data["holdings"] if h["ticker"] == "600519"][0]
         self.assertEqual(unmapped_item["status"], "未映射（已排除）")
-        self.assertAlmostEqual(data["coverage_ratio"], 0.6, places=4)
+        self.assertEqual(unmapped_item["bucket"], "unsupported")
+        self.assertEqual(unmapped_item["bucket_reason"], "unmapped_ticker")
+        self.assertAlmostEqual(data["coverage_ratio"], 0.5, places=4)
+        self.assertAlmostEqual(data["coverage_of_known"], 0.833333, places=4)
+        self.assertAlmostEqual(data["unsupported_weight"], 0.1, places=4)
 
 
 if __name__ == "__main__":  # pragma: no cover - manual runs

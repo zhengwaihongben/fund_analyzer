@@ -1,27 +1,57 @@
 # -*- coding: utf-8 -*-
-"""Market monitor payload (Monitor-M1 §5.3).
+"""Market monitor payload (Monitor-M1 §5.3, Monitor-M3 M3-05…M3-08).
 
-Builds one dict from the latest holdings plus the extended-hours provider:
-session state, quote freshness per holding, reference regular close, coverage
-and the covered-average/contribution split.  Legacy keys are kept so the old
-GUI path and ``fa.__init__`` lazy export keep working.
+Builds one dict from the latest holdings view plus the extended-hours and FX
+providers: session state, per-holding quote freshness, the three-part
+``local``/``fx``/``interaction`` decomposition of each holding's CNY move, the
+five-bucket weight split and the coverage numbers.
+
+Two invariants are load-bearing and must not drift:
+
+* ``r_cny = (1 + r_local) * (1 + r_fx) - 1`` — the same helpers as
+  :mod:`fa.analysis.portfolio_return`, never a second formula.  Hence
+  ``known_nav_contribution == local_contribution + fx_contribution +
+  interaction_contribution`` exactly (ruling M3-05).
+* ``coverage_ratio`` divides by the **fund total weight** (1.0), not by the
+  disclosed Top-10 weight (ruling M3-Q2); ``disclosed_weight`` /
+  ``coverage_of_known`` carry the old basis.  ``total_weight`` still means
+  "sum of the disclosed weights" and must not be re-normalised to 1.0.
+
+Legacy keys (``estimate_return``, ``covered_weighted_return``,
+``known_nav_contribution``) keep their M1/M2 meaning so the old GUI path and
+``fa.__init__`` lazy export keep working.
 """
 from __future__ import annotations
 
+import csv
 from datetime import datetime, timezone
 from pathlib import Path
 
-import pandas as pd
-
+from fa.analysis.portfolio_return import combine_returns, price_return
 from fa.data.extended_hours_provider import (
     PROVIDER_NAME,
     fetch_daily_close_history,
     fetch_daily_closes,
     provider_status,
 )
-from fa.data.holdings import top_holdings
+from fa.data.fx_quote import (
+    FX_MISSING_STATUSES,
+    FX_STATUS_OK,
+    FX_STATUS_STALE,
+    FxQuoteFetch,
+    FxQuoteRequest,
+    regular_close_instant,
+    resolve_fx,
+    get_fx_quote_provider,
+)
+from fa.data.holdings_service import (
+    STATUS_OK,
+    HoldingRow,
+    HoldingsView,
+    load_holdings_view,
+)
 from fa.data.intraday_provider import IntradayRequest, get_intraday_provider
-from fa.data.ticker_mapping import resolve_tickers
+from fa.data.ticker_mapping import TickerMapping, resolve_tickers
 from fa.market.quotes import (
     FRESHNESS_THRESHOLDS,
     MarketQuote,
@@ -38,11 +68,45 @@ log = get_logger(__name__)
 COVERED_AVERAGE_DISCLAIMER = (
     "estimate_return 是已覆蓋持倉平均，不是基金預估漲幅"
 )
+
+#: Payload schema marker: M3 changes the coverage denominator (ruling M3-Q2).
+CONTRIBUTION_VERSION = "M3"
+COVERAGE_BASIS = "fund_total_weight"
+
+#: Five exclusive buckets, first match wins (M3-07).
+BUCKET_COVERED = "covered"
+BUCKET_STALE = "stale"
+BUCKET_MISSING = "missing"
+BUCKET_UNSUPPORTED = "unsupported"
+BUCKET_UNDISCLOSED = "undisclosed"
+BUCKETS = (BUCKET_COVERED, BUCKET_STALE, BUCKET_MISSING, BUCKET_UNSUPPORTED,
+           BUCKET_UNDISCLOSED)
+
+REASON_OK = "ok"
+REASON_UNMAPPED = "unmapped_ticker"
+REASON_UNSUPPORTED_ASSET = "unsupported_asset_type"
+REASON_STALE_FX = "stale-fx"
+REASON_MISSING_QUOTE = "missing-quote"
+REASON_MISSING_REFERENCE = "missing-reference-price"
+
+STATUS_TEXT = {
+    BUCKET_COVERED: "已覆盖",
+    BUCKET_STALE: "報價過舊",
+    BUCKET_MISSING: "数据缺失",
+    BUCKET_UNSUPPORTED: "未支援資產類型",
+    BUCKET_UNDISCLOSED: "未揭露",
+}
+
 _LAST_KNOWN_STATES = frozenset({
     SessionState.CLOSED,
     SessionState.HOLIDAY,
     SessionState.UNKNOWN,
 })
+
+_QUOTE_MISSING_QUALITIES = frozenset({"missing", "invalid"})
+_QUOTE_STALE_QUALITIES = frozenset({"stale", "last_known", "invalid"})
+
+_NAV_ENCODINGS = ("utf-8-sig", "utf-8", "gbk")
 
 
 def _require_aware(instant: datetime, name: str) -> datetime:
@@ -52,18 +116,29 @@ def _require_aware(instant: datetime, name: str) -> datetime:
 
 
 def _yesterday_official_return(fund_code: str, save_dir: Path) -> float | None:
-    nav_csv = save_dir / f"{fund_code}_daily_nav.csv"
-    if not nav_csv.exists():
+    """Last official NAV day-over-day move from the daily NAV CSV (stdlib only)."""
+    nav_csv = Path(save_dir) / f"{fund_code}_daily_nav.csv"
+    if not nav_csv.is_file():
         return None
+    rows: list[dict] = []
+    for encoding in _NAV_ENCODINGS:
+        try:
+            with nav_csv.open("r", encoding=encoding, newline="") as handle:
+                rows = [dict(row) for row in csv.DictReader(handle)]
+            break
+        except UnicodeDecodeError:
+            continue
+        except Exception as exc:  # noqa: BLE001 - 只是輔助資訊
+            log.warning("[%s] 讀取昨日淨值失敗: %s", fund_code, exc)
+            return None
     try:
-        frame = pd.read_csv(nav_csv)
-        if len(frame) >= 2:
-            last = float(frame["NAV"].iloc[-1])
-            prev = float(frame["NAV"].iloc[-2])
+        if len(rows) >= 2:
+            last = float(rows[-1]["NAV"])
+            prev = float(rows[-2]["NAV"])
             if prev:
                 return (last / prev - 1) * 100
     except Exception as exc:  # noqa: BLE001 - 只是輔助資訊
-        log.warning("[%s] 讀取昨日淨值失敗: %s", fund_code, exc)
+        log.warning("[%s] 解析昨日淨值失敗: %s", fund_code, exc)
     return None
 
 
@@ -112,6 +187,137 @@ def _reference_value(
     return session_day, close
 
 
+def _bucket_for_row(
+    row: HoldingRow,
+    mapping: TickerMapping | None,
+    fx_status: str,
+    quote: MarketQuote | None,
+) -> tuple[str, str]:
+    """Five-bucket classification, first match wins (M3-07)."""
+    if mapping is None or not mapping.mapped:
+        return BUCKET_UNSUPPORTED, REASON_UNMAPPED
+    if not row.is_supported_asset_type:
+        return BUCKET_UNSUPPORTED, REASON_UNSUPPORTED_ASSET
+    if fx_status in FX_MISSING_STATUSES:
+        return BUCKET_MISSING, fx_status
+    if fx_status == FX_STATUS_STALE:
+        return BUCKET_STALE, REASON_STALE_FX
+    if quote is None or quote.price is None:
+        return BUCKET_MISSING, REASON_MISSING_QUOTE
+    if quote.quality_status in _QUOTE_MISSING_QUALITIES:
+        return BUCKET_MISSING, REASON_MISSING_QUOTE
+    if quote.quality_status in _QUOTE_STALE_QUALITIES:
+        return BUCKET_STALE, quote.quality_status
+    return BUCKET_COVERED, REASON_OK
+
+
+def _status_text(bucket: str, reason: str) -> str:
+    if bucket == BUCKET_UNSUPPORTED and reason == REASON_UNMAPPED:
+        return "未映射（已排除）"
+    if bucket == BUCKET_MISSING and reason == REASON_MISSING_REFERENCE:
+        return "数据缺失"
+    return STATUS_TEXT.get(bucket, "")
+
+
+def _capability_payload(capability) -> dict:
+    return {
+        "provider": capability.provider,
+        "kind": capability.kind,
+        "min_interval": capability.min_interval,
+        "history_days": capability.history_days,
+        "rate_limit_per_minute": capability.rate_limit_per_minute,
+        "session_states": sorted(capability.session_states),
+        "delay_minutes": capability.delay_minutes,
+    }
+
+
+def _empty_payload(fund_code: str, session: MarketSession, now: datetime, *,
+                   yesterday: float | None, nq: float | None) -> dict:
+    return {
+        "status": "success",
+        "fund_code": fund_code,
+        "session": session.to_dict(),
+        "snapshot": {"time_range": [None, None], "fetched_at": now, "quote_count": 0},
+        "provider": provider_status(()),
+        "fx_provider": {"provider": "", "ok": False, "missing": []},
+        "mapping": {"mapped": 0, "unmapped": [], "fallbacks": []},
+        "overall_quality": "missing",
+        "messages": [],
+        "yesterday_official_return": yesterday,
+        "estimate_return": None,
+        "covered_average_return": None,
+        "known_nav_contribution": None,
+        "covered_weighted_return": None,
+        "coverage_ratio": None,
+        "uncovered_weight": None,
+        "total_weight": None,
+        "nq_futures_return": nq,
+        "holdings": [],
+        "contribution_version": CONTRIBUTION_VERSION,
+        "coverage_basis": COVERAGE_BASIS,
+        "coverage_of_known": None,
+        "covered_weight": None,
+        "local_contribution": None,
+        "fx_contribution": None,
+        "interaction_contribution": None,
+        "weights": {},
+        "stale_weight": None,
+        "missing_weight": None,
+        "unsupported_weight": None,
+        "undisclosed_weight": None,
+        "holdings_scope": None,
+        "scope_label": None,
+        "scope_source": None,
+        "disclosed_weight": None,
+        "quarter": None,
+        "holding_date": None,
+        "disclosure_date": None,
+        "disclosure_date_type": "unknown",
+    }
+
+
+def _iso(value) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+def _scope_payload(view: HoldingsView) -> dict:
+    return {
+        "holdings_scope": view.holdings_scope,
+        "scope_label": view.scope_label,
+        "scope_source": view.scope_source,
+        "disclosed_weight": round(view.disclosed_weight, 6),
+        "undisclosed_weight": round(view.undisclosed_weight, 6),
+        "quarter": view.quarter,
+        "holding_date": _iso(view.holding_date),
+        "disclosure_date": _iso(view.disclosure_date),
+        "disclosure_date_type": view.disclosure_date_type,
+    }
+
+
+def _fx_request(view: HoldingsView, reference_time: datetime,
+                now: datetime) -> FxQuoteRequest:
+    currencies = sorted({
+        str(row.currency or "").strip().upper()
+        for row in view.rows
+        if str(row.currency or "").strip()
+    })
+    return FxQuoteRequest(currencies=tuple(currencies),
+                          reference_time=reference_time, as_of=now)
+
+
+def _fetch_fx(view: HoldingsView, reference_time: datetime,
+              now: datetime) -> FxQuoteFetch:
+    """Fetch FX points once for every currency in the view (never raises)."""
+    try:
+        provider = get_fx_quote_provider()
+        return provider.fetch(_fx_request(view, reference_time, now))
+    except Exception as exc:  # noqa: BLE001 - 匯率只是拆解輸入，不讓例外穿出
+        log.warning("匯率 provider 失敗: %s", exc)
+        return FxQuoteFetch(provider="", ok=False, fetched_at=now,
+                            missing=(), error=f"{type(exc).__name__}: {exc}",
+                            unavailable=True, error_kind="provider-error")
+
+
 def build_market_monitor(
     fund_code: str,
     save_dir: Path,
@@ -120,7 +326,7 @@ def build_market_monitor(
     calendar=None,
     thresholds=None,
 ) -> dict:
-    """Session + quotes + reference prices for the post-market monitor window."""
+    """Session + quotes + reference prices + the M3 contribution decomposition."""
     now = _require_aware(now, "now") if now is not None else datetime.now(timezone.utc)
     session = resolve_session(now, calendar=calendar)
     limits = dict(FRESHNESS_THRESHOLDS)
@@ -130,42 +336,22 @@ def build_market_monitor(
     provider = get_intraday_provider()
     capability = provider.capability
 
-    result: dict = {
-        "status": "success",
-        "fund_code": fund_code,
-        "session": session.to_dict(),
-        "snapshot": {"time_range": [None, None], "fetched_at": now, "quote_count": 0},
-        "provider": provider_status(()),
-        "mapping": {"mapped": 0, "unmapped": [], "fallbacks": []},
-        "overall_quality": "missing",
-        "messages": [],
-        "yesterday_official_return": _yesterday_official_return(fund_code, save_dir),
-        "estimate_return": None,
-        "covered_average_return": None,
-        "known_nav_contribution": None,
-        "covered_weighted_return": None,
-        "coverage_ratio": None,
-        "uncovered_weight": None,
-        "total_weight": None,
-        "nq_futures_return": _nq_futures_return(),
-        "holdings": [],
-    }
+    result = _empty_payload(
+        fund_code, session, now,
+        yesterday=_yesterday_official_return(fund_code, save_dir),
+        nq=_nq_futures_return(),
+    )
+    capability_payload = _capability_payload(capability)
 
-    clean_csv = save_dir / f"{fund_code}_holdings_clean.csv"
-    if not clean_csv.exists():
+    view = load_holdings_view(fund_code, save_dir)
+    if view.status != STATUS_OK or not view.rows:
         result["status"] = "error"
         result["messages"].append("找不到持仓数据，请先在主界面运行一次分析。")
         return result
 
-    try:
-        frame = pd.read_csv(clean_csv)
-        latest = top_holdings(frame, 10)
-    except Exception as exc:  # noqa: BLE001 - 顯示在 messages
-        result["status"] = "error"
-        result["messages"].append(f"读取持仓失败: {exc}")
-        return result
+    result.update(_scope_payload(view))
 
-    raw_codes = [str(row["StockCode"]).strip() for _, row in latest.iterrows()]
+    raw_codes = [row.ticker for row in view.rows]
     mappings = resolve_tickers(raw_codes)
     mapping_by_raw = {mapping.raw: mapping for mapping in mappings}
     ticker_map: dict[str, str] = {
@@ -187,6 +373,14 @@ def build_market_monitor(
         result["messages"].append("持仓中没有可映射的美股/港股代码。")
         return result
 
+    reference_time = regular_close_instant(
+        reference.price_date or (session.session_date))
+    fx_fetch = _fetch_fx(view, reference_time, now)
+    result["fx_provider"] = {
+        **fx_fetch.to_dict(),
+        "reference_time": reference_time.isoformat(),
+    }
+
     closes = fetch_daily_closes(tickers)
     intraday = provider.fetch(
         IntradayRequest(
@@ -203,27 +397,39 @@ def build_market_monitor(
         if current is None or bar.end >= current.end:
             last_bar[bar.ticker] = bar
 
-    total_weight = float(
-        pd.to_numeric(latest["Weight"], errors="coerce").fillna(0).sum()
-    ) / 100.0
-    result["total_weight"] = round(total_weight, 4)
+    total_weight = sum(row.weight for row in view.rows)
+    result["total_weight"] = round(total_weight, 6)
+    disclosed = view.disclosed_weight
 
+    bucket_weight = {bucket: 0.0 for bucket in BUCKETS}
     quotes: list[MarketQuote] = []
-    covered_weight = 0.0
-    contribution = 0.0
-    missing_data = False
+    local_contribution = 0.0
+    fx_contribution = 0.0
+    interaction_contribution = 0.0
+    cross_market = False
 
-    for _, row in latest.iterrows():
-        raw = str(row["StockCode"]).strip()
-        weight = float(row["Weight"]) / 100.0
+    for row in view.rows:
+        raw = row.ticker
+        weight = row.weight
+        currency = str(row.currency or "").strip().upper()
+        mapping = mapping_by_raw.get(raw)
         item = {
             "ticker": raw,
-            "name": row["Stock"],
+            "name": row.name,
             "weight": weight * 100,
+            "currency": currency,
+            "market": row.market,
+            "asset_type": row.asset_type_value,
             "regular_price": None,
             "post_price": None,
             "change_pct": None,
+            "local_change": None,
+            "fx_change": None,
+            "cny_change": None,
+            "nav_contribution": None,
             "status": "",
+            "bucket": BUCKET_MISSING,
+            "bucket_reason": "",
             "quote_time": None,
             "quote_age_seconds": None,
             "quote_session": session.session_state.value,
@@ -233,19 +439,38 @@ def build_market_monitor(
             "reference_type": reference.reference_type,
             "provider": PROVIDER_NAME,
             "quote_type": None,
+            "fx_status": "",
+            "fx_note": "",
+            "fx_quote_type": None,
+            "fx_reference_rate": None,
+            "fx_latest_rate": None,
+            "mapping_source": mapping.source if mapping else "",
+            "mapping_reason": mapping.reason if mapping else "",
         }
 
-        if raw not in ticker_map:
-            item["status"] = "未映射（已排除）"
-            item["mapping_source"] = "unmapped"
-            item["mapping_reason"] = mapping_by_raw[raw].reason if raw in mapping_by_raw else ""
+        fx = resolve_fx(
+            currency,
+            fx_fetch.series.get(currency, ()),
+            reference_time=reference_time,
+            as_of=now,
+        )
+        item["fx_status"] = fx.status
+        item["fx_note"] = fx.note
+        item["fx_quote_type"] = fx.quote_type
+        item["fx_reference_rate"] = fx.reference_rate
+        item["fx_latest_rate"] = fx.latest_rate
+        if row.market and row.market not in ("US", ""):
+            cross_market = True
+
+        if mapping is None or not mapping.mapped:
+            item["bucket"] = BUCKET_UNSUPPORTED
+            item["bucket_reason"] = REASON_UNMAPPED
+            item["status"] = _status_text(item["bucket"], item["bucket_reason"])
+            bucket_weight[BUCKET_UNSUPPORTED] += weight
             result["holdings"].append(item)
-            missing_data = True
             continue
 
         ticker = ticker_map[raw]
-        mapping = mapping_by_raw.get(raw)
-        item["mapping_source"] = mapping.source if mapping else ""
         item["provider_symbol"] = ticker
         ref_day, ref_close = _reference_value(closes, ticker, reference.price_date)
         item["reference_date"] = ref_day
@@ -259,8 +484,8 @@ def build_market_monitor(
                 MarketQuote(
                     ticker=raw,
                     provider_symbol=ticker,
-                    market="US",
-                    currency="USD",
+                    market=row.market or "US",
+                    currency=currency or "USD",
                     price=bar.close,
                     bid=None,
                     ask=None,
@@ -286,71 +511,148 @@ def build_market_monitor(
             item["quality_status"] = quote.quality_status
             item["quote_type"] = quote.quote_type
 
+        bucket, reason = _bucket_for_row(row, mapping, fx.status, quote)
+        if bucket == BUCKET_COVERED and ref_close is None:
+            bucket, reason = BUCKET_MISSING, REASON_MISSING_REFERENCE
+        item["bucket"] = bucket
+        item["bucket_reason"] = reason
+        item["status"] = _status_text(bucket, reason)
+        bucket_weight[bucket] += weight
+
+        r_local = None
         if quote is not None and quote.price is not None and ref_close:
-            change = (quote.price / ref_close - 1) * 100
-            item["change_pct"] = change
-            if quote.quality_status not in ("missing", "invalid"):
-                covered_weight += weight
-                contribution += change * weight
-            else:
-                missing_data = True
-        else:
-            item["status"] = "数据缺失"
-            missing_data = True
+            r_local = price_return(ref_close, quote.price)
+            item["local_change"] = round(r_local * 100, 4)
+        if fx.fx_change is not None:
+            item["fx_change"] = round(fx.fx_change * 100, 4)
+        if item["local_change"] is not None and item["fx_change"] is not None:
+            item["cny_change"] = combine_returns(
+                item["local_change"] / 100.0, item["fx_change"] / 100.0) * 100
+            item["change_pct"] = item["cny_change"]
+
+        if (bucket == BUCKET_COVERED and r_local is not None
+                and fx.fx_change is not None and item["cny_change"] is not None):
+            item["nav_contribution"] = round(
+                weight * (item["cny_change"] / 100.0) * 100, 4)
+            local_contribution += weight * r_local * 100
+            fx_contribution += weight * fx.fx_change * 100
+            interaction_contribution += weight * r_local * fx.fx_change * 100
         result["holdings"].append(item)
 
-    first, last = snapshot_time_range(quotes)
-    result["snapshot"] = {
-        "time_range": [first, last],
-        "fetched_at": now,
-        "quote_count": len(quotes),
-    }
-    result["provider"] = payload = provider_status(quotes)
-    payload["unavailable"] = intraday.unavailable
-    payload["unavailable_reason"] = intraday.unavailable_reason
-    payload["attempts"] = intraday.attempts
-    payload["capability"] = {
-        "provider": capability.provider,
-        "kind": capability.kind,
-        "min_interval": capability.min_interval,
-        "history_days": capability.history_days,
-        "rate_limit_per_minute": capability.rate_limit_per_minute,
-        "session_states": sorted(capability.session_states),
-        "delay_minutes": capability.delay_minutes,
-    }
-    if intraday.error and not payload.get("error"):
-        payload["error"] = intraday.error
-        payload["error_kind"] = intraday.error_kind
-    result["overall_quality"] = _overall_quality(
-        session, quotes, result["provider"]["ok"] and not intraday.unavailable
-    )
+    bucket_weight[BUCKET_UNDISCLOSED] = max(0.0, 1.0 - disclosed)
+    covered_weight = bucket_weight[BUCKET_COVERED]
+    coverage_ratio = round(covered_weight, 4)
+    weights = {bucket: round(value, 6) for bucket, value in bucket_weight.items()}
+
+    coverage_of_known = None
+    if disclosed > 0 and covered_weight > 0:
+        coverage_of_known = round(covered_weight / disclosed, 6)
+
+    result["weights"] = weights
+    result["covered_weight"] = round(covered_weight, 6)
+    result["stale_weight"] = weights[BUCKET_STALE]
+    result["missing_weight"] = weights[BUCKET_MISSING]
+    result["unsupported_weight"] = weights[BUCKET_UNSUPPORTED]
+    result["undisclosed_weight"] = weights[BUCKET_UNDISCLOSED]
+    result["coverage_ratio"] = coverage_ratio
+    result["coverage_of_known"] = coverage_of_known
+    result["uncovered_weight"] = round(max(0.0, 1.0 - covered_weight), 4)
 
     if covered_weight > 0:
-        result["coverage_ratio"] = round(covered_weight, 4)
-        result["covered_weighted_return"] = round(contribution, 4)
-        result["known_nav_contribution"] = round(contribution, 4)
-        average = contribution / covered_weight
-        result["estimate_return"] = round(average, 4)
-        result["covered_average_return"] = round(average, 4)
-        result["uncovered_weight"] = round(max(0.0, total_weight - covered_weight), 4)
-        if missing_data:
-            result["messages"].append(
-                f"⚠️ 僅 {covered_weight*100:.1f}% 的持倉取得盤後數據；"
-                f"預估漲跌為已覆蓋部分平均，對淨值貢獻約 {contribution:+.2f}%"
-            )
-        else:
-            result["messages"].append(
-                f"覆蓋 {covered_weight*100:.1f}% 持倉，對淨值貢獻約 {contribution:+.2f}%"
-            )
+        local_value = round(local_contribution, 6)
+        fx_value = round(fx_contribution, 6)
+        interaction_value = round(interaction_contribution, 6)
+        known = round(local_value + fx_value + interaction_value, 6)
+        average = round(known / covered_weight, 6)
+        result["local_contribution"] = local_value
+        result["fx_contribution"] = fx_value
+        result["interaction_contribution"] = interaction_value
+        result["known_nav_contribution"] = known
+        result["covered_weighted_return"] = known
+        result["covered_average_return"] = average
+        result["estimate_return"] = average
     else:
         result["status"] = "error"
-        result["uncovered_weight"] = round(total_weight, 4)
+        result["uncovered_weight"] = 1.0
         result["messages"].append("❌ 所有股票均无法获取盘后数据，无法预估")
 
+    _append_bucket_messages(result, view, weights, bucket_weight,
+                            covered_weight, disclosed)
+    if cross_market:
+        result["messages"].append(
+            "跨市場時區限制（cross-market-timing）：SIX/LSE 等非美股持倉仍以美股 "
+            "session 判定報價新舊，僅供參考")
+    _append_provider_messages(result, intraday, provider_status(quotes),
+                              quotes, session, capability_payload)
     if unmapped:
         result["messages"].append(
             "未映射持倉（已排除，不計入覆蓋）：" + "、".join(unmapped)
         )
+    if fx_fetch.error:
+        result["messages"].append(
+            f"匯率資料不完整（{fx_fetch.provider or 'fx'}）：{fx_fetch.error}")
+    result["messages"].append(COVERED_AVERAGE_DISCLAIMER)
+    return result
+
+
+def _append_bucket_messages(result: dict, view: HoldingsView, weights: dict,
+                            bucket_weight: dict, covered_weight: float,
+                            disclosed: float) -> None:
+    unsupported_samples = [
+        f"{item['ticker']}：{item['bucket_reason']}"
+        for item in result["holdings"]
+        if item["bucket"] == BUCKET_UNSUPPORTED
+    ]
+    if bucket_weight[BUCKET_UNSUPPORTED]:
+        shown = "、".join(unsupported_samples[:3])
+        if len(unsupported_samples) > 3:
+            shown += "…"
+        result["messages"].append(
+            f"未支援資產 {bucket_weight[BUCKET_UNSUPPORTED] * 100:.2f}%"
+            + (f"（{shown}）" if shown else ""))
+    if bucket_weight[BUCKET_STALE]:
+        result["messages"].append(f"報價過舊 {bucket_weight[BUCKET_STALE] * 100:.2f}%")
+    if bucket_weight[BUCKET_MISSING]:
+        result["messages"].append(f"資料缺失 {bucket_weight[BUCKET_MISSING] * 100:.2f}%")
+    if bucket_weight[BUCKET_UNDISCLOSED]:
+        result["messages"].append(
+            f"未揭露 {bucket_weight[BUCKET_UNDISCLOSED] * 100:.2f}%"
+            f"（口徑：{view.holdings_scope}）")
+    if covered_weight > 0:
+        known = result.get("known_nav_contribution")
+        if known is not None:
+            result["messages"].append(
+                f"覆蓋 {covered_weight * 100:.1f}% 基金總權重，對淨值貢獻約 {known:+.2f}%"
+            )
+            if covered_weight < disclosed - 1e-9:
+                result["messages"].append(
+                    f"⚠️ 僅 {covered_weight * 100:.1f}% 的持倉取得盤後數據；"
+                    f"預估漲跌為已覆蓋部分平均，對淨值貢獻約 {known:+.2f}%"
+                )
+
+
+def _append_provider_messages(result: dict, intraday, payload: dict,
+                              quotes: list[MarketQuote],
+                              session: MarketSession,
+                              capability_payload: dict) -> None:
+    first, last = snapshot_time_range(quotes)
+    result["snapshot"] = {
+        "time_range": [first, last],
+        "fetched_at": result["snapshot"]["fetched_at"],
+        "quote_count": len(quotes),
+    }
+    provider_payload = dict(payload)
+    provider_payload["unavailable"] = intraday.unavailable
+    provider_payload["unavailable_reason"] = intraday.unavailable_reason
+    provider_payload["attempts"] = intraday.attempts
+    provider_payload["capability"] = capability_payload
+    if intraday.error and not provider_payload.get("error"):
+        provider_payload["error"] = intraday.error
+        provider_payload["error_kind"] = intraday.error_kind
+    result["provider"] = provider_payload
+    result["overall_quality"] = _overall_quality(
+        session, quotes, provider_payload["ok"] and not intraday.unavailable
+    )
     if intraday.unavailable and intraday.unavailable_reason.startswith(
             "session-not-supported:"):
         result["messages"].append(
@@ -358,14 +660,14 @@ def build_market_monitor(
         )
     elif intraday.unavailable_reason == "rate-limited":
         result["messages"].append("已達 provider 速率限制（rate-limited），本輪不抓取新報價")
-    if result["provider"]["error"]:
-        kind = result["provider"].get("error_kind") or "provider-error"
+    if provider_payload.get("error"):
+        kind = provider_payload.get("error_kind") or "provider-error"
         result["messages"].append(
-            f"provider 失敗（{PROVIDER_NAME}/{kind}）：{result['provider']['error']}"
+            f"provider 失敗（{PROVIDER_NAME}/{kind}）：{provider_payload['error']}"
         )
-        if result["provider"]["last_success_at"]:
+        if provider_payload.get("last_success_at"):
             result["messages"].append(
-                f"上次成功更新：{result['provider']['last_success_at']}"
+                f"上次成功更新：{provider_payload['last_success_at']}"
             )
     spread = timestamp_spread_warning(quotes)
     if spread:
@@ -376,8 +678,12 @@ def build_market_monitor(
         )
     elif session.session_state in (SessionState.CLOSED, SessionState.HOLIDAY):
         result["messages"].append("休市：最後已知資料，非即時報價")
-    result["messages"].append(COVERED_AVERAGE_DISCLAIMER)
-    return result
 
 
-__all__ = ["COVERED_AVERAGE_DISCLAIMER", "build_market_monitor"]
+__all__ = [
+    "BUCKETS",
+    "CONTRIBUTION_VERSION",
+    "COVERAGE_BASIS",
+    "COVERED_AVERAGE_DISCLAIMER",
+    "build_market_monitor",
+]

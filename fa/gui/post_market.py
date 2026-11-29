@@ -17,6 +17,7 @@ from tkinter import ttk
 from zoneinfo import ZoneInfo
 
 from fa.analysis.post_market import fetch_post_market_estimate
+from fa.gui.formatting import scope_text
 from fa.utils.logging_setup import get_logger
 
 log = get_logger(__name__)
@@ -113,31 +114,38 @@ class PostMarketWindow(tk.Toplevel):
         self.lbl_time = ttk.Label(top_frame, text="", foreground="#888888", font=("Arial", 9))
         self.lbl_time.pack(pady=2)
 
-        # 表格区
-        columns = ("ticker", "name", "weight", "regular", "post", "change",
-                   "quote_time", "age", "session", "status")
+        # 表格区（M3：拆分本地/汇率/交叉项，工作階段移到上方 session 行）
+        columns = ("ticker", "name", "weight", "currency", "regular", "post",
+                   "local", "fx", "cny", "contribution", "quote_time", "age",
+                   "status")
         self.tree = ttk.Treeview(self, columns=columns, show="headings", height=12)
         self.tree.heading("ticker", text="代码")
         self.tree.heading("name", text="名称")
         self.tree.heading("weight", text="权重(%)")
+        self.tree.heading("currency", text="币别")
         self.tree.heading("regular", text="参考收市")
         self.tree.heading("post", text="最新报价")
-        self.tree.heading("change", text="涨跌(%)")
+        self.tree.heading("local", text="本地涨跌(%)")
+        self.tree.heading("fx", text="汇率涨跌(%)")
+        self.tree.heading("cny", text="人民币涨跌(%)")
+        self.tree.heading("contribution", text="净值贡献")
         self.tree.heading("quote_time", text="报价时间(美东)")
         self.tree.heading("age", text="Age")
-        self.tree.heading("session", text="工作阶段")
         self.tree.heading("status", text="状态")
 
         self.tree.column("ticker", width=80, anchor="center")
-        self.tree.column("name", width=140, anchor="w")
-        self.tree.column("weight", width=70, anchor="e")
-        self.tree.column("regular", width=90, anchor="e")
-        self.tree.column("post", width=90, anchor="e")
-        self.tree.column("change", width=80, anchor="e")
-        self.tree.column("quote_time", width=150, anchor="center")
-        self.tree.column("age", width=70, anchor="e")
-        self.tree.column("session", width=130, anchor="center")
-        self.tree.column("status", width=90, anchor="center")
+        self.tree.column("name", width=120, anchor="w")
+        self.tree.column("weight", width=62, anchor="e")
+        self.tree.column("currency", width=54, anchor="center")
+        self.tree.column("regular", width=82, anchor="e")
+        self.tree.column("post", width=82, anchor="e")
+        self.tree.column("local", width=82, anchor="e")
+        self.tree.column("fx", width=82, anchor="e")
+        self.tree.column("cny", width=88, anchor="e")
+        self.tree.column("contribution", width=78, anchor="e")
+        self.tree.column("quote_time", width=130, anchor="center")
+        self.tree.column("age", width=60, anchor="e")
+        self.tree.column("status", width=120, anchor="center")
 
         self.tree.pack(fill="both", expand=True, padx=10, pady=10)
 
@@ -287,6 +295,44 @@ class PostMarketWindow(tk.Toplevel):
             detail += f"  |  {messages[0]}"
         self.lbl_detail.configure(text=detail)
 
+        # M3：口徑、三段拆解、五桶權重（最小新增，版面沿用既有 detail 標籤）
+        detail_lines = []
+        holdings_scope = data.get("holdings_scope")
+        scope_label = data.get("scope_label")
+        if holdings_scope or scope_label:
+            scope_str = scope_text(holdings_scope) if holdings_scope else "--"
+            detail_lines.append(f"口径：{scope_str} · {scope_label or '--'}")
+
+        local_pct = data.get("local_contribution")
+        fx_pct = data.get("fx_contribution")
+        interaction_pct = data.get("interaction_contribution")
+        known_pct = data.get("known_nav_contribution")
+        if None not in (local_pct, fx_pct, interaction_pct, known_pct):
+            detail_lines.append(
+                f"贡献拆解：本地 {local_pct:+.2f}% + 汇率 {fx_pct:+.2f}%"
+                f" + 交叉项 {interaction_pct:+.2f}% = 净值贡献 {known_pct:+.2f}%"
+            )
+
+        weights = data.get("weights") or {}
+        if weights:
+            detail_lines.append(
+                "权重分桶：覆盖 {covered:.2%} / 过旧 {stale:.2%} / 缺失 {missing:.2%}"
+                " / 未支援 {unsupported:.2%} / 未揭露 {undisclosed:.2%}".format(
+                    covered=weights.get("covered") or 0.0,
+                    stale=weights.get("stale") or 0.0,
+                    missing=weights.get("missing") or 0.0,
+                    unsupported=weights.get("unsupported") or 0.0,
+                    undisclosed=weights.get("undisclosed") or 0.0,
+                )
+            )
+
+        if cov is not None and cov < 0.10:
+            detail_lines.append(
+                f"覆盖过低（{cov:.1%}）：已覆盖持仓平均值不是基金涨跌"
+            )
+        if detail_lines:
+            self.lbl_detail.configure(text=detail + "\n" + "\n".join(detail_lines))
+
         now_str = _et_text(self._clock())
         self.lbl_time.configure(
             text=f"最后更新: {now_str} (每 {self._refresh_interval_ms // 1000} 秒自动刷新)"
@@ -302,15 +348,12 @@ class PostMarketWindow(tk.Toplevel):
 
         session_state = (data.get("session") or {}).get("session_state") or "UNKNOWN"
         for holding in data.get("holdings", []):
-            change_val = holding.get("change_pct")
+            change_val = holding.get("cny_change")
+            if change_val is None:
+                change_val = holding.get("change_pct")
             quality = holding.get("quality_status") or (
                 "last_known" if session_state in _IDLE_SESSIONS else "missing"
             )
-            if change_val is not None:
-                change_str = f"{change_val:+.2f}%"
-            else:
-                change_str = "--"
-
             if quality in ("missing", "invalid"):
                 tag = "missing"
             elif quality == "stale":
@@ -327,18 +370,25 @@ class PostMarketWindow(tk.Toplevel):
             def _price(value):
                 return f"{value:.2f}" if value is not None else "--"
 
+            def _pct(value):
+                return f"{value:+.2f}%" if value is not None else "--"
+
             quote_time = holding.get("quote_time")
             quote_time_str = _et_text(quote_time)[11:19] + " ET" if quote_time else "--"
             age = holding.get("quote_age_seconds")
             age_str = f"{age}s" if age is not None else "--"
-            quote_session = holding.get("quote_session") or session_state
             status_str = holding.get("status") or quality
 
             self.tree.insert("", "end", values=(
                 holding["ticker"], holding["name"], f"{holding['weight']:.2f}",
+                holding.get("currency") or "--",
                 _price(holding.get("regular_price")),
                 _price(holding.get("post_price")),
-                change_str, quote_time_str, age_str, quote_session, status_str,
+                _pct(holding.get("local_change")),
+                _pct(holding.get("fx_change")),
+                _pct(holding.get("cny_change")),
+                _pct(holding.get("nav_contribution")),
+                quote_time_str, age_str, status_str,
             ), tags=(tag,))
 
     def close(self, *, timeout: float = 2.0):
