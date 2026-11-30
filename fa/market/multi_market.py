@@ -24,6 +24,7 @@ from datetime import date, datetime, time, timezone
 from enum import Enum
 from zoneinfo import ZoneInfo
 
+from fa.data.providers import KIND_PRICE, PROVIDER_CAPABILITIES
 from fa.market.profiles import (
     STATUS_BLOCKED,
     MarketProfile,
@@ -76,30 +77,6 @@ _PHASE_TO_STATE = {
     MarketPhase.UNKNOWN: SessionState.UNKNOWN,
 }
 
-#: Per-market stale thresholds (seconds).  HK/JP carry the provider's declared
-#: 15-minute delay plus one minute of slack; the US number stays at M1's 120 s.
-MARKET_FRESHNESS_THRESHOLDS: dict[str, dict[str, int]] = {
-    "US": dict(FRESHNESS_THRESHOLDS),
-    "HK": {
-        "PRE_MARKET": 300,
-        "REGULAR_SESSION": 960,
-        "EARLY_CLOSE": 300,
-        "POST_MARKET": 300,
-        "CLOSED": 86400,
-        "HOLIDAY": 86400,
-        "UNKNOWN": 900,
-    },
-    "JP": {
-        "PRE_MARKET": 300,
-        "REGULAR_SESSION": 960,
-        "EARLY_CLOSE": 300,
-        "POST_MARKET": 300,
-        "CLOSED": 86400,
-        "HOLIDAY": 86400,
-        "UNKNOWN": 900,
-    },
-}
-
 #: Conservative fallback for blocked/unprofiled markets: never shorter than US.
 _DEFAULT_FRESHNESS = {
     "PRE_MARKET": 300,
@@ -109,6 +86,51 @@ _DEFAULT_FRESHNESS = {
     "CLOSED": 86400,
     "HOLIDAY": 86400,
     "UNKNOWN": 900,
+}
+
+#: One minute of slack on top of the provider's declared quote delay (M6-E).
+_DELAY_SLACK_SECONDS = 60
+
+#: Markets whose regular-session window is derived from the provider's delay.
+_DELAY_DERIVED_MARKETS = frozenset({"HK", "JP"})
+
+#: Documented fallback when no price capability declares the market (M6-E):
+#: the provider's 15-minute delay plus one minute of slack, kept identical to
+#: the pre-M6 hard-coded value so behaviour does not change silently.
+_FALLBACK_DELAY_MINUTES = 15
+
+
+def _provider_delay_minutes(market: str) -> int | None:
+    """Price provider's declared delay for ``market``, or ``None``."""
+    for capability in PROVIDER_CAPABILITIES:
+        if capability.kind == KIND_PRICE and market in capability.markets:
+            return capability.delay_minutes
+    return None
+
+
+def freshness_threshold(market: str) -> dict[str, int]:
+    """Per-market stale thresholds (seconds), derived from provider capability.
+
+    M6-E: HK/JP regular-session limits are ``delay_minutes * 60 + 60``; they are
+    never hard-coded.  A market with no declared price capability falls back to
+    the documented 15-minute assumption (HK/JP) or the conservative defaults.
+    """
+    key = (market or "").upper()
+    base = dict(_DEFAULT_FRESHNESS)
+    if key == "US":
+        return dict(FRESHNESS_THRESHOLDS)
+    if key in _DELAY_DERIVED_MARKETS:
+        delay = _provider_delay_minutes(key)
+        if delay is None or delay <= 0:
+            delay = _FALLBACK_DELAY_MINUTES
+        base["REGULAR_SESSION"] = delay * 60 + _DELAY_SLACK_SECONDS
+    return base
+
+
+#: Per-market stale thresholds (seconds).  Kept as a public mapping for callers
+#: that look a market up by name; the values are derived above, not literal.
+MARKET_FRESHNESS_THRESHOLDS: dict[str, dict[str, int]] = {
+    market: freshness_threshold(market) for market in ("US", "HK", "JP")
 }
 
 
@@ -485,6 +507,7 @@ __all__ = [
     "MultiMarketSession",
     "classify_quote_for_market",
     "fx_reference_skew_seconds",
+    "freshness_threshold",
     "market_reference_instant",
     "quote_limits_for",
     "reference_price_for",

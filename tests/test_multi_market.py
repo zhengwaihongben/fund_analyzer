@@ -24,6 +24,7 @@ from fa.market.multi_market import (
     MarketPhase,
     classify_quote_for_market,
     fx_reference_skew_seconds,
+    freshness_threshold,
     market_reference_instant,
     quote_limits_for,
     reference_price_for,
@@ -168,6 +169,30 @@ class AlignmentTests(unittest.TestCase):
                          960)
         self.assertEqual(quote_limits_for("HK", "REGULAR_SESSION"),
                          {"REGULAR_SESSION": 960})
+
+    def test_freshness_limits_are_derived_from_provider_delay(self):
+        # M6-E: 15-minute declared delay (HK) + 1 minute slack = 960 s.
+        self.assertEqual(freshness_threshold("HK")["REGULAR_SESSION"], 960)
+        self.assertEqual(freshness_threshold("JP")["REGULAR_SESSION"], 960)
+        self.assertEqual(freshness_threshold("US")["REGULAR_SESSION"], 120)
+        self.assertEqual(MARKET_FRESHNESS_THRESHOLDS["HK"]["REGULAR_SESSION"], 960)
+
+    def test_a_changed_delay_changes_the_hk_window(self):
+        from dataclasses import replace
+
+        from fa.market import multi_market
+
+        patched = tuple(
+            replace(capability, delay_minutes=5)
+            if capability.kind == "price" and "HK" in capability.markets
+            else capability
+            for capability in multi_market.PROVIDER_CAPABILITIES
+        )
+        with mock.patch.object(multi_market, "PROVIDER_CAPABILITIES", patched):
+            self.assertEqual(
+                multi_market.freshness_threshold("HK")["REGULAR_SESSION"], 360)
+        # The published mapping is a snapshot; derivation is not hard-coded.
+        self.assertEqual(MARKET_FRESHNESS_THRESHOLDS["HK"]["REGULAR_SESSION"], 960)
 
     def test_the_hk_window_does_not_apply_to_us_quotes(self):
         now = utc(2026, 6, 11, 15, 0)
