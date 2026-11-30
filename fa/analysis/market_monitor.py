@@ -51,7 +51,23 @@ from fa.data.holdings_service import (
     load_holdings_view,
 )
 from fa.data.intraday_provider import IntradayRequest, get_intraday_provider
+from fa.data.providers import KIND_INTRADAY, market_support
 from fa.data.ticker_mapping import TickerMapping, resolve_tickers
+from fa.market.multi_market import (
+    FX_REFERENCE_SKEW_WARNING_SECONDS,
+    MultiMarketSession,
+    classify_quote_for_market,
+    fx_reference_skew_seconds,
+    market_reference_instant,
+    reference_price_for,
+    resolve_market_session,
+    unknown_market_session,
+)
+from fa.market.profiles import (
+    STATUS_PREVIEW,
+    get_market_profile,
+    market_for_symbol,
+)
 from fa.market.quotes import (
     FRESHNESS_THRESHOLDS,
     MarketQuote,
@@ -263,7 +279,10 @@ def _empty_payload(fund_code: str, session: MarketSession, now: datetime, *,
         # identified and stored later without re-reading the wall clock.
         "as_of": now.isoformat(),
         "session": session.to_dict(),
+        "markets": {},
         "snapshot": {"time_range": [None, None], "fetched_at": now, "quote_count": 0},
+        "fx_reference_by_market": {},
+        "fx_reference_skew_seconds": None,
         "provider": provider_status(()),
         "fx_provider": {"provider": "", "ok": False, "missing": []},
         "mapping": {"mapped": 0, "unmapped": [], "fallbacks": []},
@@ -362,6 +381,23 @@ def build_market_monitor(
     provider = get_intraday_provider()
     capability = provider.capability
 
+    # M6: one resolved session per market.  The US entry is the M1 session (the
+    # resolver delegates), so global M1/M2/M5 behaviour is unchanged.
+    market_sessions: dict[str, MultiMarketSession] = {
+        "US": resolve_market_session(now, "US", calendar=calendar),
+    }
+
+    def _session_for(market: str) -> MultiMarketSession:
+        key = _market_code(market) or "US"
+        resolved = market_sessions.get(key)
+        if resolved is None:
+            try:
+                resolved = resolve_market_session(now, key)
+            except ValueError:
+                resolved = unknown_market_session(now, key)
+            market_sessions[key] = resolved
+        return resolved
+
     result = _empty_payload(
         fund_code, session, now,
         yesterday=_yesterday_official_return(fund_code, save_dir),
@@ -408,9 +444,13 @@ def build_market_monitor(
     }
 
     closes = fetch_daily_closes(tickers)
+    # M6: the intraday feed only declares the US session market.  Non-US tickers
+    # are never sent under a US session (that would relabel their bars).
+    intraday_tickers = tuple(
+        ticker for ticker in tickers if market_for_symbol(ticker) == "US")
     intraday = provider.fetch(
         IntradayRequest(
-            tickers=tuple(tickers),
+            tickers=intraday_tickers,
             session_state=session.session_state.value,
             as_of=now,
         )
@@ -433,6 +473,7 @@ def build_market_monitor(
     fx_contribution = 0.0
     interaction_contribution = 0.0
     cross_market = False
+    market_stats: dict[str, dict] = {}
 
     for row in view.rows:
         raw = row.ticker
@@ -460,6 +501,10 @@ def build_market_monitor(
             "quote_time": None,
             "quote_age_seconds": None,
             "quote_session": session.session_state.value,
+            "market_session_phase": None,
+            "market_timezone": None,
+            "market_session_date": None,
+            "market_calendar_verified": False,
             "quality_status": "missing",
             "reference_date": reference.price_date,
             "reference_price": None,
@@ -471,21 +516,11 @@ def build_market_monitor(
             "fx_quote_type": None,
             "fx_reference_rate": None,
             "fx_latest_rate": None,
+            "fx_reference_time": None,
             "mapping_source": mapping.source if mapping else "",
             "mapping_reason": mapping.reason if mapping else "",
         }
 
-        fx = resolve_fx(
-            currency,
-            fx_fetch.series.get(currency, ()),
-            reference_time=reference_time,
-            as_of=now,
-        )
-        item["fx_status"] = fx.status
-        item["fx_note"] = fx.note
-        item["fx_quote_type"] = fx.quote_type
-        item["fx_reference_rate"] = fx.reference_rate
-        item["fx_latest_rate"] = fx.latest_rate
         if row.market and row.market not in ("US", ""):
             cross_market = True
 
@@ -499,26 +534,64 @@ def build_market_monitor(
             continue
 
         ticker = ticker_map[raw]
-        item["market"] = (_market_code(row.market)
-                          or _market_code(mapping.market))
+        market_key = (_market_code(row.market)
+                      or _market_code(mapping.market)
+                      or market_for_symbol(ticker))
+        market_session = _session_for(market_key)
+        profile = get_market_profile(market_session.market)
+        item["market"] = market_session.market
         item["currency"] = (currency
                             or _MARKET_CURRENCY.get(item["market"])
+                            or (profile.currency if profile is not None else None)
                             or (mapping.currency or None))
+        item["market_session_phase"] = market_session.phase.value
+        item["market_timezone"] = market_session.exchange_timezone
+        item["market_session_date"] = market_session.session_date
+        item["market_calendar_verified"] = market_session.calendar_verified
+        item["quote_session"] = market_session.session_state.value
         item["provider_symbol"] = ticker
-        ref_day, ref_close = _reference_value(closes, ticker, reference.price_date)
+
+        if market_session.market == "US":
+            row_reference = reference
+        else:
+            row_reference = reference_price_for(market_session)
+        if row_reference is None:
+            ref_day, ref_close = None, None
+        else:
+            ref_day, ref_close = _reference_value(
+                closes, ticker, row_reference.price_date)
         item["reference_date"] = ref_day
         item["reference_price"] = ref_close
         item["regular_price"] = ref_close
+        item["reference_type"] = (row_reference.reference_type
+                                  if row_reference is not None
+                                  else "unverified_market")
+
+        # M6: FX is aligned to *this market's* reference close, not one global
+        # US close; a 6h+ skew is surfaced.
+        fx_reference_time = market_reference_instant(market_session) or reference_time
+        item["fx_reference_time"] = fx_reference_time
+        fx = resolve_fx(
+            item["currency"] or "",
+            fx_fetch.series.get(item["currency"] or "", ()),
+            reference_time=fx_reference_time,
+            as_of=now,
+        )
+        item["fx_status"] = fx.status
+        item["fx_note"] = fx.note
+        item["fx_quote_type"] = fx.quote_type
+        item["fx_reference_rate"] = fx.reference_rate
+        item["fx_latest_rate"] = fx.latest_rate
 
         bar = last_bar.get(ticker)
         quote = None
         if bar is not None:
-            quote = classify_quote(
+            quote = classify_quote_for_market(
                 MarketQuote(
                     ticker=raw,
                     provider_symbol=ticker,
-                    market=row.market or "US",
-                    currency=currency or "USD",
+                    market=market_session.market,
+                    currency=item["currency"] or "USD",
                     price=bar.close,
                     bid=None,
                     ask=None,
@@ -526,15 +599,15 @@ def build_market_monitor(
                     market_timestamp=bar.end,
                     available_at=None,
                     fetched_at=now,
-                    session_state=session.session_state.value,
+                    session_state=market_session.session_state.value,
                     quote_type=bar.quote_type,
                     provider=PROVIDER_NAME,
                     quote_age_seconds=None,
                     quality_status="missing",
                 ),
-                session=session,
+                session=market_session,
                 now=now,
-                thresholds=limits,
+                thresholds=limits if market_session.market == "US" else None,
             )
             quotes.append(quote)
             item["post_price"] = quote.price
@@ -545,8 +618,16 @@ def build_market_monitor(
             item["quote_type"] = quote.quote_type
 
         bucket, reason = _bucket_for_row(row, mapping, fx.status, quote)
-        if bucket == BUCKET_COVERED and ref_close is None:
+        if not market_session.calendar_verified:
+            bucket, reason = (BUCKET_MISSING,
+                              f"calendar-unverified:{market_session.market}")
+        elif bucket == BUCKET_COVERED and ref_close is None:
             bucket, reason = BUCKET_MISSING, REASON_MISSING_REFERENCE
+        if (quote is None and market_session.is_active
+                and market_session.market != "US"):
+            bucket, reason = (BUCKET_MISSING,
+                              f"provider-unsupported:intraday:"
+                              f"{market_session.market}")
         item["bucket"] = bucket
         item["bucket_reason"] = reason
         item["status"] = _status_text(bucket, reason)
@@ -576,9 +657,61 @@ def build_market_monitor(
             item["status_code"] = item["quality_status"]
         else:
             item["status_code"] = "missing"
+        stat = market_stats.setdefault(
+            market_session.market,
+            {"quotes": [], "rows": 0, "missing": 0, "stale": 0})
+        stat["rows"] += 1
+        if quote is not None:
+            stat["quotes"].append(quote)
+        if item["quality_status"] in ("missing", "invalid"):
+            stat["missing"] += 1
+        elif item["quality_status"] == "stale":
+            stat["stale"] += 1
         result["holdings"].append(item)
 
     bucket_weight[BUCKET_UNDISCLOSED] = max(0.0, 1.0 - disclosed)
+
+    markets_payload: dict[str, dict] = {}
+    fx_reference_by_market: dict[str, str] = {}
+    for market, resolved in sorted(market_sessions.items()):
+        stat = market_stats.get(
+            market, {"quotes": (), "rows": 0, "missing": 0, "stale": 0})
+        first, last = snapshot_time_range(stat["quotes"])
+        span = (int((last - first).total_seconds())
+                if first is not None and last is not None else None)
+        if market == "US":
+            market_reference = reference
+        else:
+            market_reference = reference_price_for(resolved)
+        reference_instant = market_reference_instant(resolved)
+        if reference_instant is not None:
+            fx_reference_by_market[market] = reference_instant.isoformat()
+        entry = resolved.to_dict()
+        entry.update({
+            "row_count": stat["rows"],
+            "quote_count": len(stat["quotes"]),
+            "quote_time_range": [first, last],
+            "time_span_seconds": span,
+            "stale_count": stat["stale"],
+            "missing_count": stat["missing"],
+            "provider_support": market_support(market),
+            "intraday_support": market_support(market, kind=KIND_INTRADAY),
+            "reference_date": (market_reference.price_date.isoformat()
+                               if market_reference is not None else None),
+            "reference_instant": (reference_instant.isoformat()
+                                  if reference_instant is not None else None),
+        })
+        markets_payload[market] = entry
+    result["markets"] = markets_payload
+    result["fx_reference_by_market"] = fx_reference_by_market
+    skew = fx_reference_skew_seconds(
+        {key: datetime.fromisoformat(value)
+         for key, value in fx_reference_by_market.items()})
+    result["fx_reference_skew_seconds"] = skew
+    if skew is not None and skew >= FX_REFERENCE_SKEW_WARNING_SECONDS:
+        result["messages"].append(
+            f"各市場參考收盤時間相差 {skew / 3600:.1f} 小時（FX 對齊以各市場自己的"
+            "最近一次正式收盤為準），snapshot 不可視為同一時刻的報價")
     covered_weight = bucket_weight[BUCKET_COVERED]
     coverage_ratio = round(covered_weight, 4)
     weights = {bucket: round(value, 6) for bucket, value in bucket_weight.items()}
@@ -618,11 +751,24 @@ def build_market_monitor(
     _append_bucket_messages(result, view, weights, bucket_weight,
                             covered_weight, disclosed)
     if cross_market:
-        result["messages"].append(
-            "跨市場時區限制（cross-market-timing）：SIX/LSE 等非美股持倉仍以美股 "
-            "session 判定報價新舊，僅供參考")
+        unverified = sorted(key for key, resolved in market_sessions.items()
+                            if not resolved.calendar_verified)
+        preview = sorted(key for key, resolved in market_sessions.items()
+                         if resolved.status == STATUS_PREVIEW)
+        parts = [
+            "市場時段（market-session）：每個市場以各自交易所時區與 session "
+            "判定報價新舊，snapshot 不代表同一時刻的報價",
+        ]
+        if unverified:
+            parts.append("未核實日曆：" + "、".join(unverified)
+                         + "（只以日線收盤呈現，不視為即時）")
+        if preview:
+            parts.append("preview（provider 未宣告）：" + "、".join(preview))
+        result["messages"].append("；".join(parts))
     _append_provider_messages(result, intraday, provider_status(quotes),
                               quotes, session, capability_payload)
+    result["snapshot"]["market_time_ranges"] = {
+        key: entry["quote_time_range"] for key, entry in markets_payload.items()}
     if unmapped:
         result["messages"].append(
             "未映射持倉（已排除，不計入覆蓋）：" + "、".join(unmapped)

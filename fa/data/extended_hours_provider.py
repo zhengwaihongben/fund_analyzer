@@ -15,6 +15,7 @@ from typing import Iterable, Sequence
 import pandas as pd
 
 from fa.data.market import _yf_download_df
+from fa.market.profiles import market_for_symbol, market_timezone
 from fa.market.quotes import IntradayBar, MarketQuote
 from fa.market.session import resolve_session
 from fa.utils.logging_setup import get_logger
@@ -141,6 +142,18 @@ def fetch_intraday_bars(
     return tuple(bars)
 
 
+def market_date_for_stamp(stamp, market: str) -> date:
+    """Session date of a daily-bar stamp in ``market``'s exchange timezone.
+
+    A 00:00 UTC bar for ``0700.HK`` belongs to the previous local day; using a
+    hardcoded ``America/New_York`` conversion (M1) shifts non-US dates.
+    """
+    moment = pd.Timestamp(stamp)
+    if moment.tzinfo is None:
+        moment = moment.tz_localize("UTC")
+    return moment.tz_convert(market_timezone(market)).date()
+
+
 def fetch_daily_close_history(
     tickers: Sequence[str],
     *,
@@ -187,7 +200,8 @@ def fetch_daily_close_history(
             moment = pd.Timestamp(stamp)
             if moment.tzinfo is None:
                 moment = moment.tz_localize("UTC")
-            rows.append((moment.tz_convert("America/New_York").date(), close))
+            rows.append((market_date_for_stamp(moment, market_for_symbol(ticker)),
+                         close))
         if rows:
             out[ticker] = tuple(rows)
     if out:
@@ -230,6 +244,7 @@ __all__ = [
     "fetch_daily_close_history",
     "fetch_daily_closes",
     "fetch_intraday_bars",
+    "market_date_for_stamp",
     "provider_status",
     "reset_provider_state",
 ]

@@ -3,8 +3,13 @@
 
 The worked example of the spec is reproduced verbatim: NVDA 30 % (+10 %),
 MSFT 30 % (−5 %), ROP SW 20 % (+5 %, CHF 6.0→6.0), AAPL 10 % (bond table, no
-quote), USD 7.0→7.2.  Expected: local 2.5, fx 1.714286, interaction 0.042857,
-known 4.257143 and a covered average of 5.321429 — never the same number.
+quote), USD 7.0→7.2.  Expected: local 1.5, fx 1.714286, interaction 0.042857,
+known 3.257143 and a covered average of 5.428572 — never the same number.
+
+Monitor-M6 note: ROP SW trades on SIX, whose regular-session calendar is still
+unverified (Europe is blocked, M6-D), so that row is bucketed ``missing`` with
+reason ``calendar-unverified:SIX`` and contributes nothing to the coverage —
+only NVDA and MSFT stay covered.
 """
 import datetime as dt
 import tempfile
@@ -150,11 +155,11 @@ class DecompositionTests(_MonitorFixture):
 
     def test_the_worked_example_numbers_match_the_spec(self):
         data = self.build()
-        self.assertAlmostEqual(data["local_contribution"], 2.5, places=6)
+        self.assertAlmostEqual(data["local_contribution"], 1.5, places=6)
         self.assertAlmostEqual(data["fx_contribution"], 1.7142857, places=4)
         self.assertAlmostEqual(data["interaction_contribution"], 0.0428571, places=6)
-        self.assertAlmostEqual(data["known_nav_contribution"], 4.257143, places=4)
-        self.assertAlmostEqual(data["covered_average_return"], 5.3214286, places=4)
+        self.assertAlmostEqual(data["known_nav_contribution"], 3.257143, places=4)
+        self.assertAlmostEqual(data["covered_average_return"], 5.428572, places=4)
 
     def test_the_covered_average_is_not_the_known_contribution(self):
         data = self.build()
@@ -168,7 +173,7 @@ class DecompositionTests(_MonitorFixture):
     def test_every_covered_row_reports_local_fx_and_cny_changes(self):
         data = self.build()
         covered = [item for item in data["holdings"] if item["bucket"] == "covered"]
-        self.assertEqual(len(covered), 3)
+        self.assertEqual(len(covered), 2)
         for item in covered:
             for key in ("local_change", "fx_change", "cny_change", "nav_contribution"):
                 self.assertIsNotNone(item[key], (item["ticker"], key))
@@ -189,7 +194,9 @@ class DecompositionTests(_MonitorFixture):
         self.assertEqual(row["currency"], "CHF")
         self.assertEqual(row["market"], "SIX")
         self.assertEqual(row["fx_change"], 0.0)
-        self.assertEqual(row["local_change"], 5.0)
+        self.assertIsNone(row["local_change"])
+        self.assertEqual(row["bucket"], "missing")
+        self.assertEqual(row["bucket_reason"], "calendar-unverified:SIX")
 
 
 class BucketTests(_MonitorFixture):
@@ -243,9 +250,9 @@ class BucketTests(_MonitorFixture):
 class CoverageTests(_MonitorFixture):
     def test_the_coverage_denominator_is_the_fund_total_weight(self):
         data = self.build()
-        self.assertAlmostEqual(data["covered_weight"], 0.8, places=6)
-        self.assertAlmostEqual(data["coverage_ratio"], 0.8, places=6)
-        self.assertAlmostEqual(data["uncovered_weight"], 0.2, places=6)
+        self.assertAlmostEqual(data["covered_weight"], 0.6, places=6)
+        self.assertAlmostEqual(data["coverage_ratio"], 0.6, places=6)
+        self.assertAlmostEqual(data["uncovered_weight"], 0.4, places=6)
         self.assertEqual(data["coverage_basis"], "fund_total_weight")
 
     def test_total_weight_still_means_the_disclosed_sum(self):
@@ -254,7 +261,7 @@ class CoverageTests(_MonitorFixture):
 
     def test_coverage_of_known_keeps_the_old_basis(self):
         data = self.build()
-        self.assertAlmostEqual(data["coverage_of_known"], 0.8888889, places=5)
+        self.assertAlmostEqual(data["coverage_of_known"], 0.6666667, places=5)
 
     def test_the_payload_declares_the_contribution_version(self):
         data = self.build()

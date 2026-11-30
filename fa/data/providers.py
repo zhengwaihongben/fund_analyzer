@@ -168,9 +168,51 @@ def source_priority(kind: str, *, market: str | None = None) -> tuple[str, ...]:
     return providers_for(kind, market=market)
 
 
+def market_support(market: str, *, provider: str = "yahoo",
+                   kind: str = KIND_PRICE) -> dict:
+    """Declared feed support for one market (§13.3), without guessing.
+
+    ``supported`` only says the provider declares the market.  ``usable`` also
+    requires a verified calendar, so a market whose profile is ``blocked`` is
+    never presented as live even when the feed exists.
+    """
+    from fa.market.profiles import (STATUS_BLOCKED, get_market_profile)
+
+    profile = get_market_profile(market)
+    cap = capabilities(provider, kind)
+    declared = bool(cap is not None and (
+        not cap.markets or (profile is not None
+                            and any(item in cap.markets
+                                    for item in profile.provider_markets))))
+    sessions = sorted(cap.session_states) if cap is not None else []
+    extended = bool({"PRE_MARKET", "POST_MARKET"} & set(sessions))
+    payload = {
+        "market": profile.market if profile is not None else str(market or ""),
+        "provider": provider,
+        "kind": kind,
+        "profile_status": profile.status if profile is not None else "unknown",
+        "declared": cap is not None,
+        "supported": declared,
+        "usable": bool(declared and profile is not None
+                       and profile.status != STATUS_BLOCKED),
+        "sessions": sessions,
+        "extended_hours": extended,
+        "intraday": bool(cap.intraday) if cap is not None else False,
+        "delay_minutes": cap.delay_minutes if cap is not None else None,
+        "reason": "",
+    }
+    if profile is None:
+        payload["reason"] = f"unknown-market:{market}"
+    elif not declared:
+        payload["reason"] = f"provider-does-not-declare-market:{profile.market}"
+    elif profile.status == STATUS_BLOCKED:
+        payload["reason"] = f"calendar-unverified:{profile.market}"
+    return payload
+
+
 __all__ = [
     "KIND_FX", "KIND_INTRADAY", "KIND_PRICE", "KINDS",
     "PROVIDER_CAPABILITIES", "ProviderCapability", "UnsupportedProvider",
-    "capabilities", "price_asset_types", "providers_for", "require_capability",
-    "source_priority",
+    "capabilities", "market_support", "price_asset_types", "providers_for",
+    "require_capability", "source_priority",
 ]
