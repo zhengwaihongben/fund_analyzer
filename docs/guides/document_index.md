@@ -10,7 +10,9 @@
 
 | 文件 | 內容 |
 |---|---|
-| [usage.md](usage.md) | CLI、GUI、QDII 估算、回測、報表匯出的操作步驟 |
+| [usage.md](usage.md) | 操作入口：GUI 快速開始、CLI 摘要、研究包／多組比較／實證迴圈 |
+| [qdii_usage.md](qdii_usage.md) | QDII-D1～D5：持倉修訂、strict PIT、資料品質、品質政策、準確度評估、資產類別 |
+| [monitor_usage.md](monitor_usage.md) | Monitor-M1／M2／M3／M5：盤後監控、盤中報價、匯率貢獻、快照與事後評估 |
 | [troubleshooting.md](troubleshooting.md) | 常見錯誤、資料來源限制、環境問題 |
 | [../../README.md](../../README.md) | 專案總覽、安裝、架構摘要、測試現況 |
 | [../../BACKTEST_GUIDE.md](../../BACKTEST_GUIDE.md) | 回測引擎、資料覆蓋、補齊流程與已知限制 |

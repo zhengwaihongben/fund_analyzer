@@ -186,4 +186,4 @@ GUI 端：盤後監控每次抓取都帶 `persist=True`（`fa/gui/post_market.py
 | 目錄當 store 路徑 | 未描述 | 直接拒絕、不動檔案系統 | 避免把使用者目錄改名搬走 |
 
 相關文件：[monitor_m2_market_data.md](monitor_m2_market_data.md)（M2 資料層）、
-[usage.md](../guides/usage.md)（操作說明）。
+[monitor_usage.md](../guides/monitor_usage.md)（M5 操作說明）。

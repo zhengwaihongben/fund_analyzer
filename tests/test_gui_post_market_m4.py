@@ -402,6 +402,138 @@ class PostMarketWindowM4Tests(unittest.TestCase):
             root.destroy()
 
 
+class _FakeWorkerThread:
+    """Stand-in for ``threading.Thread`` that records starts and stays alive.
+
+    The window's in-flight guard must keep at most one of these running.
+    """
+
+    def __init__(self, *args, **kwargs):
+        self.args = args
+        self.kwargs = kwargs
+        self.started = False
+        self.alive = False
+        self.join_timeout = None
+        _instances.append(self)
+
+    def start(self):
+        self.started = True
+        self.alive = True
+
+    def is_alive(self):
+        return self.alive
+
+    def finish(self):
+        """Simulate the worker returning from its run method."""
+        self.alive = False
+
+    def join(self, timeout=None):
+        self.join_timeout = timeout
+        self.alive = False
+
+
+#: Every fake worker created since the last reset (per-test isolation).
+_instances: list = []
+
+
+@unittest.skipUnless(TK_AVAILABLE, "Tk is not available in this environment")
+class PostMarketRefreshOverlapTests(unittest.TestCase):
+    """M4-05/M4-09: manual and automatic refresh never overlap."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.save_dir = Path(self._tmp.name)
+        self.root = tk.Tk()
+        self.root.withdraw()
+        # capture the real worker BEFORE the class attribute is patched
+        self._real_refresh_data = post_market.PostMarketWindow.refresh_data
+        patcher = mock.patch.object(post_market.PostMarketWindow, "refresh_data",
+                                    lambda self, **kw: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.window = post_market.PostMarketWindow(
+            self.root, "017436", self.save_dir,
+            clock=lambda: utc(2026, 11, 27, 22, 0),
+        )
+        # route the button and the timer through the real gate on this instance
+        self.window.refresh_data = (
+            lambda **kw: self._real_refresh_data(self.window, **kw))
+        del _instances[:]
+        self.addCleanup(self._tmp.cleanup)
+
+    def tearDown(self):
+        try:
+            self.window.close()
+        finally:
+            self.root.destroy()
+
+    def _thread_patch(self):
+        return mock.patch.object(
+            post_market, "threading",
+            mock.Mock(Thread=_FakeWorkerThread))
+
+    def _started(self):
+        return [thread for thread in _instances if thread.started]
+
+    def _unfinished(self):
+        return [thread for thread in self._started() if thread.is_alive()]
+
+    def test_manual_and_auto_refresh_overlap_starts_a_single_fetch(self):
+        with self._thread_patch():
+            self.window.btn_refresh.invoke()  # the manual path
+            self.assertEqual(len(self._started()), 1)
+            self.assertEqual(len(self._unfinished()), 1)
+            self.assertTrue(self.window._fetching)
+
+            # the automatic timer fires while the manual fetch is still running
+            self.window._on_refresh_timer()
+            self.window.refresh_data()  # any other caller sees the same gate
+            self.assertEqual(len(self._started()), 1)
+            self.assertEqual(len(self._unfinished()), 1)
+            self.assertTrue(self.window._fetching)
+
+            # the worker reports back: the guard is released, nothing stacked
+            self.window.result_queue.put(("ok", payload()))
+            self._started()[0].finish()  # the worker exits after its result
+            self.window._poll_result_queue()
+            self.assertFalse(self.window._fetching)
+            self.assertEqual(len(self._started()), 1)
+            self.assertEqual(len(self._unfinished()), 0)
+
+            # a later manual refresh is allowed again, still one at a time
+            self.window.btn_refresh.invoke()
+            self.assertEqual(len(self._started()), 2)
+            self.assertEqual(len(self._unfinished()), 1)
+
+    def test_a_failed_fetch_also_releases_the_in_flight_guard(self):
+        with self._thread_patch():
+            self.window.refresh_data(manual=True)
+            self.assertEqual(len(self._started()), 1)
+
+            self.window.result_queue.put(("error", RuntimeError("boom")))
+            self._started()[0].finish()  # the worker exits after its error
+            self.window._poll_result_queue()
+            self.assertFalse(self.window._fetching)
+            self.assertEqual(len(self._unfinished()), 0)
+
+            self.window.refresh_data()
+            self.assertEqual(len(self._started()), 2)
+
+    def test_close_while_a_fetch_is_in_flight_stops_new_fetches(self):
+        with self._thread_patch():
+            self.window.refresh_data(manual=True)
+            worker = self._started()[0]
+            self.assertTrue(worker.is_alive())
+
+            self.window.close()
+            self.assertIsNotNone(worker.join_timeout)
+            self.assertLessEqual(worker.join_timeout, 2.0)
+            self.assertFalse(worker.is_alive())
+
+            self.window.refresh_data()
+            self.assertEqual(len(self._started()), 1)
+
+
 class PostMarketWorkerM5Tests(unittest.TestCase):
     """Monitor-M5: the GUI worker freezes every snapshot (keyword-only args)."""
 

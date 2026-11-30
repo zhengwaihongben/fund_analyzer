@@ -846,7 +846,9 @@ five log files, and `python_path.txt` (optional interpreter override for
 | [`docs/development/stageE_bt_matrix.md`](docs/development/stageE_bt_matrix.md) | BT-01…BT-14 backtest evidence matrix |
 | [`docs/development/release_manifest_v2.4.0.md`](docs/development/release_manifest_v2.4.0.md) | Tag/commit, test environment, coverage, artefact verification |
 | [`docs/development/backlog.md`](docs/development/backlog.md) | Non-blocking notes for the next developer |
-| [`docs/guides/usage.md`](docs/guides/usage.md) | GUI walkthrough, full CLI reference and estimation scoring |
+| [`docs/guides/usage.md`](docs/guides/usage.md) | Entry point: GUI walkthrough and full CLI reference |
+| [`docs/guides/qdii_usage.md`](docs/guides/qdii_usage.md) | QDII usage: holdings revisions, data quality, quality policy, accuracy evaluation, asset classes |
+| [`docs/guides/monitor_usage.md`](docs/guides/monitor_usage.md) | Post-market monitor usage: sessions, quotes, FX contribution, snapshots |
 | [`docs/guides/troubleshooting.md`](docs/guides/troubleshooting.md) | Failure symptoms, log files and fixes |
 | [`docs/technical_specification/V2/`](docs/technical_specification/V2/) | Specifications: roadmap, database schema, testing, FX pipeline, backtest engine, GUI integration |
 | [`docs/guides/document_index.md`](docs/guides/document_index.md) | Index of every document and evidence file under `docs/` |

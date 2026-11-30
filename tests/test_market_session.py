@@ -24,10 +24,16 @@ from fa.market.session import (
 from fa.utils.calendars import get_calendar
 
 UTC = dt.timezone.utc
+ET = ZoneInfo(EXCHANGE_TIMEZONE)
 
 
 def utc(*args) -> dt.datetime:
     return dt.datetime(*args, tzinfo=UTC)
+
+
+def et_to_utc(day: dt.date, wall: dt.time) -> dt.datetime:
+    """The same exchange wall clock instant, expressed in UTC (IANA DST)."""
+    return dt.datetime.combine(day, wall, tzinfo=ET).astimezone(UTC)
 
 
 class SessionWindowTests(unittest.TestCase):
@@ -123,6 +129,163 @@ class SessionStateTests(unittest.TestCase):
         session = resolve_session(utc(2026, 11, 27, 15, 0))
         self.assertIn("USCalendar(2023-2026)", session.calendar_source)
         self.assertIn("us_early_closes(2023-2026)", session.calendar_source)
+
+
+class SessionBoundaryTests(unittest.TestCase):
+    """Exact minutes either side of every window edge (wall clock in ET)."""
+
+    #: 2026-12-01 is a plain Tuesday: no holiday, no early close.
+    DAY = dt.date(2026, 12, 1)
+
+    def test_one_minute_before_the_pre_market_is_closed_not_pre_market(self):
+        session = resolve_session(utc(2026, 12, 1, 8, 59))  # 03:59 EST
+        self.assertIsNot(session.session_state, SessionState.PRE_MARKET)
+        self.assertIs(session.session_state, SessionState.CLOSED)
+        self.assertEqual(session.session_date, self.DAY)
+        self.assertEqual(session.refresh_interval_seconds, IDLE_REFRESH_SECONDS)
+        self.assertIsNone(session.session_open_at)
+
+    def test_the_pre_market_opens_exactly_at_four(self):
+        session = resolve_session(utc(2026, 12, 1, 9, 0))  # 04:00 EST
+        self.assertIs(session.session_state, SessionState.PRE_MARKET)
+        self.assertEqual(session.session_open_at, utc(2026, 12, 1, 9, 0))
+        self.assertEqual(session.session_close_at, utc(2026, 12, 1, 14, 30))
+        self.assertEqual(session.refresh_interval_seconds, DEFAULT_REFRESH_SECONDS)
+
+    def test_one_minute_after_the_regular_close_is_post_market(self):
+        session = resolve_session(utc(2026, 12, 1, 21, 1))  # 16:01 EST
+        self.assertIs(session.session_state, SessionState.POST_MARKET)
+        self.assertEqual(session.session_date, self.DAY)
+        self.assertEqual(session.session_open_at, utc(2026, 12, 1, 21, 0))
+        self.assertEqual(session.session_close_at, utc(2026, 12, 2, 1, 0))
+
+    def test_the_post_market_ends_at_twenty_eastern(self):
+        last_minute = resolve_session(utc(2026, 12, 2, 0, 59))  # 19:59 EST
+        self.assertIs(last_minute.session_state, SessionState.POST_MARKET)
+        self.assertEqual(last_minute.session_date, self.DAY)
+        self.assertEqual(last_minute.refresh_interval_seconds,
+                         DEFAULT_REFRESH_SECONDS)
+
+        twenty = resolve_session(utc(2026, 12, 2, 1, 0))  # 20:00 EST
+        self.assertIs(twenty.session_state, SessionState.CLOSED)
+        self.assertEqual(twenty.session_date, self.DAY)
+        self.assertEqual(twenty.refresh_interval_seconds, IDLE_REFRESH_SECONDS)
+
+
+class DstWallClockTests(unittest.TestCase):
+    """The ET wall clock decides the state, never a fixed UTC offset."""
+
+    #: DST starts 2026-03-08 (Sunday): Friday 3/6 is EST (UTC-5), Monday 3/9
+    #: is EDT (UTC-4).  Both days are plain trading days (verified calendar).
+    EST_DAY = dt.date(2026, 3, 6)
+    EDT_DAY = dt.date(2026, 3, 9)
+    #: DST ends 2026-11-01 (Sunday): Friday 10/30 is EDT (UTC-4), Monday
+    #: 11/02 is EST (UTC-5).  Both plain trading days, no early close.
+    FALL_EDT_DAY = dt.date(2026, 10, 30)
+    FALL_EST_DAY = dt.date(2026, 11, 2)
+
+    def test_the_spring_forward_pair_maps_to_the_expected_utc_instants(self):
+        self.assertEqual(et_to_utc(self.EST_DAY, dt.time(9, 29)),
+                         utc(2026, 3, 6, 14, 29))
+        self.assertEqual(et_to_utc(self.EST_DAY, dt.time(9, 30)),
+                         utc(2026, 3, 6, 14, 30))
+        self.assertEqual(et_to_utc(self.EDT_DAY, dt.time(9, 29)),
+                         utc(2026, 3, 9, 13, 29))
+        self.assertEqual(et_to_utc(self.EDT_DAY, dt.time(9, 30)),
+                         utc(2026, 3, 9, 13, 30))
+
+    def test_est_side_is_pre_market_until_the_open(self):
+        before = resolve_session(utc(2026, 3, 6, 14, 29))  # 09:29 EST
+        self.assertIs(before.session_state, SessionState.PRE_MARKET)
+        self.assertEqual(before.session_date, self.EST_DAY)
+        self.assertEqual(before.session_close_at, utc(2026, 3, 6, 14, 30))
+
+        opened = resolve_session(utc(2026, 3, 6, 14, 30))  # 09:30 EST
+        self.assertIs(opened.session_state, SessionState.REGULAR_SESSION)
+        self.assertEqual(opened.session_open_at, utc(2026, 3, 6, 14, 30))
+        self.assertEqual(opened.session_close_at, utc(2026, 3, 6, 21, 0))
+
+    def test_edt_side_is_pre_market_until_the_open(self):
+        before = resolve_session(utc(2026, 3, 9, 13, 29))  # 09:29 EDT
+        self.assertIs(before.session_state, SessionState.PRE_MARKET)
+        self.assertEqual(before.session_date, self.EDT_DAY)
+        self.assertEqual(before.session_close_at, utc(2026, 3, 9, 13, 30))
+
+        opened = resolve_session(utc(2026, 3, 9, 13, 30))  # 09:30 EDT
+        self.assertIs(opened.session_state, SessionState.REGULAR_SESSION)
+        self.assertEqual(opened.session_open_at, utc(2026, 3, 9, 13, 30))
+        self.assertEqual(opened.session_close_at, utc(2026, 3, 9, 20, 0))
+
+    def test_the_same_utc_minute_is_an_hour_apart_on_the_wall_clock(self):
+        cases = [
+            # (UTC instant, ET date, ET wall clock, expected state)
+            (utc(2026, 3, 6, 13, 30), self.EST_DAY, dt.time(8, 30),
+             SessionState.PRE_MARKET),
+            (utc(2026, 3, 9, 13, 30), self.EDT_DAY, dt.time(9, 30),
+             SessionState.REGULAR_SESSION),
+            (utc(2026, 3, 6, 14, 30), self.EST_DAY, dt.time(9, 30),
+             SessionState.REGULAR_SESSION),
+            (utc(2026, 3, 9, 14, 30), self.EDT_DAY, dt.time(10, 30),
+             SessionState.REGULAR_SESSION),
+        ]
+        for instant, day, wall, expected in cases:
+            with self.subTest(instant=instant):
+                local = instant.astimezone(ET)
+                self.assertEqual(local.date(), day)
+                self.assertEqual(local.time(), wall)
+                self.assertIs(resolve_session(instant).session_state, expected)
+
+    # -- fall back (EDT -> EST, DST ends 2026-11-01) ---------------------
+    def test_the_fall_back_pair_maps_to_the_expected_utc_instants(self):
+        self.assertEqual(et_to_utc(self.FALL_EDT_DAY, dt.time(9, 29)),
+                         utc(2026, 10, 30, 13, 29))
+        self.assertEqual(et_to_utc(self.FALL_EDT_DAY, dt.time(9, 30)),
+                         utc(2026, 10, 30, 13, 30))
+        self.assertEqual(et_to_utc(self.FALL_EST_DAY, dt.time(9, 29)),
+                         utc(2026, 11, 2, 14, 29))
+        self.assertEqual(et_to_utc(self.FALL_EST_DAY, dt.time(9, 30)),
+                         utc(2026, 11, 2, 14, 30))
+
+    def test_the_edt_side_before_the_fall_back_is_pre_market_until_the_open(self):
+        before = resolve_session(utc(2026, 10, 30, 13, 29))  # 09:29 EDT
+        self.assertIs(before.session_state, SessionState.PRE_MARKET)
+        self.assertEqual(before.session_date, self.FALL_EDT_DAY)
+        self.assertEqual(before.session_close_at, utc(2026, 10, 30, 13, 30))
+
+        opened = resolve_session(utc(2026, 10, 30, 13, 30))  # 09:30 EDT
+        self.assertIs(opened.session_state, SessionState.REGULAR_SESSION)
+        self.assertEqual(opened.session_open_at, utc(2026, 10, 30, 13, 30))
+        self.assertEqual(opened.session_close_at, utc(2026, 10, 30, 20, 0))
+
+    def test_the_est_side_after_the_fall_back_is_pre_market_until_the_open(self):
+        before = resolve_session(utc(2026, 11, 2, 14, 29))  # 09:29 EST
+        self.assertIs(before.session_state, SessionState.PRE_MARKET)
+        self.assertEqual(before.session_date, self.FALL_EST_DAY)
+        self.assertEqual(before.session_close_at, utc(2026, 11, 2, 14, 30))
+
+        opened = resolve_session(utc(2026, 11, 2, 14, 30))  # 09:30 EST
+        self.assertIs(opened.session_state, SessionState.REGULAR_SESSION)
+        self.assertEqual(opened.session_open_at, utc(2026, 11, 2, 14, 30))
+        self.assertEqual(opened.session_close_at, utc(2026, 11, 2, 21, 0))
+
+    def test_the_same_utc_minute_moves_an_hour_after_the_fall_back(self):
+        cases = [
+            # (UTC instant, ET date, ET wall clock, expected state)
+            (utc(2026, 10, 30, 13, 30), self.FALL_EDT_DAY, dt.time(9, 30),
+             SessionState.REGULAR_SESSION),
+            (utc(2026, 11, 2, 13, 30), self.FALL_EST_DAY, dt.time(8, 30),
+             SessionState.PRE_MARKET),
+            (utc(2026, 10, 30, 14, 30), self.FALL_EDT_DAY, dt.time(10, 30),
+             SessionState.REGULAR_SESSION),
+            (utc(2026, 11, 2, 14, 30), self.FALL_EST_DAY, dt.time(9, 30),
+             SessionState.REGULAR_SESSION),
+        ]
+        for instant, day, wall, expected in cases:
+            with self.subTest(instant=instant):
+                local = instant.astimezone(ET)
+                self.assertEqual(local.date(), day)
+                self.assertEqual(local.time(), wall)
+                self.assertIs(resolve_session(instant).session_state, expected)
 
 
 class EarlyCloseWindowTests(unittest.TestCase):
