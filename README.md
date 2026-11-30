@@ -1,8 +1,9 @@
 # Fund Analyzer
 
 A desktop research tool for Chinese public funds (公募基金): fund and holdings
-analysis, QDII NAV estimation, point-in-time strategy backtesting, and a
-persistent report/history catalogue — all on one local SQLite database.
+analysis, QDII NAV estimation with accuracy evaluation, a multi-market
+post-market monitor, point-in-time strategy backtesting, and a persistent
+report/history catalogue — all on one local SQLite database.
 
 **Status:**
 
@@ -27,6 +28,19 @@ persistent report/history catalogue — all on one local SQLite database.
   and the single release record is
   [`docs/development/release_manifest_gstage.md`](docs/development/release_manifest_gstage.md).
   All G0–G6 batches are accepted; 1,959 tests pass (`OK`, G6 record).
+- **QDII-D1…D5 and Monitor-M1…M6 (accepted 2026-11-30, tagged
+  `qdii-monitor-20261130-closeout`)** — the QDII data-quality and extended-hours
+  monitor upgrade. QDII: same-quarter holdings revisions with real disclosure
+  dates, data-quality checks, a quality policy, accuracy evaluation against the
+  published NAV, and an asset-class policy. Monitor: market data, FX
+  contribution, a read-only GUI, snapshot persistence with historical
+  evaluation, and eight market profiles. The working database is at **schema 12**
+  (`MIGRATION_012`); the full suite is **165 modules / 2,740 tests, 0 failures,
+  0 errors, 1 skipped**. Per-batch notes are in
+  [`docs/development/qdii_d1_holdings.md`](docs/development/qdii_d1_holdings.md)
+  … [`docs/development/monitor_m6_multi_market.md`](docs/development/monitor_m6_multi_market.md),
+  and the end-to-end acceptance matrix is
+  [`docs/development/qdii_monitor_e2e_acceptance.md`](docs/development/qdii_monitor_e2e_acceptance.md).
 
 ## Introduction
 
@@ -65,8 +79,10 @@ with the data that was *actually available* at the time.
   Information Ratio, tracking error, max drawdown, AUM.
 - **Cumulative excess return** — fund versus a chosen benchmark, aligned on
   common trading days.
-- **Post-market monitor** — US pre/post-market prices of the latest top-10
-  holdings, with an explicit coverage ratio and each holding's contribution.
+- **Post-market monitor** — pre/post-market prices of the latest top-10
+  holdings across US / HK / JP markets, with an explicit coverage ratio, each
+  holding's contribution, and a snapshot store that can be scored against the
+  published NAV later.
 - **Multi-market benchmarks** — US / CN / HK indices with auto-detection.
 - **Fast, dependency-light fetching** — NAV from the `pingzhongdata` blob (one
   request), AKShare only as fallback; holdings from the fund home page first,
@@ -83,6 +99,16 @@ with the data that was *actually available* at the time.
 - **Never overwrites the official NAV** — the estimate is a separate record with
   a replayable input snapshot, later scored against the published NAV (MAE /
   RMSE / bias).
+- **Accuracy evaluation** — `python -m fa.cli --qdii-evaluation` scores stored
+  estimates against the official NAV: sample count, MAE / RMSE / bias / max
+  error / MAPE / P50–P95, coverage buckets, grouping by fund, quarter, session
+  and time bucket, and a Markdown report plus a sample CSV. A predictive claim
+  needs at least 20 samples; below that the report says so instead of claiming
+  accuracy.
+- **Asset-class policy** — every holding is classified (equity, ETF, bond ETF,
+  cash, money market, individual bond, other fund, derivative) and the policy
+  decides which return calculator applies and which reason code is reported
+  when none does. Deferred weights stay visible and are never redistributed.
 
 ### Strategy backtesting (V2.3.2)
 - **`StrategySpec`** — universe, equal / fixed / momentum weighting, rebalance
@@ -134,19 +160,28 @@ with the data that was *actually available* at the time.
 
 ### Data infrastructure
 - **Multi-market** — US / CN / HK / JP trading calendars (rule-based, with
-  hand-maintained 2023–2026 holidays), DST-aware session closes.
-- **Multi-asset** — equity, ETF, bond ETF, cash and FX return calculators.
+  hand-maintained 2023–2026 holidays), DST-aware session closes. The monitor
+  adds eight market profiles (US, HK, JP, LSE, SIX, XETRA, EPA, AMS), each with
+  its own calendar, timezone, session and currency; a venue whose calendar
+  cannot be verified is reported as `blocked` / `UNKNOWN` rather than guessed.
+- **Multi-asset** — equity, equity ETF, ETF, bond ETF, cash and FX return
+  calculators, selected by the asset-class policy.
 - **Point-in-time prices and FX** — `available_at` publication instants,
   `availability_source`, revision ledger and `prices_as_of()` / `fx_as_of()`
   queries.
 - **Pipeline** — price and FX providers write through a pipeline that fills
   availability metadata, keeps a 5-session / 12-day overlap and records
   revisions instead of silently overwriting.
-- **SQLite** — 11 schema versions of additive migrations (`MIGRATION_001`–`011`,
-  `SCHEMA_VERSION = 11`; 004 backtest runs, 005 rebalance/order events, 006 data
+- **SQLite** — 12 schema versions of additive migrations (`MIGRATION_001`–`012`,
+  `SCHEMA_VERSION = 12`; 004 backtest runs, 005 rebalance/order events, 006 data
   quality, 007 strategies, 008 data update runs, 009 strategy versions, 010
-  research experiments, 011 validation studies), one repository for every table,
-  WAL mode, migrations applied on connect.
+  research experiments, 011 validation studies, 012 holdings revisions and
+  asset mappings), one repository for every table, WAL mode, migrations applied
+  on connect.
+- **Production-database guard** — `fa/data/database/guard.py` refuses to open
+  the production database for writing unless the caller passes
+  `allow_production=True` explicitly; scripts need `--allow-production`. See
+  [`docs/development/database_safety.md`](docs/development/database_safety.md).
 
 ### GUI (V2.4, extended in Stage F)
 - Four areas in one window, a shared worker bridge and a window registry.
@@ -160,7 +195,9 @@ with the data that was *actually available* at the time.
   成本來源, 權益曲線, 資產走勢, 交易明細, 異常, 調倉事件, 訂單明細, 資料品質,
   資料預檢, 執行前檢查, 參數說明, 失敗原因.
 - Child windows: 策略管理 (list, detail, load/copy/delete) with a comparison
-  window, 報告與歷史 with a 回測比較 window, and the QDII estimate window.
+  window, 報告與歷史 with a 回測比較 window, the QDII estimate window, the
+  post-market monitor window (15 columns, sortable, coverage warning, refresh
+  back-off) and the read-only evaluation window.
 
 ## System architecture
 
@@ -419,7 +456,7 @@ cash.
 
 ## Post-market estimate
 
-`fetch_post_market_estimate()` combines US pre/post-market prices with the latest
+`fetch_post_market_estimate()` combines pre/post-market prices with the latest
 disclosed holdings:
 
 | Field | Meaning |
@@ -429,10 +466,21 @@ disclosed holdings:
 | `estimate_return` | Average change of the covered holdings (contribution / coverage) |
 | `total_weight` | Sum of the weights in the holdings file |
 | `holdings[]` | Per holding: weight, regular close, pre/post price, change %, status |
+| `snapshot_id` | Deterministic id of the stored snapshot (`mon-<fund>-<instant>-<state>`) |
+| `snapshot_saved` | Whether the snapshot was written to the cache store |
 
 The window shows coverage and contribution, so a 40 %-coverage number is never
 presented as a whole-fund estimate. A previous analysis run is required, because
 it reads `<code>_holdings_clean.csv`.
+
+Snapshots are written to `data/cache/monitor_snapshots.db` (git-ignored, its own
+`user_version`, never the production database). A failed fetch is stored as
+invalid and can never overwrite a valid snapshot. `python -m
+fa.analysis.monitor_evaluation` scores the stored snapshots against the
+published NAV (`--fund-code`, `--store`, `--db`, `--save-dir`, `--min-samples`,
+`--json`, `--markdown`). See
+[`docs/guides/monitor_usage.md`](docs/guides/monitor_usage.md) and
+[`docs/development/monitor_m5_snapshot_evaluation.md`](docs/development/monitor_m5_snapshot_evaluation.md).
 
 ## Strategy backtesting
 
@@ -552,12 +600,15 @@ fallback rather than pretending to be exact.
 ### SQLite
 
 The durable store is `data/database/fund_analyzer.db` (git-ignored; override with
-`cfg["db_path"]`). Schema version 11, additive migrations, WAL mode.
+`cfg["db_path"]`). Schema version 12, additive migrations, WAL mode. Opening it
+for writing requires an explicit `allow_production=True` (see the guard above).
 
 | Table group | Contents |
 | :--- | :--- |
 | `funds`, `assets` | Fund metadata and the asset universe |
 | `holdings_snapshots`, `holdings` | Every fetched quarter with holding/disclosure dates |
+| `holdings_snapshot_revisions`, `holdings_revision_assets` | Same-quarter revisions (v12): the per-quarter head stays in `holdings_snapshots`, history lives here |
+| `asset_symbol_mappings` | Provider symbol per asset (v12) |
 | `market_prices`, `price_revisions`, `fx_rates`, `fx_revisions`, `official_nav` | Prices, revision ledgers, FX and the official NAV series |
 | `estimation_runs`, `estimation_inputs`, `estimation_results` | One immutable row set per estimate |
 | `strategy_backtest_runs`, `_metrics`, `_trades`, `_equity` | One immutable row set per backtest |
@@ -684,8 +735,17 @@ python -m unittest discover -s tests -t .
 python -m pytest -q          # pytest.ini limits collection to tests/
 ```
 
-- **Python 3.10** — 1,959 tests, `OK` (about 600–730 s on the reference machine;
-  `python -m unittest discover -s tests -t .`).
+- **Python 3.10** — 165 modules, 2,740 tests, `OK` (0 failures, 0 errors,
+  1 skipped). Serial `python -m unittest discover -s tests -t .` takes about
+  1,400 s; `python scripts/run_tests_parallel.py --jobs 8` runs one module per
+  child process and takes about 500–650 s with identical results.
+- **Milestone and release runs must serialise the GUI modules.** Run
+  `python scripts/run_tests_parallel.py --jobs 8 --serial-modules '<comma-separated
+  list of every tests.test_gui_* module>'`; a glob is rejected, so list the 27
+  module names explicitly. Without it, Tk teardown races produce false failures
+  (`application has been destroyed`, `Tcl_AsyncDelete`). Details and the
+  PowerShell snippet that builds the list are in
+  [`docs/development/test_runner.md`](docs/development/test_runner.md).
 - Coverage of the documented core modules: **99.4 % (704/708)**, measured with
   `python scripts/coverage_core.py` (stdlib tracer, no `coverage` dependency)
   during Stage E on **2026-11-21**; the number predates the Stage F and G modules
@@ -700,13 +760,16 @@ python -m pytest -q          # pytest.ini limits collection to tests/
 Areas covered: configuration and utilities; NAV/holdings/benchmark fetching;
 indicators and risk metrics; calendars and price alignment; SQLite migrations and
 the PIT/revision queries; return calculators and portfolio valuation; QDII
-estimation end to end and its FX wiring; the backtest models, PIT access, costs,
+estimation end to end and its FX wiring; the QDII data-quality checks, quality
+policy, accuracy evaluation and asset-class policy; the post-market monitor
+(sessions, quotes, FX contribution, snapshots, historical evaluation, eight
+market profiles); the backtest models, PIT access, costs,
 engine, metrics, benchmark, runner, momentum warm-up/observations and quality; the
 application services for estimation, backtesting, reporting, strategies and
 backfill; the report renderers, performance analysis and run comparison; and the
 GUI worker, formatting, navigation, lifecycle, startup guard, backtest form,
-performance/quality/event tabs, strategy manager, comparison window and
-view-mode tests.
+performance/quality/event tabs, strategy manager, comparison window, post-market
+monitor window, evaluation window and view-mode tests.
 
 Verified second environment: Python 3.11.16 (conda) + pytest 9.2.0 — the same
 tests pass except `test_gui.py::…test_analysis_result_is_marshalled_to_main_thread`,
@@ -777,30 +840,48 @@ fund_analyzer/
 ├── fa/
 │   ├── application/            estimation · backtesting · reporting ·
 │   │                           strategies (F6) · data_backfill (pre-run and
-│   │                           gap-driven backfill)
+│   │                           gap-driven backfill) · evaluation (QDII-D4) ·
+│   │                           data_management · experiments · research_reports ·
+│   │                           strategy_runs · validation · currency_comparison ·
+│   │                           database_admin
 │   ├── analysis/               technical · risk · valuation_dates ·
 │   │                           price_alignment · nav_estimator ·
 │   │                           estimation_backtest · post_market ·
+│   │                           market_monitor · monitor_snapshot ·
+│   │                           monitor_evaluation · nav_evaluation ·
 │   │                           returns/ · valuation/
 │   ├── backtesting/            models · data_access · engine · costs ·
 │   │                           benchmark · metrics · runner · warmup (F1) ·
 │   │                           momentum_observations (F1) · quality (F3)
-│   ├── data/                   nav · holdings · qdii_holdings · aum ·
-│   │                           benchmark · asset_classifier · fund_info ·
-│   │                           qdii_market · fx · price_provider ·
-│   │                           price_pipeline · price_canonical ·
-│   │                           fx_provider · fx_pipeline ·
+│   ├── data/                   nav · holdings · holdings_service · qdii_holdings ·
+│   │                           qdii_pit · qdii_market · aum · benchmark ·
+│   │                           asset_classifier · fund_info · fx · fx_quote ·
+│   │                           fx_provider · fx_pipeline · price_provider ·
+│   │                           price_pipeline · price_canonical · providers ·
+│   │                           extended_hours_provider · intraday_provider ·
+│   │                           intraday_repository · quote_repository ·
+│   │                           quality_checks · quality_policy · ticker_mapping ·
+│   │                           provider_health · coverage · revision_reasons ·
 │   │                           estimation_storage · market ·
-│   │                           database/{connection,schema,repository}
+│   │                           database/{connection,schema,repository,guard}
+│   ├── market/                 profiles · multi_market · quotes · session
 │   ├── gui/                    app · navigation · worker · formatting ·
 │   │                           qdii_estimate · backtest_window ·
 │   │                           history_window · strategy_window (F6) ·
 │   │                           run_comparison_window (F7) ·
-│   │                           post_market · crash · launcher
-│   ├── models/                 asset · holding · market_data ·
+│   │                           post_market · evaluation_window ·
+│   │                           data_management_window · experiment_window ·
+│   │                           validation_window · bundle_verify_window ·
+│   │                           multi_run_comparison_window · research_canvas ·
+│   │                           crash · launcher
+│   ├── models/                 asset · asset_policy · holding · market_data ·
 │   │                           return_result · estimation
 │   ├── reporting/              backtest_report · estimation_report ·
-│   │                           performance (F5) · run_comparison (F7)
+│   │                           evaluation_report · performance (F5) ·
+│   │                           run_comparison (F7) · research_report ·
+│   │                           research_bundle · research_charts · research_svg ·
+│   │                           multi_comparison · currency_conversion ·
+│   │                           data_reference · chart_geometry · experiment_csv
 │   ├── utils/                  logging_setup · net · cache · dates · tickers ·
 │   │                           calendar · calendars/{base,china,us,hong_kong,japan} ·
 │   │                           coverage · data_quality
@@ -809,8 +890,9 @@ fund_analyzer/
 ├── config/backtests/           example StrategySpec files
 ├── scripts/                    analysis/acceptance/maintenance/packaging helpers
 │                               (ingest_market_data · backtest_report ·
-│                               coverage_core · build_*_package)
-├── tests/                     101 modules (test_*.py), stdlib unittest
+│                               coverage_core · run_tests_parallel ·
+│                               upgrade_production_to_schema12 · build_*_package)
+├── tests/                     165 modules (test_*.py), stdlib unittest
 ├── docs/
 │   ├── technical_specification/V2/   design documents and specifications
 │   └── development/                  roadmap, acceptance matrix, per-batch
@@ -846,6 +928,20 @@ five log files, and `python_path.txt` (optional interpreter override for
 | [`docs/development/stageE_bt_matrix.md`](docs/development/stageE_bt_matrix.md) | BT-01…BT-14 backtest evidence matrix |
 | [`docs/development/release_manifest_v2.4.0.md`](docs/development/release_manifest_v2.4.0.md) | Tag/commit, test environment, coverage, artefact verification |
 | [`docs/development/backlog.md`](docs/development/backlog.md) | Non-blocking notes for the next developer |
+| [`docs/development/qdii_d1_holdings.md`](docs/development/qdii_d1_holdings.md) | QDII-D1: same-quarter holdings revisions, disclosure dates, scope, asset mappings |
+| [`docs/development/qdii_d2_data_quality.md`](docs/development/qdii_d2_data_quality.md) | QDII-D2: data-quality checks and their reason codes |
+| [`docs/development/qdii_d3_quality_policy.md`](docs/development/qdii_d3_quality_policy.md) | QDII-D3: quality policy, grades and blocking reasons |
+| [`docs/development/qdii_d4_evaluation.md`](docs/development/qdii_d4_evaluation.md) | QDII-D4: accuracy evaluation against the published NAV |
+| [`docs/development/qdii_d5_asset_classes.md`](docs/development/qdii_d5_asset_classes.md) | QDII-D5: asset-class policy and return-calculator selection |
+| [`docs/development/monitor_m2_market_data.md`](docs/development/monitor_m2_market_data.md) | Monitor-M2: market data, quotes and provider health |
+| [`docs/development/monitor_m3_fx_contribution.md`](docs/development/monitor_m3_fx_contribution.md) | Monitor-M3: FX contribution and coverage |
+| [`docs/development/monitor_m4_gui.md`](docs/development/monitor_m4_gui.md) | Monitor-M4: the post-market monitor window |
+| [`docs/development/monitor_m5_snapshot_evaluation.md`](docs/development/monitor_m5_snapshot_evaluation.md) | Monitor-M5: snapshot store and historical evaluation |
+| [`docs/development/monitor_m6_multi_market.md`](docs/development/monitor_m6_multi_market.md) | Monitor-M6: eight market profiles, provider gating, per-market FX |
+| [`docs/development/qdii_monitor_e2e_acceptance.md`](docs/development/qdii_monitor_e2e_acceptance.md) | End-to-end acceptance matrix for the QDII and monitor scenarios |
+| [`docs/development/database_safety.md`](docs/development/database_safety.md) | Production-database guard, read-only rules and the schema-12 upgrade |
+| [`docs/development/test_runner.md`](docs/development/test_runner.md) | Parallel test runner, parity rules and the GUI serialisation requirement |
+| [`docs/development/incident_20261129_production_db_write.md`](docs/development/incident_20261129_production_db_write.md) | Incident record: an accidental write to the production database |
 | [`docs/guides/usage.md`](docs/guides/usage.md) | Entry point: GUI walkthrough and full CLI reference |
 | [`docs/guides/qdii_usage.md`](docs/guides/qdii_usage.md) | QDII usage: holdings revisions, data quality, quality policy, accuracy evaluation, asset classes |
 | [`docs/guides/monitor_usage.md`](docs/guides/monitor_usage.md) | Post-market monitor usage: sessions, quotes, FX contribution, snapshots |
