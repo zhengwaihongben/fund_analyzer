@@ -21,10 +21,10 @@
 | Q2 | 只有 Top 10，未披露權重清楚保留 | `tests/test_qdii_scope.py::test_ten_holdings_are_top10`；`tests/test_qdii_coverage_layers.py::test_layers_share_the_disclosed_weight_denominator` | unit | covered | 3.10.9／全套已跑（e15fae2） | — |
 | Q3 | estimated disclosure 不得標成 verified-safe | `tests/test_qdii_pit_strict.py::test_estimated_date_is_never_verified_safe` | unit | covered | 3.10.9／全套已跑（e15fae2） | — |
 | Q4 | 歷史 target date 只使用當時已公開季度 | `tests/test_qdii_holdings_history.py::test_snapshot_revision_as_of_respects_disclosure_dates`；`tests/test_qdii_pit_strict.py::test_strict_selection_falls_back_to_an_earlier_observed_quarter` | unit | covered | 3.10.9／全套已跑（e15fae2） | — |
-| Q5 | base price stale | `tests/test_qdii.py::test_stale_base_price_is_flagged`；`tests/test_price_fx_freshness.py::test_stale_beyond_the_threshold_uses_the_price_reason` | unit | partial | 3.10.9／全套已跑（e15fae2） | 證據存在但本輪未跑；補測位置：Python 3.10 環境重跑 QDII estimator 測試 |
-| Q6 | target price stale | `tests/test_price_fx_freshness.py`（價格序列 freshness，模組級；未逐字核對個別案例） | unit | partial | 3.10.9／全套已跑（e15fae2） | 未見 estimator-level target price stale 案例；補測：確認該持倉被排除且 coverage 下降 |
-| Q7 | base FX stale | `tests/test_price_fx_freshness.py::test_fx_uses_the_fx_reason_and_currency_key`；`tests/test_qdii.py`（FX stale，模組級） | unit | partial | 3.10.9／全套已跑（e15fae2） | 本輪未跑；補測位置：Python 3.10 環境重跑 |
-| Q8 | target FX stale | `tests/test_price_fx_freshness.py`（FX freshness，模組級）；`resolve_fx` 品質測試 | unit | partial | 3.10.9／全套已跑（e15fae2） | 未見明確命名的 target-endpoint stale estimator 整合案例；補測：estimator-level target FX stale |
+| Q5 | base price stale | `tests/test_qdii.py::test_stale_base_price_is_flagged`；`tests/test_price_fx_freshness.py::test_stale_beyond_the_threshold_uses_the_price_reason` | unit | partial | 3.10.9／全套已跑（e15fae2） | 有具名單元測試；尚無 estimator 層「base 端 stale → coverage 下降」的整合案例 |
+| Q6 | target price stale | `tests/test_qdii_estimator_stale_endpoints.py`::StaleTargetEndpointTests::test_stale_target_price_is_excluded_not_zero_return（本輪補測，`e15fae2`，經 `estimate_qdii_nav`；同類 `::test_fresh_target_price_restores_price_coverage`）| integration | covered | 3.10.9／全套已跑（e15fae2） | — |
+| Q7 | base FX stale | `tests/test_price_fx_freshness.py::test_fx_uses_the_fx_reason_and_currency_key`；`tests/test_qdii.py`（FX stale，模組級） | unit | partial | 3.10.9／全套已跑（e15fae2） | 有具名單元測試；尚無 estimator 層 base 端 FX stale 整合案例 |
+| Q8 | target FX stale | `tests/test_qdii_estimator_stale_endpoints.py`::StaleTargetEndpointTests::test_stale_target_fx_is_excluded_not_zero_return（本輪補測，`e15fae2`，經 `estimate_qdii_nav`；同類 `::test_fresh_target_fx_restores_fx_coverage`）| integration | covered | 3.10.9／全套已跑（e15fae2） | — |
 | Q9 | provider 主來源失敗、備援成功 | `fa/data/providers.py`（registry）；`docs/development/qdii_d2_data_quality.md` §2（只宣告 Yahoo）；`tests/test_provider_retry.py::test_transient_failures_are_retried_to_the_limit`（同一 provider 的 transient retry） | unit | gap | 3.10.9／全套已跑（e15fae2） | **無第二 provider failover**：D2 registry 只宣告 Yahoo；retry ≠ failover，不得記成 fallback。維持「未實作／外部能力限制」，待有第二 provider 再驗收 |
 | Q10 | provider 之間價格衝突 | `tests/test_price_conflicts.py`（overlap、signed delta、relative tolerance）；`scripts/audit_price_conflicts.py` | unit | covered | 3.10.9／全套已跑（e15fae2） | — |
 | Q11 | ticker mapping 失敗但持倉權重保留 | `tests/test_asset_mapping.py`（模組級）；`tests/test_monitor_contribution.py::test_an_unsupported_holding_keeps_its_weight`；`docs/development/qdii_d5_asset_classes.md` §3、§6 | unit | partial | 3.10.9／全套已跑（e15fae2） | 監控端（unsupported holding 保留權重）已覆蓋；**QDII estimator 專屬 mapping 失敗 → 權重保留的整合案例未見**，屬 partial |
@@ -87,7 +87,7 @@
 
 ## 5. 環境註記
 
-- 本輪環境：Python 3.10.9；無 pytest，改用 `unittest` 跑全套（結果見 §0）。
+- 本輪環境：Python 3.10.9；無 pytest，改用 `unittest` 跑全套（數字見檔頭「本次執行環境」）。
 - 第三方審查在 Python 3.13（未安裝 `akshare`）跑出 6 errors（第二輪 3 errors），全部是
   `ModuleNotFoundError: No module named 'akshare'`，發生在測試模組 import 階段，**不算產品失敗**，
   也不能推翻交付環境的 165 modules／2740 tests／0 failures／0 errors／1 skipped（`e15fae2`）。
