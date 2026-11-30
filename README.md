@@ -16,13 +16,13 @@ report/history catalogue — all on one local SQLite database.
   management, F7 run comparison, plus automatic and gap-driven data backfill.
   Each batch has its own evidence file under
   [`docs/development/v24_evidence/`](docs/development/v24_evidence/) (`F1-*.md`
-  … `F7.md`). The working database is at schema 11: F6 added `MIGRATION_007`,
-  and G4 added `MIGRATION_011`.
+  … `F7.md`). F6 added `MIGRATION_007` and G4 added `MIGRATION_011`; the
+  database has since moved to schema 12 (see the last bullet).
 - **Stage G batches (G0–G6, accepted 2026-11-28)** — G0 baseline and document
   freeze, G1 data management, G2 strategy versions and runtime snapshots, G3 the
   experiment framework, G4 walk-forward validation and significance, G5 research
   visualisation and reports, G6 research bundles and read-only hardening. The
-  working database is at schema 11; the batch status table is in
+  batch status table is in
   [`docs/technical_specification/G/README.md`](docs/technical_specification/G/README.md),
   the evidence is in [`docs/development/g_evidence/`](docs/development/g_evidence/),
   and the single release record is
@@ -748,8 +748,8 @@ python -m pytest -q          # pytest.ini limits collection to tests/
   [`docs/development/test_runner.md`](docs/development/test_runner.md).
 - Coverage of the documented core modules: **99.4 % (704/708)**, measured with
   `python scripts/coverage_core.py` (stdlib tracer, no `coverage` dependency)
-  during Stage E on **2026-11-21**; the number predates the Stage F and G modules
-  (P1 did not re-measure coverage). The per-module
+  during Stage E on **2026-11-21**; the number predates the Stage F, G, QDII and
+  monitor modules (it has not been re-measured since). The per-module
   table and the four remaining defensive lines are in
   [`docs/development/stageE_coverage.md`](docs/development/stageE_coverage.md).
 - `python -m compileall -q fa fund_analyzer.py fund_analyzer_gui.py` passes.
@@ -896,8 +896,9 @@ fund_analyzer/
 ├── docs/
 │   ├── technical_specification/V2/   design documents and specifications
 │   └── development/                  roadmap, acceptance matrix, per-batch
-│                                     evidence (v24_evidence/), review
-│                                     records, release manifest, backlog
+│                                     evidence (v24_evidence/), QDII and
+│                                     monitor batch notes, review records,
+│                                     release manifest, backlog
 ├── data/                       empty skeleton (cache, database, exports)
 ├── install.bat / install.sh · launch.vbs · requirements.txt · pytest.ini
 ```
