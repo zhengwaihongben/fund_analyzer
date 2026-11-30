@@ -1,0 +1,110 @@
+# Fund Analyzer — a short overview
+
+A local desktop tool for Chinese public funds (公募基金). It reads data from
+public sources into one SQLite database, then answers questions about a fund,
+estimates a QDII fund's missing NAV, watches overseas holdings during extended
+hours, and backtests a rule-based strategy on point-in-time data.
+
+Everything runs on your machine; there is no server and no account.
+
+## What it does
+
+### 1. Fund analysis
+- NAV history with interactive charts, zoom and a benchmark comparison.
+- Latest disclosed quarter: top-10 holdings, weights and the undisclosed share.
+- Technical indicators (SMA / BOLL / RSI / MACD, plus NAV-based proxies).
+- Risk metrics: annualised return and volatility, Sharpe, Sortino, Calmar,
+  information ratio, tracking error, max drawdown, AUM.
+- One combined HTML report per fund.
+
+### 2. QDII NAV estimation
+QDII funds publish their NAV with a one-day lag. The estimator fills that gap
+from the portfolio that is already public, the overseas closes and the FX move.
+- Every estimate reports **coverage**: a 46 %-covered estimate is labelled
+  `partial`, never `estimated`, and the uncovered weight is printed.
+- Per-holding contributions and a local / FX attribution, so you can see what
+  actually moved the number.
+- A data-quality grade and a long list of reason codes (stale price, missing FX,
+  unsupported asset class, look-ahead risk, …).
+- The official NAV is never overwritten; each run stores a replayable input
+  snapshot so it can be re-scored later.
+- **Accuracy evaluation** scores stored estimates against the published NAV
+  (MAE / RMSE / bias / MAPE / P50–P95, coverage buckets, grouping) and refuses to
+  claim predictive power on fewer than 20 samples.
+- **Asset-class policy** decides which return model applies to each holding
+  (equity, equity ETF, ETF, bond ETF, cash, money market, bond, other fund,
+  derivative) and reports the reason when none does.
+
+### 3. Post-market monitor
+While overseas markets are open, the monitor watches the fund's disclosed
+holdings and shows what the fund is doing before the Chinese NAV is published.
+- Pre- and post-market quotes across **US / HK / JP** markets.
+- Coverage ratio, weighted contribution and per-holding status, so a low-coverage
+  number is never presented as a whole-fund estimate.
+- Seven market sessions, FX contribution, and per-market freshness thresholds.
+- Snapshots are stored in a separate cache database and can later be scored
+  against the published NAV, so you can check whether the monitor was right.
+- Eight market profiles are defined; a venue whose holiday calendar cannot be
+  verified is reported as `blocked` / `UNKNOWN` instead of guessing.
+
+### 4. Strategy backtesting
+- A `StrategySpec` (JSON or the GUI form): universe, weighting, rebalance rules,
+  costs, benchmark, capital.
+- Decisions only see prices and FX that were **already published** at that
+  instant; revisions are versioned and never silently overwrite history.
+- Stored runs, performance analysis, rolling windows, run comparison and
+  Markdown reports.
+
+## The interface
+
+A Tkinter desktop window with four areas — 基金分析, QDII 估算, 策略回測,
+報告與歷史 — plus child windows for the strategy manager, run comparison, the
+post-market monitor and a read-only evaluation view. The same work is available
+from the CLI when you prefer scripts.
+
+## Quick start
+
+```bash
+pip install -r requirements.txt
+python fund_analyzer_gui.py          # GUI (or launch.vbs on Windows)
+python fund_analyzer.py 000369       # analysis from the CLI
+```
+
+Requirements: Python 3.10, Tkinter, and the packages in `requirements.txt`.
+
+## Data and safety
+
+- One local SQLite database (schema 12) holds prices, FX, holdings, estimates
+  and backtest runs; charts and Markdown reports are written under `output/`.
+- The production database is guarded: opening it for writing needs an explicit
+  `allow_production=True` (scripts need `--allow-production`), so a read-only
+  view cannot change your data.
+- Nothing is renormalised away: uncovered weights, missing prices and unsupported
+  assets are reported, never replaced by zero.
+- The monitor's snapshots live in a separate cache file, not in the main
+  database.
+
+## Limits worth knowing
+
+- Holdings are latest-quarter only, by design; older quarters are not
+  re-downloaded.
+- Adjusted close is used as the price proxy; fees and taxes are not modelled.
+- Some venues have no verifiable holiday calendar in this project, so the
+  monitor marks them `blocked` rather than pretending to be exact.
+- Estimated and official NAV are kept strictly apart, and pre/post-market prices
+  are never treated as a closing price.
+
+## Documentation
+
+| Document | Purpose |
+| :--- | :--- |
+| [`README.md`](README.md) | Full reference: architecture, every module, configuration |
+| [`docs/guides/usage.md`](docs/guides/usage.md) | GUI walkthrough and CLI reference |
+| [`docs/guides/qdii_usage.md`](docs/guides/qdii_usage.md) | QDII estimation, data quality, evaluation, asset classes |
+| [`docs/guides/monitor_usage.md`](docs/guides/monitor_usage.md) | Post-market monitor usage |
+| [`BACKTEST_GUIDE.md`](BACKTEST_GUIDE.md) | Backtest manual: parameters, data needs, common errors |
+
+## Disclaimer
+
+For research and personal analysis only. Nothing here is investment advice, and
+estimates are estimates — the published NAV remains the only official number.
