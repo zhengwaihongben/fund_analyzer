@@ -50,6 +50,7 @@
 | [stageE_coverage.md](../development/stageE_coverage.md)、[stageE_bt_matrix.md](../development/stageE_bt_matrix.md)、[stageE_real_smoke.md](../development/stageE_real_smoke.md)、[stageE_retention_audit.md](../development/stageE_retention_audit.md)、[stageE_synthetic_acceptance.md](../development/stageE_synthetic_acceptance.md)、[stageE_working_db_audit.md](../development/stageE_working_db_audit.md) | Stage E 的覆蓋率、驗收矩陣、真實 smoke、留存與資料庫審計 |
 | [backtest_auto_backfill.md](../development/backtest_auto_backfill.md) | 回測前硬性擋下、補齊資料與回測後依缺口補齊 |
 | [backtest_data_coverage_fixes.md](../development/backtest_data_coverage_fixes.md) | 基準訊息三態、資料覆蓋檢查與異常摘要 |
+| [data_freshness.md](../development/data_freshness.md) | Phase H：新鮮度狀態與政策、refresh gate/store、provider chain、摘要、CLI 與 GUI 報告 |
 | [review_records/](../development/review_records/) | 各批次交付包的 SHA-256、README 與 F1-3C 的完整 diff |
 | [v24_acceptance_matrix.md](../development/v24_acceptance_matrix.md) | V2.4 驗收矩陣（各階段逐項狀態） |
 

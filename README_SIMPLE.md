@@ -55,11 +55,26 @@ holdings and shows what the fund is doing before the Chinese NAV is published.
 - Stored runs, performance analysis, rolling windows, run comparison and
   Markdown reports.
 
+### 5. Data freshness
+Every price, FX rate and NAV has a publication instant, so the tool can say
+whether what it holds is fresh, delayed, stale or simply not expected yet.
+- Seven states (`fresh` / `delayed` / `stale` / `missing` / `unavailable` /
+  `blocked` / `not_expected`) decided from the expected publication time, with a
+  policy table for five data types across eight markets.
+- Before an estimate, the refresh gate decides what to download, downloads each
+  market once, re-reads and withholds a holding whose refresh failed instead of
+  valuing it on stale data; data is only ever appended.
+- The append-only refresh store records every item, the provider used and any
+  fallback (schema 13; the production database is still schema 12).
+- `python fund_analyzer.py <fund> --freshness-report` prints a read-only report;
+  the 資料管理 window's fifth tab shows the same rows plus provider health.
+
 ## The interface
 
 A Tkinter desktop window with four areas — 基金分析, QDII 估算, 策略回測,
 報告與歷史 — plus child windows for the strategy manager, run comparison, the
-post-market monitor and a read-only evaluation view. The same work is available
+post-market monitor, a read-only evaluation view and the five-tab 資料管理 window
+(coverage, gaps, update, history and 新鮮度). The same work is available
 from the CLI when you prefer scripts.
 
 ## Quick start
@@ -74,8 +89,10 @@ Requirements: Python 3.10, Tkinter, and the packages in `requirements.txt`.
 
 ## Data and safety
 
-- One local SQLite database (schema 12) holds prices, FX, holdings, estimates
-  and backtest runs; charts and Markdown reports are written under `output/`.
+- One local SQLite database (schema 13 in code; the production file is still
+  schema 12 until the separate upgrade) holds prices, FX, holdings, estimates,
+  refresh history and backtest runs; charts and Markdown reports are written
+  under `output/`.
 - The production database is guarded: opening it for writing needs an explicit
   `allow_production=True` (scripts need `--allow-production`), so a read-only
   view cannot change your data.
@@ -102,6 +119,7 @@ Requirements: Python 3.10, Tkinter, and the packages in `requirements.txt`.
 | [`docs/guides/usage.md`](docs/guides/usage.md) | GUI walkthrough and CLI reference |
 | [`docs/guides/qdii_usage.md`](docs/guides/qdii_usage.md) | QDII estimation, data quality, evaluation, asset classes |
 | [`docs/guides/monitor_usage.md`](docs/guides/monitor_usage.md) | Post-market monitor usage |
+| [`docs/development/data_freshness.md`](docs/development/data_freshness.md) | Data freshness: states, refresh gate/store, provider chain, CLI and GUI report |
 | [`BACKTEST_GUIDE.md`](BACKTEST_GUIDE.md) | Backtest manual: parameters, data needs, common errors |
 
 ## Disclaimer

@@ -41,6 +41,15 @@ report/history catalogue — all on one local SQLite database.
   … [`docs/development/monitor_m6_multi_market.md`](docs/development/monitor_m6_multi_market.md),
   and the end-to-end acceptance matrix is
   [`docs/development/qdii_monitor_e2e_acceptance.md`](docs/development/qdii_monitor_e2e_acceptance.md).
+- **Phase H (data freshness, delivered 2026-12-02)** — H1–H6 add a freshness
+  state machine and policy table, a refresh coordinator, the estimation-time
+  refresh gate, the append-only refresh store (`schema 13`), provider contracts
+  with a fallback chain and refresh summaries, and a read-only freshness report
+  (CLI + the 資料管理 window's fifth tab). The code head is **schema 13**
+  (`MIGRATION_013`); the production database is still **schema 12** and is
+  upgraded in a separate batch. The full suite is
+  **180 modules / 2,979 tests, 0 failures, 0 errors, 1 skipped**; per-batch notes
+  are in [`docs/development/data_freshness.md`](docs/development/data_freshness.md).
 
 ## Introduction
 
@@ -158,6 +167,28 @@ with the data that was *actually available* at the time.
   coverage in that run is below 95 %, so a good dataset is not re-downloaded.
   Neither button ever runs the backtest automatically.
 
+### Data freshness (Phase H)
+- **Seven states, one policy table** — `fresh` / `delayed` / `stale` / `missing` /
+  `unavailable` / `blocked` / `not_expected`, decided from the publication
+  instant (`expected_available_at`) rather than from the wall clock alone; the
+  40-entry policy table covers five data types across eight markets.
+- **Refresh, don't guess** — the estimation path reads stored data, asks the gate
+  what to refresh, downloads once per `(data_type, market, session)`, re-reads
+  and withholds a ticker whose refresh failed instead of valuing it on stale
+  data. Data is only ever appended through the price/FX pipelines.
+- **Append-only refresh store** — `refresh_items`, `provider_health` and
+  `freshness_policy_versions` (schema 13) record what was fetched, from which
+  provider, and whether a fallback was used; update/delete are blocked by
+  triggers.
+- **Provider contract and fallback** — `provider_protocol` / `provider_adapters`
+  / `provider_chain` define the 15-field response, validate freshness, basis and
+  availability, fall back to the next compatible provider, and project the result
+  back to the legacy fetchers; `refresh_summary` turns outcomes into one run.
+- **Read-only report** — `--freshness-report [--freshness-output DIR]` renders
+  assets, markets, refresh history and provider health; the GUI's 資料管理 window
+  has a fifth tab 新鮮度 with the same rows plus a health panel. Neither path
+  writes.
+
 ### Data infrastructure
 - **Multi-market** — US / CN / HK / JP trading calendars (rule-based, with
   hand-maintained 2023–2026 holidays), DST-aware session closes. The monitor
@@ -172,19 +203,24 @@ with the data that was *actually available* at the time.
 - **Pipeline** — price and FX providers write through a pipeline that fills
   availability metadata, keeps a 5-session / 12-day overlap and records
   revisions instead of silently overwriting.
-- **SQLite** — 12 schema versions of additive migrations (`MIGRATION_001`–`012`,
-  `SCHEMA_VERSION = 12`; 004 backtest runs, 005 rebalance/order events, 006 data
+- **SQLite** — 13 schema versions of additive migrations (`MIGRATION_001`–`013`,
+  `SCHEMA_VERSION = 13`; 004 backtest runs, 005 rebalance/order events, 006 data
   quality, 007 strategies, 008 data update runs, 009 strategy versions, 010
   research experiments, 011 validation studies, 012 holdings revisions and
-  asset mappings), one repository for every table, WAL mode, migrations applied
-  on connect.
+  asset mappings, 013 refresh items/provider health/policy versions plus two
+  `data_update_runs` columns), one repository for every table, WAL mode,
+  migrations applied on connect. **The production database is still schema 12**;
+  upgrading it is a separate, rehearsed batch (`scripts/upgrade_production_to_schema12.py`
+  documents the v11→v12 procedure).
 - **Production-database guard** — `fa/data/database/guard.py` refuses to open
   the production database for writing unless the caller passes
   `allow_production=True` explicitly; scripts need `--allow-production`. See
   [`docs/development/database_safety.md`](docs/development/database_safety.md).
 
 ### GUI (V2.4, extended in Stage F)
-- Four areas in one window, a shared worker bridge and a window registry.
+- Four areas in the main window, a shared worker bridge and a window registry;
+  the 資料管理 child window adds a fifth tab, 新鮮度 (freshness report plus a
+  provider-health panel).
 - Long tasks (analysis, estimate, backtest, history query, export, backfill) run
   off the Tk main thread and report back through a queue.
 - Formatting helpers keep numbers/dates consistent and never print `0` for a
@@ -314,7 +350,8 @@ to `launch_stdout.log`.
 
 Start the GUI with `python fund_analyzer_gui.py` (or `launch.vbs`); the CLI is
 `python fund_analyzer.py <fund_code> [options]`. A walkthrough of the four areas,
-the full CLI option table and the estimation-scoring flow are in
+the full CLI option table, the estimation-scoring flow and the read-only
+`--freshness-report [--freshness-output DIR]` report are in
 [`docs/guides/usage.md`](docs/guides/usage.md).
 
 ## Fund analysis
@@ -735,7 +772,7 @@ python -m unittest discover -s tests -t .
 python -m pytest -q          # pytest.ini limits collection to tests/
 ```
 
-- **Python 3.10** — 165 modules, 2,740 tests, `OK` (0 failures, 0 errors,
+- **Python 3.10** — 180 modules, 2,979 tests, `OK` (0 failures, 0 errors,
   1 skipped). Serial `python -m unittest discover -s tests -t .` takes about
   1,400 s; `python scripts/run_tests_parallel.py --jobs 8` runs one module per
   child process and takes about 500–650 s with identical results.
@@ -769,7 +806,8 @@ application services for estimation, backtesting, reporting, strategies and
 backfill; the report renderers, performance analysis and run comparison; and the
 GUI worker, formatting, navigation, lifecycle, startup guard, backtest form,
 performance/quality/event tabs, strategy manager, comparison window, post-market
-monitor window, evaluation window and view-mode tests.
+monitor window, evaluation window, data freshness (state machine, gate, store,
+provider chain, summaries, CLI report, fifth GUI tab) and view-mode tests.
 
 Verified second environment: Python 3.11.16 (conda) + pytest 9.2.0 — the same
 tests pass except `test_gui.py::…test_analysis_result_is_marshalled_to_main_thread`,
@@ -843,7 +881,7 @@ fund_analyzer/
 │   │                           gap-driven backfill) · evaluation (QDII-D4) ·
 │   │                           data_management · experiments · research_reports ·
 │   │                           strategy_runs · validation · currency_comparison ·
-│   │                           database_admin
+│   │                           freshness_report (H6) · database_admin
 │   ├── analysis/               technical · risk · valuation_dates ·
 │   │                           price_alignment · nav_estimator ·
 │   │                           estimation_backtest · post_market ·
@@ -862,6 +900,11 @@ fund_analyzer/
 │   │                           intraday_repository · quote_repository ·
 │   │                           quality_checks · quality_policy · ticker_mapping ·
 │   │                           provider_health · coverage · revision_reasons ·
+│   │                           freshness (H1) · refresh_coordinator (H2) ·
+│   │                           refresh_gate (H3) · market_refresh (H3) ·
+│   │                           provider_protocol (H5) · provider_adapters (H5) ·
+│   │                           provider_chain (H5) · refresh_summary (H5) ·
+│   │                           refresh_store (H4) ·
 │   │                           estimation_storage · market ·
 │   │                           database/{connection,schema,repository,guard}
 │   ├── market/                 profiles · multi_market · quotes · session
@@ -892,7 +935,7 @@ fund_analyzer/
 │                               (ingest_market_data · backtest_report ·
 │                               coverage_core · run_tests_parallel ·
 │                               upgrade_production_to_schema12 · build_*_package)
-├── tests/                     165 modules (test_*.py), stdlib unittest
+├── tests/                     180 modules (test_*.py), stdlib unittest
 ├── docs/
 │   ├── technical_specification/V2/   design documents and specifications
 │   └── development/                  roadmap, acceptance matrix, per-batch
@@ -942,6 +985,7 @@ five log files, and `python_path.txt` (optional interpreter override for
 | [`docs/development/qdii_monitor_e2e_acceptance.md`](docs/development/qdii_monitor_e2e_acceptance.md) | End-to-end acceptance matrix for the QDII and monitor scenarios |
 | [`docs/development/database_safety.md`](docs/development/database_safety.md) | Production-database guard, read-only rules and the schema-12 upgrade |
 | [`docs/development/test_runner.md`](docs/development/test_runner.md) | Parallel test runner, parity rules and the GUI serialisation requirement |
+| [`docs/development/data_freshness.md`](docs/development/data_freshness.md) | Phase H: freshness states and policy, refresh gate/store, provider chain, CLI and GUI report |
 | [`docs/development/incident_20261129_production_db_write.md`](docs/development/incident_20261129_production_db_write.md) | Incident record: an accidental write to the production database |
 | [`docs/guides/usage.md`](docs/guides/usage.md) | Entry point: GUI walkthrough and full CLI reference |
 | [`docs/guides/qdii_usage.md`](docs/guides/qdii_usage.md) | QDII usage: holdings revisions, data quality, quality policy, accuracy evaluation, asset classes |

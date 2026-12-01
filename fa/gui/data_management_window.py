@@ -614,14 +614,20 @@ class DataManagementWindow(tk.Toplevel):
             return
         self._fill(self.history_tree, log_rows(payload))
 
-    def refresh_freshness(self) -> None:
-        """Load the H6 read model once (guarded by the shared ``_pending`` flag)."""
+    def refresh_freshness(self) -> bool:
+        """Load the H6 read model once (guarded by the shared ``_pending`` flag).
+
+        Returns ``True`` when a job was submitted and ``False`` when the window
+        is closed or another job is still running, so a caller (and a test) can
+        tell "already refreshing" apart from "refreshed".
+        """
         if self.closed or self._pending:
-            return
+            return False
         self.status_var.set("讀取資料新鮮度…")
         self._submit(
             _freshness_job, self.repository_path, "", on_result=self._on_freshness
         )
+        return True
 
     def _on_freshness(self, ok, payload) -> None:
         if self.closed:

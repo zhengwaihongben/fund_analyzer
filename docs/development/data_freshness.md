@@ -414,7 +414,7 @@ reason code（例如 `stale:missed-update`、`calendar-unverified:SIX`）。
 | S14 | 資料庫損毀／不存在 | CLI 回 exit 2（不拋 traceback） |
 | S15 | 歷史重放 | 0 次下載、read model 與重放前完全相同 |
 
-對應測試：`tests/test_freshness_report.py`（12 個 method）與
+對應測試：`tests/test_freshness_report.py`（17 個 method）與
 `tests/test_freshness_scenarios.py`（恰 15 個 method，時鐘由測試注入，零網路、
 零 `sleep`、零 skip）。
 

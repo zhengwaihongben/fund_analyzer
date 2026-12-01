@@ -145,7 +145,10 @@ class RefreshSummary:
     provider_summary: dict[str, dict[str, int]] = dataclasses.field(default_factory=dict)
     fallback_summary: dict[str, Any] = dataclasses.field(default_factory=dict)
     revision_summary: dict[str, int] = dataclasses.field(default_factory=dict)
-    errors: tuple[str, ...] = ()
+    #: Distinct failure reasons in first-seen order.  A list on both paths:
+    #: ``build_summary()`` keeps the helper's list and ``load_summary()``
+    #: rebuilds it the same way, so the two agree key by key (H5c-F1).
+    errors: list[str] = dataclasses.field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -228,7 +231,7 @@ def build_summary(
         provider_summary=_provider_summary_from_items(items),
         fallback_summary=_fallback_summary_from_items(items),
         revision_summary=_revision_summary_from_items(items),
-        errors=tuple(_errors_from_items(items)),
+        errors=_errors_from_items(items),
     )
 
 
