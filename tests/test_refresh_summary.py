@@ -55,6 +55,22 @@ class SummaryTests(unittest.TestCase):
         self.assertTrue(summary.errors)
         self.assertEqual(summary.provider_summary["rawco"]["skipped"], 1)
 
+    def test_build_errors_are_a_list(self):
+        summary = summary_module.build_summary(
+            [outcome("MSFT", "failed", provider="alpha",
+                     attempts=(attempt("alpha", "failed", "http"),),
+                     reasons=("all-failed",), error_kind="http")],
+            run_id="run-1")
+        self.assertIsInstance(summary.errors, list)
+        self.assertEqual(summary.errors, ["http:all-failed"])
+        self.assertIsInstance(summary.to_dict()["errors"], list)
+
+    def test_build_errors_are_an_empty_list_without_failures(self):
+        summary = summary_module.build_summary([outcome()], run_id="run-1")
+        self.assertIsInstance(summary.errors, list)
+        self.assertEqual(summary.errors, [])
+        self.assertIsInstance(summary.to_dict()["errors"], list)
+
     def test_run_status_partial_and_failed(self):
         partial = summary_module.build_summary([outcome(), outcome("X", "failed")],
                                                run_id="r")
@@ -149,6 +165,7 @@ class PersistenceTests(unittest.TestCase):
                          {"assets_with_previous": 1, "assets_with_new": 1,
                           "changed": 1})
         self.assertEqual(loaded["errors"], ["http:all-failed"])
+        self.assertIsInstance(loaded["errors"], list)
 
     def test_build_and_load_agree_on_every_summary_key(self):
         fresh = outcome()

@@ -339,6 +339,8 @@ H5 把「來源」變成可替換的契約，並在失敗時明確說失敗，�
   有成功也有失敗 → `partial`；只有失敗 → `failed`；否則 `completed`。
   `persist_summary()` 寫入 run 與 items 後回傳**資料庫實際的** `update_id`，
   `load_summary()` 可再讀回來。
+* `build_summary()` 與 `load_summary()` 兩條路徑的 `errors` 都是 `list[str]`
+  （保序去重），型別有回歸測試釘住（H7-F1）。
 
 ### 11.5 已知限制
 
