@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -20,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from fa.application import database_admin as database_admin_module  # noqa: E402
+from fa.data.database import connection as connection_module  # noqa: E402
 from fa.data.database import guard as guard_module  # noqa: E402
 from fa.data.database.connection import (  # noqa: E402
     MIGRATION_COLUMNS,
@@ -51,7 +54,7 @@ def _make_schema11(path: Path) -> str:
         conn.row_factory = sqlite3.Row
         _current_version(conn)  # creates schema_version
         for version, sql in MIGRATIONS:
-            if version > SCHEMA_VERSION - 1:
+            if version > 11:  # fixture must stay schema 11
                 break
             _apply_columns(conn, MIGRATION_COLUMNS.get(version, {}))
             for statement in _split_statements(sql):
@@ -82,6 +85,27 @@ def _make_schema11(path: Path) -> str:
     finally:
         conn.close()
     return _sha256(path)
+
+
+def _pin_head_at_schema12() -> list:
+    """Temporarily pin the in-process head at schema 12 (H4-E.1).
+
+    Migration 013 raises ``SCHEMA_VERSION`` to 13, but this module exercises the
+    historical v11 → v12 tool whose ``TARGET_SCHEMA`` is 12 and whose ``V1``
+    check demands ``schema_version = [1 .. 12]``.  For the duration of one test
+    the registered migrations are trimmed to ``<= 12`` and the version constant
+    the connection layer compares against is set to 12, so the upgrade still
+    rehearses the real v11 → v12 path.  The patchers are started by ``setUp`` and
+    stopped by ``addCleanup``; ``test_the_global_head_is_still_schema_13`` proves
+    that nothing leaks into other modules.
+    """
+    trimmed = tuple((version, sql) for version, sql in MIGRATIONS if version <= 12)
+    return [
+        mock.patch.object(connection_module, "MIGRATIONS", trimmed),
+        mock.patch.object(connection_module, "SCHEMA_VERSION", 12),
+        mock.patch.object(database_admin_module, "MIGRATIONS", trimmed),
+        mock.patch.object(database_admin_module, "SCHEMA_VERSION", 12),
+    ]
 
 
 class _Case(unittest.TestCase):
@@ -116,6 +140,16 @@ class _Case(unittest.TestCase):
         return groups[-1]
 
 
+class _Schema12HeadTests(_Case):
+    """Base for tests that run the v11 → v12 upgrade itself."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        for patcher in _pin_head_at_schema12():
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+
 class DryRunTests(_Case):
     def test_dry_run_reports_plan_without_touching_the_file(self) -> None:
         before = _sha256(self.database)
@@ -128,7 +162,7 @@ class VerifyOnlyTests(_Case):
         self.assertEqual(self._run("--database", str(self.database), "--verify-only"), 1)
 
 
-class UpgradeTests(_Case):
+class UpgradeTests(_Schema12HeadTests):
     def test_upgrade_writes_report_and_passes_verify_only(self) -> None:
         self.assertEqual(self._upgrade(), 0)
         report = json.loads((self._backup_dir() / "upgrade_report.json").read_text("utf-8"))
@@ -148,7 +182,7 @@ class UpgradeTests(_Case):
         self.assertIs(report["identical_except_wallclock"], True)
 
 
-class RestoreTests(_Case):
+class RestoreTests(_Schema12HeadTests):
     def test_restore_round_trip_returns_to_the_source_bytes(self) -> None:
         upgraded = _sha256(self.database) if self._upgrade() == 0 else ""
         self.assertNotEqual(upgraded, self.source_sha)
@@ -181,6 +215,23 @@ class RehearsalFailureTests(_Case):
         groups = list(self.backups.glob("schema12_*"))
         self.assertTrue(groups)  # the backup is taken before the rehearsal
         self.assertFalse((groups[0] / "upgrade_report.json").exists())
+
+
+class GlobalHeadTests(unittest.TestCase):
+    """H4-E.1: the schema-12 pin must not leak out of the tests above."""
+
+    def test_the_global_head_is_still_schema_13(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="s12_head_"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(connection_module.SCHEMA_VERSION, 13)
+        self.assertEqual(database_admin_module.SCHEMA_VERSION, 13)
+        self.assertEqual(max(version for version, _sql in MIGRATIONS), 13)
+        conn = connection_module.connect(tmp / "fresh.db")
+        try:
+            self.assertEqual(connection_module.schema_version(conn), SCHEMA_VERSION)
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

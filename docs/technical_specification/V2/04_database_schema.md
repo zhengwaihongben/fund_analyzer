@@ -42,10 +42,13 @@ official_nav (standalone, keyed by fund_code+nav_date)
 | `version` | INTEGER PK | migration id |
 | `applied_at` | TEXT | ISO timestamp |
 
-Current value: `SCHEMA_VERSION = 12` (`fa/data/database/schema.py:17`).
-Migration 012 adds the QDII holdings revision tables and the provenance /
-coverage columns described in §4.5; the production database was upgraded to 12
-on 2026-11-30 by `scripts/upgrade_production_to_schema12.py`.
+Current value: `SCHEMA_VERSION = 13` (`fa/data/database/schema.py`). Migration 012
+added the QDII holdings revision tables and the provenance / coverage columns
+described in §4.5; the production database was upgraded to 12 on 2026-11-30 by
+`scripts/upgrade_production_to_schema12.py`. Migration 013 (§4.6) adds the
+refresh store; **the production database is still schema 12** — upgrading it is
+a separate, reviewed batch (backup → rehearsal → restore path), not part of the
+code delivery.
 
 ### 3.2 `funds`
 
@@ -326,6 +329,38 @@ before upgrading an old database, and verifies `PRAGMA integrity_check` and
 `DatabaseError("資料庫遷移後完整性檢查失敗: …")`. Read-only connections keep
 refusing an old schema instead of migrating it. Full design and acceptance
 evidence: `docs/development/qdii_d1_holdings.md`.
+
+### 4.6 Version 13 (Phase H4 — refresh store)
+
+`SCHEMA_VERSION = 13`. Append-only migration `MIGRATION_013` adds three tables
+and four indexes, plus two nullable columns on the existing `data_update_runs`:
+
+| Table | Purpose | Key columns |
+|-------|---------|-------------|
+| `refresh_items` | one row per asset per refresh run | `update_id` (FK → `data_update_runs`, `ON DELETE CASCADE`), `seq`, `asset_id`, `data_type`, `market`, `provider`, `previous_revision_id`, `new_revision_id`, `status`, `failure_reason`, `attempts`, `assessed_state`, `requested_at`, `completed_at`; PK `(update_id, seq)` |
+| `provider_health` | latest known state per provider/kind | `provider`, `kind`, `health_state`, `consecutive_failures`, `last_success_at`, `last_failure_at`, `last_error_code`, `detail`, `updated_at`; PK `(provider, kind)` |
+| `freshness_policy_versions` | immutable policy snapshots | `policy_id`, `version`, `data_type`, `market`, `content_hash`, `configuration`, `created_at`; PK `(policy_id, version, market)` |
+
+`data_update_runs` gains `trigger_source TEXT` and `policy_version TEXT` (both
+nullable, so every pre-13 row keeps its meaning). The refresh header reuses
+`data_update_runs` with `kind = 'refresh'` instead of inventing a parallel table;
+`refresh_items` hangs off it by `update_id`.
+
+Append-only guard rails are **not** in the migration SQL: the migration runner
+splits statements on `;`, which would cut a `BEGIN … END` trigger body in half.
+`fa/data/refresh_store.py` installs them lazily via
+`APPEND_ONLY_TRIGGERS` / `ensure_append_only_triggers()`
+(`trg_refresh_items_no_update`, `trg_refresh_items_no_delete`, both raising
+`refresh_items is append-only`). `purge_refresh_history()` is the single
+exception: it drops both triggers, deletes only `kind = 'refresh'` headers older
+than the retention window (default 180 days) plus their items, rebuilds the
+triggers and commits in one transaction — price batches are untouched.
+
+Migration 13 does **not** touch the production database in this batch; opening a
+writable connection with an old file upgrades it as usual, while read-only
+connections keep refusing an old schema. Full design and acceptance evidence:
+`docs/development/data_freshness.md` §10 and
+`specs/DATA_FRESHNESS_h4_schema_spec.md`.
 
 ## 5. Repository API (`fa/data/database/repository.py`)
 

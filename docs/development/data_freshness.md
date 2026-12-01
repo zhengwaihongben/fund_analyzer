@@ -196,3 +196,64 @@ H1／H2 只提供「判斷」與「執行」的零件，H3 把它們接進 `esti
   quality。
 * **H4**：把 `RefreshRun` 落庫（新表，需 schema 13），讓 GUI 能顯示「上次刷新
   何時、為什麼」。
+
+## 10. H4：refresh store（schema 13，已實作）
+
+H4 把「這次刷新做了什麼、為什麼做、失敗在哪裡」寫進資料庫。**正式庫仍是 schema
+12**：本批只交付程式與 migration，升級正式庫是另一個批次（備份 → 預演 → 還原），
+不隨程式上線。
+
+### 10.1 三張表（migration 013）
+
+| 表 | 一列代表什麼 | 主鍵 |
+|----|--------------|------|
+| `refresh_items` | 一次刷新中、某一檔資產的結果（狀態、嘗試次數、前後 revision） | `(update_id, seq)` |
+| `provider_health` | 每個 provider × kind 的最新健康狀態 | `(provider, kind)` |
+| `freshness_policy_versions` | 政策快照（內容雜湊＋完整 JSON），可回答「當時用哪版政策」 | `(policy_id, version, market)` |
+
+刷新表頭沿用既有的 `data_update_runs`（`kind = 'refresh'`），只補兩個 nullable
+欄位 `trigger_source`／`policy_version`；`refresh_items.update_id` 是它的外鍵
+（`ON DELETE CASCADE`）。既有價格批次因此完全不受影響。
+
+### 10.2 append-only 與 purge
+
+`refresh_items` 只能新增：`refresh_store.ensure_append_only_triggers()` 會安裝
+`trg_refresh_items_no_update`／`trg_refresh_items_no_delete`，任何 UPDATE／DELETE
+都會被 SQLite 以 `refresh_items is append-only` 拒絕。trigger **不放在
+migration SQL 裡**，因為 runner 以 `;` 切語句會切壞 `BEGIN … END`。
+
+唯一例外是 `purge_refresh_history(conn, now=…, retention_days=180)`：它先移除
+兩個 trigger、只刪 `kind = 'refresh'` 且 `requested_at` 早於保留期的表頭與其
+items（價格批次不動），再重建 trigger，全程在同一個交易裡。
+
+### 10.3 API（`fa/data/refresh_store.py`）
+
+* `record_refresh_run(conn, fund_code=…, trigger_source=…, policy_version=…,
+  requested_at=…, status=…, requested_count=…)` → `update_id`
+* `record_refresh_items(conn, run_id=…, items=[…])` → 寫入列數（`seq` 自動接續）
+* `upsert_provider_health(conn, provider=…, kind=…, health_state=…,
+  consecutive_failures=…, last_success_at=…, last_failure_at=…,
+  last_error_code=…, last_error=…)`
+* `record_policy_version(conn, policy_id=…, version=…, data_type=…, market=…,
+  configuration=…)` → `content_hash`（同一份 JSON 重放不會產生新列）
+* `load_refresh_history(conn, limit=…)` → 新到舊的 `RefreshRunRecord`（舊庫沒有
+  這三張表時回空 tuple，不拋）
+* `purge_refresh_history(conn, now=…, retention_days=180)` → 刪除列數
+
+store 只做「寫入與查詢」，不碰行情表、不建立 `Repository`、不決定要不要刷新；
+決策仍由 `refresh_gate` 與 `refresh_coordinator` 負責。
+
+### 10.4 與前面章節的關係
+
+* H3 的 `record["refresh"]` 是「這次估算的記憶體證據」；H4 是它的持久化形狀，
+  兩者欄位語義一致（`trigger_source` 對應觸發來源、`items` 對應逐筆結果）。
+* 失敗原因字串沿用既有詞彙（`provider-error:`、`provider-unavailable`、
+  `not_expected:no-session` 等），不新增 blocking code（H-H）。
+* `policy_version` 指向 `freshness_policy_versions.version`，用來回答「這筆判定
+  是用哪一版政策算的」。
+
+### 10.5 測試
+
+`tests/test_migration_013.py`（migration 形狀、舊庫升級保留資料、冪等）與
+`tests/test_refresh_store.py`（append-only、upsert、政策雜湊、歷史查詢、purge、
+舊庫相容）皆為純 unittest，全部在 `%TEMP%` 的複本上跑，開發過程不開啟正式庫。

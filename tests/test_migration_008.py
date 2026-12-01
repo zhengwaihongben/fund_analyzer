@@ -151,7 +151,7 @@ class Migration008OnBaselineTests(unittest.TestCase):
         _upgrade_to(self.path, 8)
         self.assertEqual(self.before_version, 7)
         self.assertEqual(_version(self.path), 8)
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
 
     def test_only_the_documented_table_and_columns_appear(self) -> None:
         self.assertNotIn("data_update_runs", _tables(self.path))
@@ -179,7 +179,7 @@ class Migration008OnBaselineTests(unittest.TestCase):
     def test_migration_is_registered(self) -> None:
         registered = dict(MIGRATIONS)
         self.assertIs(registered[8], MIGRATION_008)
-        self.assertEqual(max(registered), 12)
+        self.assertEqual(max(registered), 13)
 
     def test_sql_only_creates(self) -> None:
         upper = MIGRATION_008.upper()

@@ -14,7 +14,7 @@ run inside the same transaction as the SQL body.
 from __future__ import annotations
 
 #: Current schema version, i.e. the highest applied migration.
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 MIGRATION_001 = """
 CREATE TABLE IF NOT EXISTS funds (
@@ -710,6 +710,73 @@ UPDATE estimation_runs
  WHERE holdings_pit_status = 'unknown';
 """
 
+#: v13 — Phase H4: refresh run/item records, provider health and freshness
+#: policy snapshots.  The refresh header itself stays in ``data_update_runs``
+#: (kind='refresh'); only the two metadata columns are added.  Append-only
+#: triggers are deliberately **not** part of this migration: the migration
+#: runner splits on ``;`` and would cut a ``BEGIN … END`` trigger in half, so
+#: ``fa/data/refresh_store.py`` owns them (see H4-B).
+MIGRATION_013_COLUMNS: dict[str, dict[str, str]] = {
+    "data_update_runs": {
+        "trigger_source": "TEXT",
+        "policy_version": "TEXT",
+    },
+}
+
+MIGRATION_013 = """
+CREATE TABLE IF NOT EXISTS refresh_items (
+    update_id              TEXT NOT NULL REFERENCES data_update_runs(update_id)
+                           ON DELETE CASCADE,
+    seq                    INTEGER NOT NULL,
+    asset_id               TEXT NOT NULL,
+    data_type              TEXT NOT NULL,
+    market                 TEXT,
+    provider               TEXT,
+    previous_revision_id   TEXT,
+    new_revision_id        TEXT,
+    status                 TEXT NOT NULL,
+    failure_reason         TEXT,
+    attempts               INTEGER NOT NULL DEFAULT 0,
+    assessed_state         TEXT,
+    requested_at           TEXT,
+    completed_at           TEXT,
+    PRIMARY KEY (update_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS provider_health (
+    provider              TEXT NOT NULL,
+    kind                  TEXT NOT NULL,
+    health_state          TEXT NOT NULL,
+    consecutive_failures  INTEGER NOT NULL DEFAULT 0,
+    last_success_at       TEXT,
+    last_failure_at       TEXT,
+    last_error_code       TEXT,
+    detail                TEXT,
+    updated_at            TEXT NOT NULL,
+    PRIMARY KEY (provider, kind)
+);
+
+CREATE TABLE IF NOT EXISTS freshness_policy_versions (
+    policy_id      TEXT NOT NULL,
+    version        TEXT NOT NULL,
+    data_type      TEXT,
+    market         TEXT,
+    content_hash   TEXT NOT NULL,
+    configuration  TEXT NOT NULL,
+    created_at     TEXT NOT NULL,
+    PRIMARY KEY (policy_id, version, market)
+);
+
+CREATE INDEX IF NOT EXISTS idx_refresh_items_asset
+    ON refresh_items (asset_id, data_type, requested_at);
+CREATE INDEX IF NOT EXISTS idx_refresh_items_status
+    ON refresh_items (status, requested_at);
+CREATE INDEX IF NOT EXISTS idx_provider_health_state
+    ON provider_health (health_state, updated_at);
+CREATE INDEX IF NOT EXISTS idx_data_update_runs_kind
+    ON data_update_runs (kind, requested_at DESC);
+"""
+
 #: Ordered migrations; append new versions, never edit old ones.
 MIGRATIONS: list[tuple[int, str]] = [
     (1, MIGRATION_001),
@@ -724,12 +791,14 @@ MIGRATIONS: list[tuple[int, str]] = [
     (10, MIGRATION_010),
     (11, MIGRATION_011),
     (12, MIGRATION_012),
+    (13, MIGRATION_013),
 ]
 
 #: Per-version column additions applied before the SQL body.
 MIGRATION_COLUMNS: dict[int, dict[str, dict[str, str]]] = {
     2: MIGRATION_002_COLUMNS,
     12: MIGRATION_012_COLUMNS,
+    13: MIGRATION_013_COLUMNS,
 }
 
 #: Repair list for a column added to an already-applied migration while V2.3.2

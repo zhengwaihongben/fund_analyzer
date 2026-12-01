@@ -31,8 +31,8 @@ class SchemaTwelveTests(unittest.TestCase):
             path = Path(tmp) / "x.db"
             conn = connect(path)
             try:
-                self.assertEqual(SCHEMA_VERSION, 12)
-                self.assertEqual(schema_version(conn), 12)
+                self.assertEqual(SCHEMA_VERSION, 13)
+                self.assertEqual(schema_version(conn), 13)
                 names = {row[0] for row in conn.execute(
                     "SELECT name FROM sqlite_master WHERE type='table'")}
             finally:
@@ -82,7 +82,7 @@ class BackfillTests(unittest.TestCase):
             conn.execute("DELETE FROM asset_symbol_mappings")
             # schema_version keeps one row per applied migration; dropping the
             # row is what makes _stored_version() report 11 again.
-            conn.execute("DELETE FROM schema_version WHERE version = 12")
+            conn.execute("DELETE FROM schema_version WHERE version >= 12")
             conn.commit()
         finally:
             conn.close()
@@ -93,7 +93,7 @@ class BackfillTests(unittest.TestCase):
             self._downgrade_to_eleven(path)
             conn = connect(path)
             try:
-                self.assertEqual(schema_version(conn), 12)
+                self.assertEqual(schema_version(conn), 13)
                 rows = conn.execute(
                     "SELECT revision_no, disclosure_date_type, holdings_scope "
                     "FROM holdings_snapshot_revisions").fetchall()

@@ -160,7 +160,7 @@ class Migration010OnBaselineTests(unittest.TestCase):
         _upgrade_to(self.path, 10)
         self.assertEqual(self.before_version, 9)
         self.assertEqual(_version(self.path), 10)
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
 
     def test_the_two_tables_and_their_columns_appear(self) -> None:
         _upgrade_to(self.path, 10)
@@ -235,7 +235,7 @@ class Migration010OnBaselineTests(unittest.TestCase):
     def test_migration_is_registered(self) -> None:
         registered = dict(MIGRATIONS)
         self.assertIs(registered[10], MIGRATION_010)
-        self.assertEqual(max(registered), 12)
+        self.assertEqual(max(registered), 13)
 
 
 class Migration010FaultInjectionTests(unittest.TestCase):
