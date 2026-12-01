@@ -142,6 +142,13 @@ class PersistenceTests(unittest.TestCase):
         for key in ("successful_count", "failed_count", "skipped_count"):
             self.assertGreaterEqual(loaded[key], 0)
         self.assertEqual(loaded["status"], "partial")
+        self.assertEqual(loaded["provider_summary"],
+                         {"alpha": {"ok": 1, "failed": 1, "skipped": 0}})
+        self.assertEqual(loaded["fallback_summary"], {"used": 0, "reasons": []})
+        self.assertEqual(loaded["revision_summary"],
+                         {"assets_with_previous": 1, "assets_with_new": 1,
+                          "changed": 1})
+        self.assertEqual(loaded["errors"], ("http:all-failed",))
 
     def test_load_summary_missing_returns_none(self):
         self.assertIsNone(summary_module.load_summary(self.conn, "refresh-nope"))

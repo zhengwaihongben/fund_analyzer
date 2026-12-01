@@ -7,6 +7,7 @@ import math
 import unittest
 from datetime import date, datetime, timedelta, timezone
 
+from fa.data import provider_health
 from fa.data import provider_protocol as pp
 
 SESSION = date(2026, 11, 28)
@@ -169,6 +170,18 @@ class ValidationTests(unittest.TestCase):
                                    error_kind="timeout"))
         self.assertFalse(result.ok)
         self.assertEqual(result.code, "timeout")
+
+    def test_validate_only_trusts_known_error_kinds(self):
+        self.assertEqual(pp.KNOWN_ERROR_KINDS, provider_health.ERROR_KINDS)
+        for reported in ("NO-DATA", "No-Data", "weird-kind", "", "  "):
+            with self.subTest(reported=reported):
+                result = validate(response(status="failed", error="boom",
+                                           error_kind=reported))
+                self.assertFalse(result.ok)
+                self.assertEqual(result.code, "provider-failed")
+        self.assertEqual(
+            validate(response(status="failed", error_kind="no-data")).code,
+            "no-data")
 
     def test_validate_empty_is_no_bars(self):
         self.assertEqual(validate(response(status="empty", bars=())).code, "no-bars")

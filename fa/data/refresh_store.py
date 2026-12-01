@@ -442,7 +442,10 @@ def purge_refresh_history(
     This is the only place allowed to remove append-only rows: the triggers are
     dropped first, only ``kind='refresh'`` headers older than the retention
     window are deleted (price batches are untouched), and the triggers are
-    rebuilt before the transaction commits.
+    rebuilt after the last batch.  Because ``ensure_append_only_triggers`` runs
+    ``executescript`` (DDL commits implicitly), that rebuild commits the purge
+    before the triggers come back: the append-only guard is absent for that
+    instant, so a concurrent writer on another connection could slip in.
 
     Deletes run in :data:`PURGE_BATCH_SIZE` batches (items, then their headers)
     so one purge does not hold the write lock for a single unbounded statement;

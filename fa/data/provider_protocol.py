@@ -56,6 +56,12 @@ VALIDATION_CODES = (
 )
 #: Validation codes that still yield usable data.
 USABLE_CODES = ("ok", "stale-session")
+#: Error kinds a provider may report on a failed response.  Mirrors
+#: :data:`fa.data.provider_health.ERROR_KINDS`; kept local so this module
+#: stays free of the health probe's sqlite/HTTP imports.  A kind outside this
+#: table (including a differently cased spelling) is not trusted.
+KNOWN_ERROR_KINDS = ("timeout", "network", "http", "invalid-json", "no-data",
+                     "db-missing", "unknown")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -341,7 +347,8 @@ def validate_response(response: ProviderResponse, spec: ProviderSpec, *,
     """
     moment = as_utc(now) or datetime.now(timezone.utc)
     if response.status == "failed":
-        code = response.error_kind or "provider-failed"
+        reported = str(response.error_kind or "").strip()
+        code = reported if reported in KNOWN_ERROR_KINDS else "provider-failed"
         return ValidationResult(False, code,
                                 response.error or f"provider failed ({code})")
     if response.status == "empty" or not response.bars:
@@ -413,6 +420,7 @@ __all__ = [
     "CompatibilityReport",
     "FREQUENCIES",
     "FX_BASES",
+    "KNOWN_ERROR_KINDS",
     "MarketDataProvider",
     "PRICE_BASES",
     "ProviderExpectation",

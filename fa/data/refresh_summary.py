@@ -215,6 +215,62 @@ def persist_summary(conn: sqlite3.Connection, summary: RefreshSummary) -> str:
     return run_id
 
 
+_ITEM_BUCKETS = {"ok": "ok", "failed": "failed", "skipped": "skipped"}
+_FALLBACK_PREFIX = "fallback:"
+
+
+def _rebuilt_provider_summary(
+        items: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, int]]:
+    """Per-provider counts rebuilt from the stored item rows."""
+    summary: dict[str, dict[str, int]] = {}
+    for item in items:
+        provider = str(item.get("provider") or "")
+        bucket = _ITEM_BUCKETS.get(str(item.get("status") or ""))
+        if not provider or bucket is None:
+            continue
+        row = summary.setdefault(provider, {"ok": 0, "failed": 0, "skipped": 0})
+        row[bucket] += 1
+    return summary
+
+
+def _rebuilt_fallback_summary(
+        items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Fallback reasons rebuilt from ok items that record one."""
+    reasons: list[str] = []
+    for item in items:
+        if item.get("status") != "ok":
+            continue
+        reason = str(item.get("failure_reason") or "")
+        if reason.startswith(_FALLBACK_PREFIX) and reason not in reasons:
+            reasons.append(reason)
+    return {"used": len(reasons), "reasons": reasons}
+
+
+def _rebuilt_revision_summary(
+        items: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    """Revision counters rebuilt from the stored item rows."""
+    with_previous = with_new = changed = 0
+    for item in items:
+        previous = item.get("previous_revision_id")
+        new = item.get("new_revision_id")
+        if previous:
+            with_previous += 1
+        if new:
+            with_new += 1
+            if new != previous:
+                changed += 1
+    return {"assets_with_previous": with_previous,
+            "assets_with_new": with_new, "changed": changed}
+
+
+def _rebuilt_errors(items: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
+    """Distinct failure reasons of failed items, in a fixed order."""
+    reasons = {str(item.get("failure_reason") or "")
+               for item in items if item.get("status") == "failed"}
+    reasons.discard("")
+    return tuple(sorted(reasons))
+
+
 def _rebuild(record: Any) -> dict[str, Any]:
     items = [
         item.to_dict() if hasattr(item, "to_dict") else dict(item)
@@ -235,6 +291,10 @@ def _rebuild(record: Any) -> dict[str, Any]:
         "failed_count": failed,
         "skipped_count": skipped,
         "items": items,
+        "provider_summary": _rebuilt_provider_summary(items),
+        "fallback_summary": _rebuilt_fallback_summary(items),
+        "revision_summary": _rebuilt_revision_summary(items),
+        "errors": _rebuilt_errors(items),
     }
 
 
