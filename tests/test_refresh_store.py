@@ -467,6 +467,101 @@ class PurgeTests(unittest.TestCase):
                 conn.close()
 
 
+class _DeleteCounter:
+    """Delegating connection wrapper that records ``DELETE`` statements."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+        self.deletes: list[str] = []
+
+    def execute(self, statement, parameters=()):  # type: ignore[no-untyped-def]
+        if str(statement).lstrip().upper().startswith("DELETE"):
+            self.deletes.append(str(statement))
+        return self._conn.execute(statement, parameters)
+
+    def __getattr__(self, name):  # type: ignore[no-untyped-def]
+        return getattr(self._conn, name)
+
+
+def _insert_aged_runs(conn: sqlite3.Connection, count: int) -> list[str]:
+    rows = [
+        (
+            f"refresh-old-{index:04d}",
+            "refresh",
+            "refresh",
+            "completed",
+            "2020-01-01T00:00:00",
+            "[]",
+            "[]",
+            "[]",
+            0,
+            0,
+            0,
+            "[]",
+            "[]",
+            "[]",
+        )
+        for index in range(count)
+    ]
+    conn.executemany(
+        "INSERT INTO data_update_runs (update_id, kind, mode, status, requested_at,"
+        " tickers_json, currencies_json, benchmarks_json, inserted, updated,"
+        " revisions, skipped_json, errors_json, messages_json)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+    conn.commit()
+    return [row[0] for row in rows]
+
+
+class PurgeBatchingTests(unittest.TestCase):
+    def test_large_purges_are_deleted_in_batches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = _database(tmp)
+            try:
+                ids = _insert_aged_runs(conn, 1200)
+                counter = _DeleteCounter(conn)
+                removed = refresh_store.purge_refresh_history(
+                    counter, now="2026-12-01T00:00:00", retention_days=180
+                )
+                self.assertEqual(removed, len(ids))
+                self.assertGreaterEqual(len(counter.deletes), 3)
+                self.assertEqual(refresh_store.PURGE_BATCH_SIZE, 500)
+                self.assertEqual(
+                    conn.execute("SELECT COUNT(*) FROM data_update_runs").fetchone()[0],
+                    0,
+                )
+            finally:
+                conn.close()
+
+    def test_ensuring_triggers_commits_a_pending_transaction(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "x.db"
+            conn = connect(path)
+            other: sqlite3.Connection | None = None
+            try:
+                conn.execute(
+                    "INSERT INTO data_update_runs (update_id, kind, mode, status,"
+                    " requested_at, tickers_json, currencies_json, benchmarks_json,"
+                    " inserted, updated, revisions, skipped_json, errors_json,"
+                    " messages_json) VALUES ('pending', 'refresh', 'refresh',"
+                    " 'running', '2026-12-01T00:00:00', '[]', '[]', '[]', 0, 0, 0,"
+                    " '[]', '[]', '[]')"
+                )
+                self.assertTrue(conn.in_transaction)
+                refresh_store.ensure_append_only_triggers(conn)
+                self.assertFalse(conn.in_transaction)
+                other = sqlite3.connect(str(path))
+                self.assertEqual(
+                    other.execute("SELECT COUNT(*) FROM data_update_runs").fetchone()[0],
+                    1,
+                )
+            finally:
+                conn.close()
+                if other is not None:
+                    other.close()
+
+
 class PurityTests(unittest.TestCase):
     def test_the_store_never_opens_or_quotes_pipelines(self) -> None:
         source = Path(refresh_store.__file__).read_text(encoding="utf-8").lower()

@@ -26,13 +26,49 @@ def _error_text(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
+#: Ranked skip-reason codes, most important first.  A group-level ``reason``
+#: must name the *cause* the operator needs to act on, not whichever asset
+#: happens to sort first: a provider outage outranks a stale-session skip, and
+#: both outrank a benign "this currency is the base currency" skip.  Codes are
+#: the part before ``":"`` (e.g. ``provider-error: no network``); unknown codes
+#: rank after every known one and then sort alphabetically.
+SKIP_REASON_PRIORITY = (
+    "provider-error",
+    "provider-contract",
+    "database-error",
+    "invalid-series",
+    "market-mismatch",
+    "currency-mismatch",
+    "stale-session",
+    "no-usable-bars",
+    "no-bars",
+    "base-currency",
+    "unsupported-currency",
+)
+
+
+def _skip_code(reason: str) -> str:
+    """Return the machine code of a skip reason (text before the first colon)."""
+    return str(reason).split(":", 1)[0].strip()
+
+
+def _skip_rank(reason: str) -> tuple[int, str, str]:
+    code = _skip_code(reason)
+    try:
+        rank = SKIP_REASON_PRIORITY.index(code)
+    except ValueError:
+        rank = len(SKIP_REASON_PRIORITY)
+    return (rank, code, reason)
+
+
 def _skip_reason(skipped: dict[str, str]) -> str:
-    """First non-empty skip reason, for the group-level ``reason``."""
-    for asset in sorted(skipped):
-        reason = str(skipped.get(asset) or "").strip()
-        if reason:
-            return reason
-    return "all-assets-skipped"
+    """Primary skip reason for the group-level ``reason`` (see ``SKIP_REASON_PRIORITY``)."""
+    reasons = [
+        str(value).strip() for value in skipped.values() if str(value or "").strip()
+    ]
+    if not reasons:
+        return "all-assets-skipped"
+    return sorted(reasons, key=_skip_rank)[0]
 
 
 @dataclass

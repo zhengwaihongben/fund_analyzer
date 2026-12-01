@@ -197,5 +197,51 @@ class OutcomeTests(unittest.TestCase):
         self.assertEqual(outcome.groups[0].to_dict()["target_session"], "2026-11-30")
 
 
+class SkipReasonTests(unittest.TestCase):
+    def test_a_provider_outage_outranks_a_stale_session(self):
+        skipped = {"AAA": "stale-session", "BBB": "provider-error: no network"}
+        self.assertEqual(
+            market_refresh._skip_reason(skipped), "provider-error: no network"
+        )
+
+    def test_a_stale_session_outranks_a_benign_skip(self):
+        skipped = {"AAA": "base-currency", "BBB": "stale-session"}
+        self.assertEqual(market_refresh._skip_reason(skipped), "stale-session")
+
+    def test_same_rank_falls_back_to_alphabetical(self):
+        skipped = {"AAA": "provider-error: zebra", "BBB": "provider-error: alpha"}
+        self.assertEqual(
+            market_refresh._skip_reason(skipped), "provider-error: alpha"
+        )
+
+    def test_unknown_codes_rank_last_and_the_group_reason_uses_it(self):
+        self.assertEqual(
+            market_refresh.SKIP_REASON_PRIORITY[0], "provider-error"
+        )
+        self.assertEqual(
+            market_refresh._skip_reason({"AAA": "zzz-custom: x", "BBB": "no-bars"}),
+            "no-bars",
+        )
+        with mock.patch.object(
+            market_refresh.price_pipeline,
+            "update_prices",
+            lambda *a, **k: FakeOutcome(
+                downloads=0,
+                inserted=0,
+                skipped={"AAA": "stale-session", "BBB": "provider-error: no network"},
+            ),
+        ):
+            outcome = market_refresh.refresh_prices(
+                groups(trigger("AAA"), trigger("BBB")), object(), now=NOW
+            )
+        self.assertEqual(
+            outcome.groups[0].reason, "provider-error: no network"
+        )
+        self.assertFalse(outcome.groups[0].ok)
+
+    def test_an_empty_skip_map_still_has_a_reason(self):
+        self.assertEqual(market_refresh._skip_reason({}), "all-assets-skipped")
+
+
 if __name__ == "__main__":
     unittest.main()

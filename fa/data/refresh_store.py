@@ -39,6 +39,12 @@ ITEM_STATUSES = ("ok", "failed", "timeout", "rate_limited", "skipped")
 #: Age after which a refresh run (and its items) may be purged.
 DEFAULT_RETENTION_DAYS = 180
 
+#: Rows deleted per statement by :func:`purge_refresh_history`.  A single
+#: unbounded ``DELETE`` over a year of per-asset rows would take the write lock
+#: for the whole statement; batching keeps each statement (and its WAL frame
+#: growth) bounded while staying inside one transaction.
+PURGE_BATCH_SIZE = 500
+
 #: Trigger names, kept as constants so purge can drop and rebuild them.
 TRIGGER_NO_UPDATE = "trg_refresh_items_no_update"
 TRIGGER_NO_DELETE = "trg_refresh_items_no_delete"
@@ -153,7 +159,13 @@ def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
 
 
 def ensure_append_only_triggers(conn: sqlite3.Connection) -> None:
-    """Create the two append-only guards (idempotent; DDL commits implicitly)."""
+    """Create the two append-only guards (idempotent).
+
+    The guards are installed with ``executescript``, which first commits any
+    pending transaction on ``conn`` (Python's documented behaviour).  Callers
+    that batch their own writes must therefore commit *before* calling this, or
+    accept that their still-open writes are committed here as a side effect.
+    """
     if not _table_exists(conn, "refresh_items"):
         return
     conn.executescript(APPEND_ONLY_TRIGGERS)
@@ -431,6 +443,10 @@ def purge_refresh_history(
     dropped first, only ``kind='refresh'`` headers older than the retention
     window are deleted (price batches are untouched), and the triggers are
     rebuilt before the transaction commits.
+
+    Deletes run in :data:`PURGE_BATCH_SIZE` batches (items, then their headers)
+    so one purge does not hold the write lock for a single unbounded statement;
+    all batches stay inside the same transaction.
     """
     moment = datetime.now(timezone.utc) if now is None else now
     if isinstance(moment, str):
@@ -447,17 +463,25 @@ def purge_refresh_history(
     )
     conn.execute(f"DROP TRIGGER IF EXISTS {TRIGGER_NO_UPDATE}")
     conn.execute(f"DROP TRIGGER IF EXISTS {TRIGGER_NO_DELETE}")
-    conn.execute(
-        "DELETE FROM refresh_items WHERE update_id IN ("
-        " SELECT update_id FROM data_update_runs"
-        " WHERE kind = ? AND requested_at < ?)",
-        (KIND_REFRESH, cutoff),
-    )
-    cursor = conn.execute(
-        "DELETE FROM data_update_runs WHERE kind = ? AND requested_at < ?",
-        (KIND_REFRESH, cutoff),
-    )
-    removed = cursor.rowcount if cursor.rowcount and cursor.rowcount > 0 else 0
+    removed = 0
+    while True:
+        rows = conn.execute(
+            "SELECT update_id FROM data_update_runs"
+            " WHERE kind = ? AND requested_at < ?"
+            " ORDER BY requested_at LIMIT ?",
+            (KIND_REFRESH, cutoff, PURGE_BATCH_SIZE),
+        ).fetchall()
+        if not rows:
+            break
+        batch = [row[0] for row in rows]
+        placeholders = ",".join("?" for _ in batch)
+        conn.execute(
+            f"DELETE FROM refresh_items WHERE update_id IN ({placeholders})", batch
+        )
+        cursor = conn.execute(
+            f"DELETE FROM data_update_runs WHERE update_id IN ({placeholders})", batch
+        )
+        removed += max(cursor.rowcount or 0, 0)
     ensure_append_only_triggers(conn)
     conn.commit()
     return int(removed)
@@ -468,6 +492,7 @@ __all__ = [
     "DEFAULT_RETENTION_DAYS",
     "ITEM_STATUSES",
     "KIND_REFRESH",
+    "PURGE_BATCH_SIZE",
     "RefreshItemRecord",
     "RefreshRunRecord",
     "TRIGGER_NO_DELETE",

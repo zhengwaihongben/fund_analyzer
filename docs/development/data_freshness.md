@@ -1,8 +1,12 @@
-# 資料新鮮度（Phase H1／H2）
+# 資料新鮮度（Phase H1–H5，已實作）
 
-本批（H1＝`fa/data/freshness.py`、H2＝`fa/data/refresh_coordinator.py`）只新增
-**純函式／純邏輯**模組：不開資料庫、不讀寫檔案、不連網。把新鮮度接進 price／FX
-pipeline（H3）與把刷新結果落庫（H4）是後續批次，不在本批範圍。
+本文件記錄「新鮮度」從判斷到落庫的完整實作：H1＝`fa/data/freshness.py`（純判定）、
+H2＝`fa/data/refresh_coordinator.py`（純協調）、H3＝`fa/data/refresh_gate.py` 與
+`fa/data/market_refresh.py`（接進 `estimate_qdii_nav`）、H4＝`fa/data/refresh_store.py`
+（schema 13 的持久化）、H5＝provider 契約與 fallback 鏈（以 §11 為準）。
+
+**正式庫仍是 schema 12**：schema 13 的 migration 與程式已交付，但升級正式庫是獨立
+批次（備份 → 預演 → 還原），不隨程式上線；本文件的執行範例都在 `%TEMP%` 複本上跑。
 
 ## 1. 為什麼不是一個 TTL
 
@@ -189,6 +193,16 @@ H1／H2 只提供「判斷」與「執行」的零件，H3 把它們接進 `esti
 * H3 只做「即時刷新的決策與扣留」，不負責補歷史缺口，也不改動 `price_pipeline`
   與 `fx_pipeline` 的內部決策。
 
+### 9.6 群組層 `reason` 取主因
+
+一組刷新可能多檔失敗且原因各異。`market_refresh._skip_reason()` 取的是**主因**，
+不是字母序第一個：`SKIP_REASON_PRIORITY` 由重到輕排列
+`provider-error`、`provider-contract`、`database-error`、`invalid-series`、
+`market-mismatch`、`currency-mismatch`、`stale-session`、`no-usable-bars`、
+`no-bars`、`base-currency`、`unsupported-currency`；同級（或都不在表上）才依
+代碼與原文排序。代碼定義為 `reason` 第一個冒號前的部分（例如
+`provider-error: no network` 的代碼是 `provider-error`），未知代碼排在已知之後。
+
 ## 10. H4：refresh store（schema 13，已實作）
 
 H4 把「這次刷新做了什麼、為什麼做、失敗在哪裡」寫進資料庫。**正式庫仍是 schema
@@ -216,7 +230,18 @@ migration SQL 裡**，因為 runner 以 `;` 切語句會切壞 `BEGIN … END`�
 
 唯一例外是 `purge_refresh_history(conn, now=…, retention_days=180)`：它先移除
 兩個 trigger、只刪 `kind = 'refresh'` 且 `requested_at` 早於保留期的表頭與其
-items（價格批次不動），再重建 trigger，全程在同一個交易裡。
+items（價格批次不動），再重建 trigger，全程在同一個交易裡。刪除以
+`PURGE_BATCH_SIZE = 500` 列為一批（先 items、後表頭），避免一次無界 `DELETE`
+長時間持有寫鎖；批次數只影響語句數，不改變交易邊界。
+
+`ensure_append_only_triggers()` 以 `executescript` 安裝 trigger，而
+`executescript` 會先提交呼叫端**尚未提交**的交易——呼叫端若自己在批次寫入，
+必須先 `commit()` 再呼叫，或接受這個語義（`tests/test_refresh_store.py::PurgeBatchingTests`
+有測試釘住）。
+
+**與 spec 的差異（H4-10）**：實作依 spec §3 的函式簽名，沒有
+`schema_version < 13` 的相容旗標；`specs/DATA_FRESHNESS_h4_schema_spec.md` H4-10
+提到的旗標描述從缺，實際行為以本文件與程式為準。
 
 ### 10.3 API（`fa/data/refresh_store.py`）
 
