@@ -25,6 +25,15 @@ def _error_text(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
+def _skip_reason(skipped: dict[str, str]) -> str:
+    """First non-empty skip reason, for the group-level ``reason``."""
+    for asset in sorted(skipped):
+        reason = str(skipped.get(asset) or "").strip()
+        if reason:
+            return reason
+    return "all-assets-skipped"
+
+
 @dataclass
 class RefreshGroupResult:
     """Outcome of one provider request (one ``(data_type, market, session)``)."""
@@ -39,6 +48,8 @@ class RefreshGroupResult:
     updated: int = 0
     revisions: int = 0
     error: str = ""
+    status: str = ""
+    reason: str = ""
     skipped: dict[str, str] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
 
@@ -62,6 +73,8 @@ class RefreshGroupResult:
             "updated": self.updated,
             "revisions": self.revisions,
             "error": self.error,
+            "status": self.status,
+            "reason": self.reason,
             "skipped": dict(self.skipped),
             "warnings": list(self.warnings),
         }
@@ -87,6 +100,24 @@ class RefreshOutcome:
         return tuple(group for group in self.groups if not group.ok)
 
     @property
+    def status(self) -> str:
+        """``ok`` / ``failed`` / ``skipped`` for the whole cycle (H3-F1)."""
+        if not self.groups:
+            return "skipped"
+        if self.ok:
+            return "ok"
+        if any(group.status != "skipped" for group in self.groups):
+            return "failed"
+        return "skipped"
+
+    @property
+    def reason(self) -> str:
+        for group in self.groups:
+            if not group.ok and group.reason:
+                return group.reason
+        return ""
+
+    @property
     def refreshed(self) -> tuple[str, ...]:
         assets: list[str] = []
         for group in self.groups:
@@ -105,6 +136,8 @@ class RefreshOutcome:
             "attempted": list(self.requested),
             "downloads": self.downloads,
             "ok": self.ok,
+            "status": self.status,
+            "reason": self.reason,
             "refreshed": list(self.refreshed),
             "failed": [group.to_dict() for group in self.failed],
             "groups": [group.to_dict() for group in self.groups],
@@ -147,15 +180,32 @@ def refresh_prices(groups, repository, *, provider=None, now,
             )
         except Exception as exc:  # noqa: BLE001 - 刷新失敗不得讓估值失敗
             result.error = _error_text(exc)
+            result.status = "failed"
+            result.reason = result.error
             result.skipped = {asset: result.error for asset in group.asset_ids}
         else:
-            result.ok = True
-            result.downloads = int(getattr(outcome, "downloads", 0) or 0)
+            skipped = dict(getattr(outcome, "skipped", {}) or {})
+            attempts = int(getattr(outcome, "downloads", 0) or 0)
+            refreshed = [asset for asset in group.asset_ids if asset not in skipped]
             result.inserted = int(getattr(outcome, "inserted", 0) or 0)
             result.updated = int(getattr(outcome, "updated", 0) or 0)
             result.revisions = int(getattr(outcome, "revisions", 0) or 0)
-            result.skipped = dict(getattr(outcome, "skipped", {}) or {})
+            result.skipped = skipped
             result.warnings = list(getattr(outcome, "warnings", []) or [])
+            if refreshed:
+                # H3-F1: skipped tickers were counted as downloads by the
+                # pipeline before it knew the answer; they must not inflate it.
+                result.ok = True
+                result.status = "ok"
+                result.reason = ""
+                result.downloads = max(
+                    0, attempts - sum(1 for asset in group.asset_ids if asset in skipped))
+            else:
+                # A pipeline call that skipped every asset refreshed nothing.
+                result.ok = False
+                result.status = "skipped"
+                result.reason = _skip_reason(skipped)
+                result.downloads = 0
         results.append(result)
     return RefreshOutcome(groups=tuple(results), requested=_requested(groups))
 
@@ -183,15 +233,29 @@ def refresh_fx(groups, repository, *, provider=None, now,
             )
         except Exception as exc:  # noqa: BLE001 - 同上
             result.error = _error_text(exc)
+            result.status = "failed"
+            result.reason = result.error
             result.skipped = {asset: result.error for asset in group.asset_ids}
         else:
-            result.ok = True
-            result.downloads = int(getattr(outcome, "downloads", 0) or 0)
+            skipped = dict(getattr(outcome, "skipped", {}) or {})
+            attempts = int(getattr(outcome, "downloads", 0) or 0)
+            refreshed = [asset for asset in group.asset_ids if asset not in skipped]
             result.inserted = int(getattr(outcome, "inserted", 0) or 0)
             result.updated = int(getattr(outcome, "updated", 0) or 0)
             result.revisions = int(getattr(outcome, "revisions", 0) or 0)
-            result.skipped = dict(getattr(outcome, "skipped", {}) or {})
+            result.skipped = skipped
             result.warnings = list(getattr(outcome, "warnings", []) or [])
+            if refreshed:
+                result.ok = True
+                result.status = "ok"
+                result.reason = ""
+                result.downloads = max(
+                    0, attempts - sum(1 for asset in group.asset_ids if asset in skipped))
+            else:
+                result.ok = False
+                result.status = "skipped"
+                result.reason = _skip_reason(skipped)
+                result.downloads = 0
         results.append(result)
     return RefreshOutcome(groups=tuple(results), requested=_requested(groups))
 

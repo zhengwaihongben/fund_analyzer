@@ -189,14 +189,6 @@ H1／H2 只提供「判斷」與「執行」的零件，H3 把它們接進 `esti
 * H3 只做「即時刷新的決策與扣留」，不負責補歷史缺口，也不改動 `price_pipeline`
   與 `fx_pipeline` 的內部決策。
 
-## 9. 後續接入點（不在本批）
-
-* **H3**：`price_pipeline`／`fx_pipeline` 在抓取前用 `assess` 決定是否要抓，並把
-  `FreshnessAssessment` 附在結果上；`nav_estimator` 讀 freshness 決定是否降級
-  quality。
-* **H4**：把 `RefreshRun` 落庫（新表，需 schema 13），讓 GUI 能顯示「上次刷新
-  何時、為什麼」。
-
 ## 10. H4：refresh store（schema 13，已實作）
 
 H4 把「這次刷新做了什麼、為什麼做、失敗在哪裡」寫進資料庫。**正式庫仍是 schema
@@ -257,3 +249,13 @@ store 只做「寫入與查詢」，不碰行情表、不建立 `Repository`、�
 `tests/test_migration_013.py`（migration 形狀、舊庫升級保留資料、冪等）與
 `tests/test_refresh_store.py`（append-only、upsert、政策雜湊、歷史查詢、purge、
 舊庫相容）皆為純 unittest，全部在 `%TEMP%` 的複本上跑，開發過程不開啟正式庫。
+
+## 11. 後續接入點（不在本批）
+
+* **正式庫升級**：schema 13 的 migration 已交付，但正式庫仍是 12；升級要走
+  「備份 → 預演 → 還原」的獨立批次，不隨程式上線。
+* **GUI**：refresh 歷史已可從 `load_refresh_history()` 讀出，尚未接到介面。
+* **排程刷新**：目前只有 `estimate_qdii_nav(refresh_data=…)` 這個同步入口，
+  沒有常駐排程；`provider_health` 也還沒回饋到品質層。
+* **已知缺口**：`EBS` 等未宣告市場（`unknown-market:`）、fallback 日曆市場
+  （H-J 一次性刷新）、以及主機時鐘依賴（H-P）都維持現狀。

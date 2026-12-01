@@ -73,6 +73,38 @@ class RefreshPricesTests(unittest.TestCase):
         self.assertEqual(outcome.groups[0].updated, 1)
         self.assertEqual(outcome.refreshed, ("AAA",))
 
+    def test_all_skipped_assets_are_not_a_success(self):
+        """H3-F1: a pipeline that skipped every asset did not refresh anything."""
+        skipped = {"AAA": "provider-error: rate limited"}
+        with mock.patch.object(
+                market_refresh.price_pipeline, "update_prices",
+                lambda *a, **k: FakeOutcome(downloads=1, inserted=0, skipped=skipped)):
+            outcome = market_refresh.refresh_prices(groups(trigger("AAA")), object(), now=NOW)
+
+        group = outcome.groups[0]
+        self.assertFalse(group.ok)
+        self.assertEqual(group.status, "skipped")
+        self.assertIn("provider-error", group.reason)
+        self.assertFalse(outcome.ok)
+        self.assertEqual(outcome.downloads, 0)
+        self.assertEqual(outcome.refreshed, ())
+
+    def test_partial_skip_keeps_the_group_ok(self):
+        skipped = {"BBB": "provider-error: rate limited"}
+        with mock.patch.object(
+                market_refresh.price_pipeline, "update_prices",
+                lambda *a, **k: FakeOutcome(downloads=2, inserted=1, skipped=skipped)):
+            outcome = market_refresh.refresh_prices(
+                groups(trigger("AAA"), trigger("BBB")), object(), now=NOW)
+
+        group = outcome.groups[0]
+        self.assertTrue(group.ok)
+        self.assertEqual(group.status, "ok")
+        self.assertEqual(group.reason, "")
+        self.assertEqual(outcome.downloads, 1)
+        self.assertEqual(outcome.refreshed, ("AAA",))
+        self.assertFalse(outcome.failed)
+
     def test_refresh_prices_swallows_provider_errors(self):
         def boom(*args, **kwargs):
             raise RuntimeError("no network")
@@ -139,8 +171,22 @@ class OutcomeTests(unittest.TestCase):
         self.assertEqual(outcome.for_data_type("fx_rate").requested, ("USD",))
         self.assertEqual(outcome.for_data_type("holdings").groups, ())
         payload = outcome.to_dict()
-        self.assertEqual(set(payload), {"attempted", "downloads", "ok", "refreshed", "failed", "groups"})
+        self.assertEqual(set(payload), {
+            "attempted", "downloads", "ok", "status", "reason", "refreshed", "failed", "groups"})
         self.assertEqual(payload["attempted"], ["AAA", "USD"])
+
+    def test_all_skipped_fx_currencies_are_not_a_success(self):
+        skipped = {"USD": "provider-error: no network"}
+        with mock.patch.object(
+                market_refresh.fx_pipeline, "update_fx",
+                lambda *a, **k: FakeOutcome(downloads=1, skipped=skipped)):
+            outcome = market_refresh.refresh_fx(
+                groups(trigger("USD", data_type="fx_rate", market="US")), object(), now=NOW)
+
+        self.assertFalse(outcome.ok)
+        self.assertEqual(outcome.downloads, 0)
+        self.assertEqual(outcome.groups[0].status, "skipped")
+        self.assertIn("provider-error", outcome.groups[0].reason)
 
     def test_refresh_marks_revisions(self):
         with mock.patch.object(market_refresh.price_pipeline, "update_prices",
