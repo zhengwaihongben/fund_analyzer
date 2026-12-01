@@ -4,6 +4,7 @@ from pathlib import Path
 import argparse
 import json
 import os
+import sys
 
 from fa.config import PROJECT_ROOT
 from fa.pipeline import analyze_fund
@@ -40,6 +41,10 @@ def main():
                         help="評估時不做去重（同一目標日保留全部估算）")
     parser.add_argument("--qdii-strict-pit", action="store_true",
                         help="嚴格 PIT：只使用已驗證披露日的持倉（預設關閉）")
+    parser.add_argument("--freshness-report", action="store_true",
+                        help="輸出資料新鮮度報告（唯讀，Markdown 到 stdout）")
+    parser.add_argument("--freshness-output", metavar="DIR", default=None,
+                        help="新鮮度報告輸出目錄（寫出 freshness_report.md/.json）")
     parser.add_argument("--no-cache", action="store_true",
                         help="忽略持仓缓存，强制重新拉取")
     parser.add_argument("--show", action="store_true",
@@ -49,6 +54,9 @@ def main():
 
     setup_logging(args.verbose)
     apply_default_timeout()
+
+    if args.freshness_report or args.freshness_output:
+        return _run_freshness_report(args)
 
     if args.qdii_evaluate:
         return _run_qdii_evaluation(args)
@@ -80,6 +88,33 @@ def main():
         from fa.analysis.estimation_backtest import run_backtest
         result = run_backtest(args.fund_code, Path(args.output) / args.fund_code)
         print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+def _run_freshness_report(args) -> int:
+    """H6：只讀新鮮度報告，不呼叫 analyze_fund、不連網、不寫資料庫。"""
+    from fa.application import freshness_report as service
+
+    try:
+        conn = service.open_read_only()
+    except Exception as exc:  # 檔案不存在、被鎖住或不是資料庫
+        print(f"[FRESHNESS] 資料庫無法開啟：{exc}", file=sys.stderr)
+        return 2
+    try:
+        report = service.build_freshness_report(
+            conn, fund_code=args.fund_code or ""
+        )
+    except Exception as exc:
+        print(f"[FRESHNESS] 無法建立新鮮度報告：{exc}", file=sys.stderr)
+        return 2
+    finally:
+        conn.close()
+
+    print(service.render_freshness_report(report))
+    if args.freshness_output:
+        artifacts = service.export_freshness_report(report, args.freshness_output)
+        for kind, path in artifacts.items():
+            print(f"[FRESHNESS] 已寫出 {kind}：{path}")
+    return 0
 
 
 def _run_qdii_evaluation(args) -> int:

@@ -26,14 +26,18 @@ log = logging.getLogger(__name__)
 
 __all__ = [
     "COVERAGE_COLUMNS",
+    "FRESHNESS_TABLE_COLUMNS",
     "GAP_COLUMNS",
     "LOG_COLUMNS",
     "PLAN_COLUMNS",
+    "PROVIDER_HEALTH_COLUMNS",
     "DataManagementWindow",
     "coverage_rows",
+    "freshness_rows",
     "gap_rows",
     "log_rows",
     "plan_rows",
+    "provider_health_table_rows",
 ]
 
 TAB_TITLES = (
@@ -41,6 +45,7 @@ TAB_TITLES = (
     ("gaps", "缺口（價格／匯率／基準）"),
     ("update", "更新"),
     ("history", "更新紀錄"),
+    ("freshness", "新鮮度"),
 )
 
 COVERAGE_COLUMNS = (
@@ -85,6 +90,26 @@ LOG_COLUMNS = (
 
 STATUS_TEXT = {"good": "良好", "warning": "注意", "poor": "不足", "invalid": "無效", "missing": "缺資料"}
 _SCOPE_TEXT = {"price": "價格", "fx": "匯率", "benchmark": "基準"}
+
+FRESHNESS_TABLE_COLUMNS = (
+    ("代碼", 110),
+    ("類型", 90),
+    ("市場", 80),
+    ("狀態", 130),
+    ("原因", 220),
+    ("應可得", 150),
+    ("最新市場時間", 160),
+    ("抓取時間", 160),
+    ("提供者", 90),
+)
+PROVIDER_HEALTH_COLUMNS = (
+    ("提供者", 120),
+    ("種類", 80),
+    ("健康狀態", 90),
+    ("連續失敗", 80),
+    ("最後成功", 140),
+    ("錯誤代碼", 110),
+)
 
 
 def _number(value) -> str:
@@ -181,7 +206,58 @@ def log_rows(records) -> list[tuple[str, ...]]:
     return rows
 
 
+def freshness_rows(report) -> list[tuple[str, ...]]:
+    """Turn the H6 read model into table rows (pure, no widget access)."""
+
+    from fa.application.freshness_report import STATE_TEXT
+
+    rows: list[tuple[str, ...]] = []
+    for row in report.get("assets") or ():
+        state = str(row.get("state") or "")
+        rows.append(
+            (
+                str(row.get("asset_id") or ""),
+                str(row.get("data_type") or ""),
+                str(row.get("market") or "—"),
+                STATE_TEXT.get(state, state),
+                str(row.get("reason_code") or ""),
+                str(row.get("expected_available_at") or "—"),
+                str(row.get("latest_market_timestamp") or "—"),
+                str(row.get("latest_fetched_at") or "—"),
+                str(row.get("provider") or "—"),
+            )
+        )
+    return rows
+
+
+def provider_health_table_rows(report) -> list[tuple[str, ...]]:
+    rows: list[tuple[str, ...]] = []
+    for row in report.get("providers") or ():
+        rows.append(
+            (
+                str(row.get("provider") or ""),
+                str(row.get("kind") or ""),
+                str(row.get("health_state") or ""),
+                str(row.get("consecutive_failures") or 0),
+                str(row.get("last_success_at") or "—"),
+                str(row.get("last_error_code") or "—"),
+            )
+        )
+    return rows
+
+
 # ---- worker jobs (module level: they must not capture widgets) -------------
+
+
+def _freshness_job(reporter, repository_path, fund_code):
+    from fa.application import freshness_report
+
+    reporter.report("讀取資料新鮮度…")
+    conn = freshness_report.open_read_only(repository_path)
+    try:
+        return freshness_report.build_freshness_report(conn, fund_code=fund_code)
+    finally:
+        conn.close()
 
 
 def _coverage_job(reporter, request):
@@ -298,9 +374,29 @@ class DataManagementWindow(tk.Toplevel):
         self.plan_text.pack(fill="both", expand=True, padx=4, pady=(4, 4))
         self.history_frame = ttk.Frame(self.notebook)
         self.history_tree = self._tree_tab(self.history_frame, LOG_COLUMNS, height=18)
+        self.freshness_frame = ttk.Frame(self.notebook)
+        self.freshness_tree = self._tree_tab(
+            self.freshness_frame, FRESHNESS_TABLE_COLUMNS, height=11
+        )
+        self.health_box = ttk.LabelFrame(
+            self.freshness_frame, text="Provider 健康", padding=4
+        )
+        self.health_box.pack(fill="x", padx=4, pady=(0, 4))
+        self.health_tree = self._tree_tab(
+            self.health_box, PROVIDER_HEALTH_COLUMNS, height=3, expand=False
+        )
+        freshness_actions = ttk.Frame(self.freshness_frame)
+        freshness_actions.pack(fill="x", padx=4, pady=(0, 4))
+        ttk.Button(
+            freshness_actions, text="重新整理新鮮度", command=self.refresh_freshness
+        ).pack(side="left")
+        ttk.Button(
+            freshness_actions, text="刷新資料", command=self.execute_update
+        ).pack(side="left", padx=4)
 
         for key, title in TAB_TITLES:
             self.notebook.add(getattr(self, f"{key}_frame"), text=title)
+        self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
     def _tree_tab(self, parent, columns, *, height=12, expand=True):
         frame = ttk.Frame(parent)
@@ -517,6 +613,37 @@ class DataManagementWindow(tk.Toplevel):
             self.status_var.set(f"讀取更新紀錄失敗：{payload}")
             return
         self._fill(self.history_tree, log_rows(payload))
+
+    def refresh_freshness(self) -> None:
+        """Load the H6 read model once (guarded by the shared ``_pending`` flag)."""
+        if self.closed or self._pending:
+            return
+        self.status_var.set("讀取資料新鮮度…")
+        self._submit(
+            _freshness_job, self.repository_path, "", on_result=self._on_freshness
+        )
+
+    def _on_freshness(self, ok, payload) -> None:
+        if self.closed:
+            return
+        if not ok:
+            self.status_var.set(f"讀取資料新鮮度失敗：{payload}")
+            return
+        self._fill(self.freshness_tree, freshness_rows(payload))
+        self._fill(self.health_tree, provider_health_table_rows(payload))
+        assets = len(payload.get("assets") or ())
+        history = len(payload.get("history") or ())
+        self.status_var.set(f"新鮮度：{assets} 個序列、{history} 筆刷新紀錄")
+
+    def _on_tab_changed(self, _event=None) -> None:
+        if self.closed:
+            return
+        try:
+            selected = self.notebook.nametowidget(self.notebook.select())
+        except (tk.TclError, KeyError):
+            return
+        if selected is self.freshness_frame and not self.freshness_tree.get_children():
+            self.refresh_freshness()
 
     def _set_text(self, widget, text: str) -> None:
         widget.configure(state="normal")

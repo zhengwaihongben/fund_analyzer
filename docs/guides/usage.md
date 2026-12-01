@@ -200,3 +200,28 @@ run.counts()  # {"ok": .., "failed": .., "timeout": .., "rate_limited": ..}
 Both modules are pure: they do not open the database, the filesystem or the
 network. Persisting a run is a later batch (H4); wiring `assess` into the price
 and FX pipelines is H3.
+
+## 資料新鮮度報告（H3–H6）
+
+H3 wires the decisions into `estimate_qdii_nav(refresh_data=...)`; H6 exposes the
+result as a read-only report. Both paths never write the production database
+unless a refresh actually happens, and the report path is read-only by
+construction (`mode=ro` + `PRAGMA query_only=1`).
+
+```bash
+python fund_analyzer.py 017436 --freshness-report
+python fund_analyzer.py 017436 --freshness-report --freshness-output output/017436
+```
+
+The CLI prints a Markdown report (`# 資料新鮮度報告`) with per-asset states,
+market aggregates, refresh history, provider health and the recommended reading
+of the seven states. `--freshness-output DIR` also writes
+`freshness_report.md` and `freshness_report.json`.
+
+In the GUI, open **資料管理** and switch to the fifth tab **新鮮度**; it shows the
+same rows plus a provider-health panel, and the **刷新資料** button reuses the
+existing update plan (no separate download path).
+
+When the database is still `schema 12` the report only covers price/FX
+freshness and adds a note saying so; the `refresh_items` / `provider_health`
+tables arrive with the (separate) schema 13 upgrade.

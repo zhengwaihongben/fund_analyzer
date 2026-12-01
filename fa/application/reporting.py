@@ -220,6 +220,20 @@ def export_evaluation(report, save_dir: str | Path) -> dict:
     return evaluation.write_evaluation_artifacts(report, save_dir)
 
 
+def render_freshness_report(report) -> str:
+    """H6：把唯讀新鮮度 read model 轉成 Markdown。"""
+    from fa.application.freshness_report import render_freshness_report as render
+
+    return render(report)
+
+
+def export_freshness_report(report, save_dir: str | Path) -> dict:
+    """H6：寫出 ``freshness_report.md`` 與 ``freshness_report.json``。"""
+    from fa.application.freshness_report import export_freshness_report as export
+
+    return export(report, save_dir)
+
+
 def _write(text: str, run_id: str, suffix: str,
            target_dir: str | Path | None) -> Path:
     directory = Path(target_dir) if target_dir is not None else REPORTS_DIR
@@ -240,6 +254,7 @@ __all__ = [
     "export_backtest",
     "export_comparison",
     "export_evaluation",
+    "export_freshness_report",
     "export_multi_comparison",
     "export_estimation",
     "history_backtests",
@@ -248,6 +263,7 @@ __all__ = [
     "render_backtest",
     "render_estimation",
     "render_evaluation",
+    "render_freshness_report",
     "render_run_comparison",
     "render_multi_comparison_report",
 ]

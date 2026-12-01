@@ -360,7 +360,73 @@ H5 把「來源」變成可替換的契約，並在失敗時明確說失敗，�
 `tests/test_provider_fallback_integration.py`（6）共 61 個 unittest；全部使用
 假 provider 或 `%TEMP%` 複本，不連網、不碰正式庫。
 
-## 12. 後續接入點（不在本批）
+## 12. H6：唯讀新鮮度報告與 GUI 第五頁（已實作）
+
+### 12.1 入口
+
+* CLI：`python fund_analyzer.py 017436 --freshness-report`
+  （`--freshness-output DIR` 另寫 `freshness_report.md`／`freshness_report.json`）。
+* GUI：資料管理視窗第五頁「新鮮度」（`TAB_TITLES`），第一次切到該頁時載入，
+  另有「重新整理新鮮度」與「刷新資料」兩個按鈕。
+* 程式入口：`fa.application.freshness_report`（`build_freshness_report`、
+  `render_freshness_report`、`export_freshness_report`）；`fa.application.reporting`
+  另有兩個薄封裝。
+
+### 12.2 唯讀保證
+
+`open_read_only()` 以 `file:…?mode=ro` 開啟並設 `PRAGMA query_only=1`，開檔後先
+`SELECT 1 FROM sqlite_master` 讓壞檔立刻失敗；任何寫入嘗試會拋
+`sqlite3.OperationalError`。read model 只做 SELECT，不 import Repository，也不
+碰 `refresh_store` 的寫入函式（讀歷史時只呼叫 `load_refresh_history`）。
+
+### 12.3 七個狀態的中文標籤
+
+| API 值 | 中文 |
+| --- | --- |
+| `fresh` | 新鮮 |
+| `delayed` | 延遲 |
+| `stale` | 過期 |
+| `missing` | 缺資料 |
+| `unavailable` | 不可用 |
+| `blocked` | 受阻 |
+| `not_expected` | 非預期（今日無此資料） |
+
+`fresh` 列的 `reason_code` 顯示為空字串；其餘列沿用 `freshness.assess()` 的
+reason code（例如 `stale:missed-update`、`calendar-unverified:SIX`）。
+
+### 12.4 15 個驗收場景（S1–S15）
+
+| 編號 | 場景 | 期望 |
+| --- | --- | --- |
+| S1 | 沒有價格列 | `missing`／`missing:no-data` |
+| S2 | 最新 bar 已覆蓋預期交易日 | `fresh`，reason 空 |
+| S3 | 落後 3 個交易日 | `stale`，`staleness_trading_days >= 2` |
+| S4 | provider 回空資料 | `no-bars`，不寫 revision |
+| S5 | provider 只回舊 bar | `stale-session`，不寫入 |
+| S6 | 主 provider 例外 | 鏈 `failed`，該檔扣留不估值 |
+| S7 | 第二家成功 | `fallback-ok`，摘要記 `fallback:A->B` |
+| S8 | 全部失敗 | `failed`，錯誤保留 `all-failed` |
+| S9 | 匯率過期 | `stale`（FX 錨點 US） |
+| S10 | 美股假日 | `not_expected` |
+| S11 | 夏令時間切換 | 3/6 為 21:15Z、3/9 為 20:15Z |
+| S12 | 同一輪第二次刷新 | in-flight guard 擋下，只剩一筆 run |
+| S13 | 多執行緒同時讀 | 各連線結果逐位元相同 |
+| S14 | 資料庫損毀／不存在 | CLI 回 exit 2（不拋 traceback） |
+| S15 | 歷史重放 | 0 次下載、read model 與重放前完全相同 |
+
+對應測試：`tests/test_freshness_report.py`（12 個 method）與
+`tests/test_freshness_scenarios.py`（恰 15 個 method，時鐘由測試注入，零網路、
+零 `sleep`、零 skip）。
+
+### 12.5 已知限制
+
+* `schema 12` 的正式庫沒有 `refresh_items`／`provider_health` 資料表，報告只會
+  顯示價格與匯率的新鮮度，並在「備註」標明 `schema 12`。
+* 市場彙總列以各市場最新一筆 `market_prices` 判斷，非逐檔統計。
+* 真正的 fallback 仍受 H5-A2 限制（預設鏈長 1）；GUI 只顯示已落地的
+  `failure_reason`。
+
+## 13. 後續接入點（不在本批）
 
 * **正式庫升級**：schema 13 的 migration 已交付，但正式庫仍是 12；升級要走
   「備份 → 預演 → 還原」的獨立批次，不隨程式上線。
