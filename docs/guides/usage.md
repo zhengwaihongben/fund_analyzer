@@ -151,3 +151,52 @@ and SHA-256, plus the rebuild SQL). It never embeds price or FX rows.
   gap, or more than 2 % / 10 sessions without a rate, is refused with a message
   that points at **資料管理 → 更新 → 缺失補齊**. The backtest engine still
   produces CNY-based runs only; conversion applies to comparison and reports.
+
+## Data freshness (Phase H1/H2)
+
+`fa/data/freshness.py` answers one question per observation: *should this data
+have been refreshed yet?* It returns one of seven states and a machine readable
+`reason_code`; the upper-case glossary below is only documentation, the API uses
+lower case strings (`freshness.state == "stale"`).
+
+| API state | 文件用語 | 意義 |
+| --- | --- | --- |
+| `fresh` | FRESH | 已取得最新一次應有的資料 |
+| `delayed` | DELAYED | 超過預期時間但仍在 grace 內 |
+| `stale` | STALE | 超過 grace，缺少至少一個交易日的資料 |
+| `missing` | MISSING | 完全沒有資料 |
+| `unavailable` | UNAVAILABLE | 有舊資料，但 provider 目前不可用 |
+| `blocked` | BLOCKED | 無法判斷（未知市場或日曆未驗證），不降級成 stale |
+| `not_expected` | NOT_EXPECTED | 市場休市，今天本來就不該有新資料 |
+
+```python
+from fa.data.freshness import assess, expected_available_at
+
+expected_available_at("US", date(2026, 11, 25), "daily_price")  # 21:15Z
+got = assess("AAPL", "daily_price", "US", now=now,
+             latest_market_timestamp=last_bar, latest_available_at=last_seen)
+got.state, got.reason_code
+```
+
+`expected_available_at` never adds the policy grace period: it is the moment
+the provider *can first* publish the data. The grace window only decides
+whether an observation is reported as `delayed` instead of `stale`.
+
+`fa/data/refresh_coordinator.py` turns those assessments into one deduplicated
+plan per cycle and executes it through an injected fetcher. Grouping is by
+`(data_type, market)`, priority `0` runs first, and a successful fetch never
+rewrites the assessment — a refreshed STALE row still reports
+`stale:missed-update`, because refreshing is not evidence that the data was
+correct.
+
+```python
+from fa.data.refresh_coordinator import plan_refresh, execute_refresh
+
+plan = plan_refresh(needs, now=now, in_flight=inflight, max_per_cycle=20)
+run = execute_refresh(plan, fetch=lambda asset, kind, market: ..., now=now)
+run.counts()  # {"ok": .., "failed": .., "timeout": .., "rate_limited": ..}
+```
+
+Both modules are pure: they do not open the database, the filesystem or the
+network. Persisting a run is a later batch (H4); wiring `assess` into the price
+and FX pipelines is H3.
