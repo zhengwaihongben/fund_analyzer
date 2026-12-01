@@ -125,6 +125,70 @@ assessment 與 plan，讓報表能說明「這筆判定用哪一版政策」。
 | `tests/test_freshness.py` | 七狀態與 `is_usable`、40 組政策、policy 驗證、預期時間參考值（含早收／休市／未知市場）、DELAYED／STALE／MISSING／UNAVAILABLE／BLOCKED、`to_dict` 11 鍵、frozen、詞彙隔離 |
 | `tests/test_refresh_coordinator.py` | 合併與排序、priority、三種 drop、`not-required`、missing 必抓、in-flight／budget、policy_version、成功不重寫 assessment、重試與退避、rate_limited 不重試、timeout、counts／序列化、純度掃描 |
 
+## 9. H3：估算流程中的刷新（已實作）
+
+H1／H2 只提供「判斷」與「執行」的零件，H3 把它們接進 `estimate_qdii_nav`。
+
+### 9.1 六個 gate 動作
+
+| 動作 | 觸發條件 | 會下載 |
+| --- | --- | --- |
+| `refresh` | `stale`／`missing`；或 `blocked` 且 reason 為 `calendar-unverified:` 且允許 fallback | 是 |
+| `skip-fresh` | `fresh` | 否 |
+| `skip-delayed` | `delayed`（仍在 grace 內） | 否 |
+| `skip-not-expected` | `not_expected`（休市、未到公布窗口） | 否 |
+| `skip-provider-unavailable` | `unavailable`（供應商自己說沒資料） | 否 |
+| `skip-blocked` | 其他 `blocked`（如 `unknown-market:EBS`、拒絕 fallback） | 否 |
+
+`decide()` 的順序是「狀態 → reason → fallback 政策」，`group()` 只收
+`wants_refresh` 的觸發，鍵為 `(data_type, market, target_session)`，因此同一個
+估值對同一個市場最多下載一次。
+
+### 9.2 估值的五步流程
+
+1. 讀取：`_market_data` 先用 `_db_prices` 讀 PIT 視圖；
+2. 判斷：`assess()` + `expected_session_for()` + `decide()` 產生觸發；
+3. 刷新：`market_refresh.refresh_market_data(triggers, ...)`，價格先於匯率；
+4. 重讀：**只有**重新讀取的 PIT 視圖會被用來估值，供應商回傳值不直接使用；
+5. 扣留：重讀後尾日仍未到 `target_session` 的持倉標成 `stale-refresh-failed`
+   並自估值中移除。
+
+### 9.3 逐持倉的可見性
+
+`record["price_status"]` 每檔持倉一筆，四個鍵：
+
+| 鍵 | 值 |
+| --- | --- |
+| `status` | `refreshed`／`fresh`／`delayed`／`not-expected`／`blocked`／`provider-unavailable`／`database`／`untimed`／`stale-refresh-failed` |
+| `market` | 持倉市場 |
+| `reason` | fresh 的 `reason_code`，或刷新失敗原因（`provider-error: …`、`tail-before-target-session` 等） |
+| `source` | `refreshed`（重讀後可用）或 `database-stale`（被扣留） |
+
+`record["refresh"]` 則記錄整次決策：`enabled`、`now`、`trigger_actions`、
+`triggers`、`outcome`（downloads／attempted／refreshed／failed／groups）與
+`fx`（needed／attempted／ok／error）。任何刷新失敗都**不會**新增 blocking 理由，
+只會走 `provider-degraded` 既有詞彙（H-H）。
+
+### 9.4 `refresh_data` 三態
+
+* `None`（預設）：只有在「即時估值」時刷新（`as_of is None` 且給了 repository）；
+* `True`：明確要求刷新（測試與手動修復用）；
+* `False`：完全關閉，資料庫有什麼就用什麼（回測與重放必須維持此行為）。
+
+關閉時不會產生任何網路請求、也不會新增 revision；既有測試與品質分級不變。
+
+### 9.5 已知限制
+
+* 刷新視窗只看最近 10 個日曆日（`REFRESH_LOOKBACK_DAYS`），更早的缺口仍由
+  歷史回補流程處理；
+* 沒有發布時間的舊資料（`untimed`）不會被刷新，也不會被當成新鮮；
+* `EBS`（SIX 虛擬交易所）目前無市場日曆，`NOVN`／`ROP SW` 會得到
+  `unknown-market:EBS → skip-blocked`，屬已知限制；
+* 判斷依賴主機時鐘（`datetime.now`），把系統時間調到過去會讓「尚未到公布時間」
+  的資料被視為新鮮；
+* H3 只做「即時刷新的決策與扣留」，不負責補歷史缺口，也不改動 `price_pipeline`
+  與 `fx_pipeline` 的內部決策。
+
 ## 9. 後續接入點（不在本批）
 
 * **H3**：`price_pipeline`／`fx_pipeline` 在抓取前用 `assess` 決定是否要抓，並把

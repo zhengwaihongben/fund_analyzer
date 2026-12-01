@@ -35,9 +35,11 @@ from fa.analysis.estimation_backtest import backfill_history, read_history, writ
 from fa.analysis.returns import calculate_asset, series_from_frame
 from fa.analysis.valuation import value_portfolio
 from fa.analysis.valuation_dates import resolve_valuation_dates
+from fa.data import market_refresh, refresh_gate
 from fa.data.asset_classifier import build_assets
 from fa.config import FX_PIPELINE_ENABLED
 from fa.data.database.connection import DatabaseError
+from fa.data.freshness import FreshnessState, assess as assess_freshness
 from fa.data.estimation_storage import (
     persist_estimate,
     write_inputs_snapshot,
@@ -128,7 +130,8 @@ def _pit_moment(as_of: datetime | None) -> datetime:
 
 
 def _resolve_fx(currencies, repository, *, start: date, end: date,
-                as_of: datetime | None):
+                as_of: datetime | None, now: datetime | None = None,
+                refresh: bool = True, report: dict | None = None):
     """FX series for the estimate plus a label saying which path produced them.
 
     ``pipeline-pit`` writes fresh bars through :func:`update_fx` and then reads
@@ -138,8 +141,24 @@ def _resolve_fx(currencies, repository, *, start: date, end: date,
     invisible to the estimate.  ``legacy`` is the pre-Stage-2.5 download path
     and is used only when the pipeline is switched off or the database cannot
     accept the write.
+
+    Phase H3 (H3-08): the download itself is now gated.  A currency whose last
+    published rate already covers the session expected at the gate moment is
+    not requested at all, and a failed FX refresh degrades the estimate
+    (``report["fx"]["ok"] is False``) instead of quietly reusing old rates.
     """
     warnings: list[str] = []
+    fx_report: dict = {
+        "trigger_actions": {},
+        "needed": [],
+        "attempted": False,
+        "ok": None,
+        "downloads": 0,
+        "skipped": {},
+        "error": "",
+    }
+    if report is not None:
+        report["fx"] = fx_report
     wanted = sorted({normalise_currency(code) for code in currencies if code})
     wanted = [code for code in wanted if code and code != "CNY"]
     if not wanted:
@@ -148,20 +167,55 @@ def _resolve_fx(currencies, repository, *, start: date, end: date,
         if repository is None:
             warnings.append("沒有資料庫可用，FX 改用舊下載路徑（無 PIT 保證）")
         return _fx_series(fetch_fx_rates(wanted, start=start, end=end)), "legacy", warnings
-    try:
-        outcome = update_fx(
-            FxRequest(currencies=wanted, start=start, end=end), repository
-        )
-    except DatabaseError as exc:
-        warnings.append(f"FX pipeline 無法寫入資料庫（{exc}），改用舊下載路徑（無 PIT 保證）")
-        return _fx_series(fetch_fx_rates(wanted, start=start, end=end)), "legacy", warnings
-    except Exception as exc:  # noqa: BLE001 - pipeline 失敗不應讓估算失敗
-        warnings.append(f"FX pipeline 失敗：{exc}")
-    else:
-        warnings.extend(outcome.warnings)
-        for code, reason in sorted(outcome.skipped.items()):
-            warnings.append(f"{code}: {reason}")
-    moment = _pit_moment(as_of)
+    moment = _pit_moment(as_of) if as_of is not None else (
+        now if now is not None else _pit_moment(None))
+    if refresh:
+        actions: dict[str, str] = {}
+        needed: list[str] = []
+        for code in wanted:
+            try:
+                stored = repository.load_fx(code)
+            except Exception:  # noqa: BLE001 - 沒有已存資料就當成 missing
+                stored = None
+            trigger = _assess_fx(code, stored, moment)
+            if trigger is None:
+                actions[code] = "skip-blocked"
+                continue
+            actions[code] = trigger.action
+            if trigger.wants_refresh:
+                needed.append(code)
+        if as_of is not None:
+            # A direct call with an explicit gate moment is the pre-H3 pipeline
+            # path: it always writes the bars first and then reads back the PIT
+            # view.  Gating only applies to live estimates (as_of is None);
+            # replay via estimate_qdii_nav passes refresh=False and downloads
+            # nothing at all.
+            actions = {code: "refresh" for code in wanted}
+            needed = list(wanted)
+        fx_report["trigger_actions"] = actions
+        fx_report["needed"] = list(needed)
+        if needed:
+            fx_report["attempted"] = True
+            try:
+                outcome = update_fx(
+                    FxRequest(currencies=needed, start=start, end=end), repository
+                )
+            except DatabaseError as exc:
+                warnings.append(
+                    f"FX pipeline 無法寫入資料庫（{exc}），改用舊下載路徑（無 PIT 保證）")
+                return _fx_series(fetch_fx_rates(wanted, start=start, end=end)), "legacy", warnings
+            except Exception as exc:  # noqa: BLE001 - pipeline 失敗不應讓估算失敗
+                fx_report["ok"] = False
+                fx_report["error"] = f"{type(exc).__name__}: {exc}"
+                warnings.append(f"FX pipeline 失敗：{exc}")
+                warnings.append("匯率刷新失敗，沿用已公布匯率（未把舊匯率標成新）")
+            else:
+                fx_report["ok"] = True
+                fx_report["downloads"] = int(getattr(outcome, "downloads", 0) or 0)
+                fx_report["skipped"] = dict(getattr(outcome, "skipped", {}) or {})
+                warnings.extend(outcome.warnings)
+                for code, reason in sorted(outcome.skipped.items()):
+                    warnings.append(f"{code}: {reason}")
     series: dict[str, FxSeries] = {}
     for code in wanted:
         try:
@@ -207,8 +261,15 @@ def _provider_evidence() -> dict[str, dict]:
 def estimate_qdii_nav(fund_code: str, save_dir: Path, cfg: dict | None = None,
                       as_of: datetime | None = None, target_nav_date=None,
                       use_cache: bool = True, write: bool = True,
-                      repository=None, strict_pit: bool = False) -> dict:
-    """Estimate the latest unpublished fund NAV.  Never raises on data gaps."""
+                      repository=None, strict_pit: bool = False, *,
+                      refresh_data: bool | None = None) -> dict:
+    """Estimate the latest unpublished fund NAV.  Never raises on data gaps.
+
+    ``refresh_data`` is a three-state switch (H3-10): ``None`` means "refresh
+    when this is a live estimate" (no ``as_of`` and a writable repository),
+    ``True`` forces the freshness gate on, ``False`` keeps the pre-H3 read-only
+    behaviour.  A replay (``as_of`` given) therefore never downloads anything.
+    """
     cfg = cfg or {}
     save_dir = Path(save_dir)
     save_dir.mkdir(parents=True, exist_ok=True)
@@ -287,8 +348,14 @@ def estimate_qdii_nav(fund_code: str, save_dir: Path, cfg: dict | None = None,
 
     tickers = [str(t) for t in holdings["ticker"].tolist() if str(t).strip()]
     look_start = base_date - timedelta(days=10)
+    if refresh_data is None:
+        refresh = bool(as_of is None and repository is not None)
+    else:
+        refresh = bool(refresh_data)
+    refresh_report: dict = {}
     price_series, price_hits = _market_data(
-        tickers, look_start, target_date, repository
+        tickers, look_start, target_date, repository,
+        refresh=refresh, report=refresh_report,
     )
 
     assets = build_assets(holdings, price_hits)
@@ -302,6 +369,7 @@ def estimate_qdii_nav(fund_code: str, save_dir: Path, cfg: dict | None = None,
     }
     fx_map, fx_source, fx_warnings = _resolve_fx(
         currencies, repository, start=look_start, end=target_date, as_of=as_of,
+        refresh=refresh, report=refresh_report,
     )
 
     def _fx_for(asset: Asset) -> FxSeries | None:
@@ -357,6 +425,16 @@ def estimate_qdii_nav(fund_code: str, save_dir: Path, cfg: dict | None = None,
     market_data_date = max(market_dates) if market_dates else None
 
     holdings_scope = str(portfolio.get("holdings_scope") or "")
+    price_failed = sorted(
+        ticker for ticker, hit in price_hits.items()
+        if hit.get("status") == "stale-refresh-failed")
+    fx_report = refresh_report.get("fx") or {}
+    fx_failed = fx_report.get("ok") is False
+    provider_evidence = _providers_with_refresh_failures(
+        _provider_evidence(),
+        price_failed=bool(price_failed),
+        fx_failed=fx_failed,
+    )
     quality = assess_qdii_quality(
         results,
         as_of=target_date,
@@ -370,7 +448,7 @@ def estimate_qdii_nav(fund_code: str, save_dir: Path, cfg: dict | None = None,
             "pit_status": look_ahead_status.value,
             "disclosed_weight": float(summary.disclosed_weight or 0.0),
         },
-        providers=_provider_evidence(),
+        providers=provider_evidence,
         base_nav_fresh=_base_nav_is_fresh(nav_df, base_date, target_date),
         calendar_fallback=calendar_fallback,
     )
@@ -378,6 +456,10 @@ def estimate_qdii_nav(fund_code: str, save_dir: Path, cfg: dict | None = None,
 
     warnings_list: list[str] = list(portfolio.get("warnings") or [])
     warnings_list.extend(fx_warnings)
+    if price_failed:
+        warnings_list.append(
+            f"{len(price_failed)} 個持倉的價格刷新失敗，已停止以該價格估值："
+            f"{'、'.join(price_failed)}")
     if look_ahead_status is LookAheadStatus.ESTIMATED_DISCLOSURE:
         warnings_list.append(
             "持倉披露日為推算值（estimated），嚴格 PIT 模式不會採用；"
@@ -463,6 +545,23 @@ def estimate_qdii_nav(fund_code: str, save_dir: Path, cfg: dict | None = None,
         ),
     )
     record["fx_source"] = fx_source
+    record["refresh"] = {
+        "enabled": bool(refresh_report.get("enabled")),
+        "now": refresh_report.get("now"),
+        "trigger_actions": dict(refresh_report.get("trigger_actions") or {}),
+        "triggers": list(refresh_report.get("triggers") or []),
+        "outcome": dict(refresh_report.get("outcome") or {}),
+        "fx": dict(refresh_report.get("fx") or {}),
+    }
+    record["price_status"] = {
+        ticker: {
+            "status": str(hit.get("status") or ""),
+            "market": str(hit.get("market") or ""),
+            "reason": str(hit.get("reason") or ""),
+            "source": str(hit.get("source") or ""),
+        }
+        for ticker, hit in price_hits.items()
+    }
     if isinstance(record.get("inputs"), dict):
         record["inputs"]["fx_source"] = fx_source
         record["inputs"].update({
@@ -504,28 +603,110 @@ def _snapshot_view(fund_code: str, selection: dict, assets: list[Asset]):
     )
 
 
-def _market_data(tickers: list[str], start: date, end: date, repository=None):
+def _market_data(tickers: list[str], start: date, end: date, repository=None, *,
+                 now: datetime | None = None, refresh: bool = True,
+                 provider=None, report: dict | None = None):
     """Prices for the estimation window, database first, network second.
 
     The window is the valuation interval itself (plus a few days of slack), not
     a fixed lookback: an estimate for a July target date must not be built from
     the last month of November quotes.
+
+    Phase H3 (H3-03): when the estimate may spend a download, every stored
+    series is judged by the freshness gate first.  A series that is allowed to
+    refresh is re-read from the point-in-time view afterwards — the provider's
+    answer is never used directly — and a series whose refresh did not reach the
+    target session is **withheld** rather than valued from the stale price.
     """
+    moment = now if now is not None else datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    enabled = bool(
+        refresh
+        and repository is not None
+        and callable(getattr(repository, "save_prices", None))
+    )
+    report = report if report is not None else {}
+    report["enabled"] = enabled
+    report["now"] = moment.isoformat()
+    report.setdefault("trigger_actions", {})
+    report.setdefault("triggers", [])
+    report.setdefault("outcome", {})
+
     series_map: dict = {}
     hits: dict = {}
     missing: list[str] = []
+    triggers: list = []
+    sessions: dict[str, date | None] = {}
     for ticker in tickers:
         cached = _db_prices(repository, ticker, start, end)
         if cached is None:
             missing.append(ticker)
             continue
-        series_map[ticker] = cached
-        hits[ticker] = {
+        base_hit = {
             "market": cached.market,
             "currency": cached.currency,
             "symbol": ticker,
-            "source": "database",
+            "reason": "",
         }
+        series_map[ticker] = cached
+        if not _has_timestamps(cached):
+            # Legacy rows carry no publication evidence; refreshing them would
+            # invent an availability instant (spec §7.2, ruling H3-03 step 2).
+            hits[ticker] = dict(base_hit, source="database", status="untimed",
+                                reason="no-availability-evidence")
+            continue
+        if not enabled:
+            hits[ticker] = dict(base_hit, source="database", status="database")
+            continue
+        try:
+            assessment, trigger = _assess_series(ticker, cached, moment)
+        except Exception as exc:  # noqa: BLE001 - 單一 ticker 的 gate 失敗只影響自己
+            hits[ticker] = dict(
+                base_hit, source="database", status="blocked",
+                reason=f"gate-error:{type(exc).__name__}: {exc}")
+            continue
+        triggers.append(trigger)
+        sessions[ticker] = trigger.target_session
+        report["trigger_actions"][ticker] = trigger.action
+        hits[ticker] = dict(
+            base_hit, source="database", status=_gate_status(trigger.action),
+            reason=assessment.reason_code, gate=trigger.action, state=trigger.state)
+
+    outcome = market_refresh.RefreshOutcome()
+    if triggers:
+        outcome = market_refresh.refresh_market_data(
+            triggers, repository, now=moment, price_provider=provider)
+    report["triggers"] = [trigger.to_dict() for trigger in triggers]
+    report["outcome"] = outcome.to_dict()
+
+    refreshed = set(outcome.refreshed)
+    for trigger in triggers:
+        ticker = trigger.asset_id
+        if trigger.action != "refresh":
+            continue
+        target = sessions.get(ticker) or trigger.target_session
+        if ticker not in refreshed:
+            hits[ticker].update({
+                "status": "stale-refresh-failed",
+                "source": "database-stale",
+                "reason": _refresh_failure_reason(outcome, ticker, trigger),
+            })
+            series_map.pop(ticker, None)
+            continue
+        reread = _db_prices(repository, ticker, start, end)
+        tail = reread.points[-1].price_date if reread is not None and reread.points else None
+        if tail is None or (target is not None and tail < target):
+            hits[ticker].update({
+                "status": "stale-refresh-failed",
+                "source": "database-stale",
+                "reason": trigger.reason_code or "stale:missed-update",
+            })
+            series_map.pop(ticker, None)
+            continue
+        series_map[ticker] = reread
+        hits[ticker].update({"status": "refreshed", "source": "refreshed"})
+
     if missing:
         fetched = fetch_holding_prices(missing, start=start, end=end) or {}
         for ticker, hit in fetched.items():
@@ -545,9 +726,103 @@ def _market_data(tickers: list[str], start: date, end: date, repository=None):
                 "currency": series.currency,
                 "symbol": (hit or {}).get("symbol") or ticker,
                 "source": "yahoo",
+                "status": "network",
+                "reason": "",
             }
             _save_prices(repository, series)
     return series_map, hits
+
+
+_GATE_STATUS = {
+    "refresh": "refreshing",
+    "skip-fresh": "fresh",
+    "skip-delayed": "delayed",
+    "skip-not-expected": "not-expected",
+    "skip-blocked": "blocked",
+    "skip-provider-unavailable": "unavailable",
+}
+
+
+def _gate_status(action: str) -> str:
+    return _GATE_STATUS.get(action, "blocked")
+
+
+def _has_timestamps(series) -> bool:
+    """True when the last point carries any publication evidence at all."""
+    points = getattr(series, "points", None) or []
+    if not points:
+        return False
+    last = points[-1]
+    return any(
+        getattr(last, name, None) is not None
+        for name in ("market_timestamp", "available_at", "fetched_at")
+    )
+
+
+def _assess_series(ticker: str, series, moment: datetime):
+    """Freshness verdict plus the gate decision for one stored price series."""
+    last = series.points[-1]
+    assessment = assess_freshness(
+        ticker, "daily_price", series.market, now=moment,
+        latest_market_timestamp=last.market_timestamp,
+        latest_available_at=last.available_at,
+        latest_fetched_at=last.fetched_at,
+    )
+    session = refresh_gate.expected_session_for(series.market, "daily_price", now=moment)
+    return assessment, refresh_gate.decide(
+        assessment, now=moment, target_session=session)
+
+
+def _assess_fx(code: str, series, moment: datetime):
+    """Gate decision for one currency, anchored on the US session (ruling H-K)."""
+    points = getattr(series, "points", None) or []
+    last = points[-1] if points else None
+    market_timestamp = getattr(last, "market_timestamp", None) if last else None
+    if market_timestamp is None and last is not None:
+        market_timestamp = datetime.combine(
+            last.price_date, datetime.min.time(), tzinfo=timezone.utc)
+    try:
+        assessment = assess_freshness(
+            code, "fx_rate", refresh_gate.FX_ANCHOR_MARKET, now=moment,
+            latest_market_timestamp=market_timestamp,
+            latest_available_at=getattr(last, "available_at", None) if last else None,
+            latest_fetched_at=getattr(last, "fetched_at", None) if last else None,
+        )
+        session = refresh_gate.expected_session_for(
+            refresh_gate.FX_ANCHOR_MARKET, "fx_rate", now=moment)
+        return refresh_gate.decide(assessment, now=moment, target_session=session)
+    except Exception:  # noqa: BLE001 - FX 的 gate 失敗不得讓估算失敗
+        return None
+
+
+def _refresh_failure_reason(outcome, ticker: str, trigger) -> str:
+    for group in getattr(outcome, "groups", ()):
+        if ticker in group.skipped:
+            return str(group.skipped[ticker])
+        if not group.ok and ticker in group.asset_ids and group.error:
+            return str(group.error)
+    return trigger.reason_code or "stale:missed-update"
+
+
+def _providers_with_refresh_failures(evidence: dict, *, price_failed: bool = False,
+                                     fx_failed: bool = False) -> dict:
+    """Mark the provider evidence ``degraded`` when a refresh failed (H3-04).
+
+    The blocking vocabulary is closed (H-H), so the visible signal is the
+    existing ``provider-degraded`` code; the refresh detail stays in
+    ``record["refresh"]`` and ``record["price_status"]``.
+    """
+    result = {name: dict(entry) for name, entry in (evidence or {}).items()
+              if isinstance(entry, dict)}
+    for name, failed in (("price", price_failed), ("fx", fx_failed)):
+        if not failed:
+            continue
+        entry = dict(result.get(name) or {})
+        entry["status"] = "degraded"
+        entry["provider"] = str(entry.get("provider") or name)
+        entry["refresh_failed"] = True
+        result[name] = entry
+    return result
 
 
 def _db_prices(repository, ticker: str, start: date, end: date):
