@@ -9,6 +9,8 @@ from pathlib import Path
 from unittest import mock
 
 from fa.data import holdings_service
+from fa.data.database.connection import connect
+from fa.data.database.repository import Repository
 from fa.data.holdings_service import (
     SCOPE_FULL_PORTFOLIO,
     SCOPE_PARTIAL,
@@ -23,6 +25,8 @@ from fa.data.holdings_service import (
     HoldingsView,
     load_holdings_view,
 )
+from fa.models.asset import Asset, AssetType
+from fa.models.holding import HoldingSnapshot
 
 ROOT = Path(__file__).resolve().parent.parent
 CSV_FUND = "017436"
@@ -72,13 +76,95 @@ def _make_legacy_database(folder, *, rows=3, estimated=1):
     return path
 
 
+_FIXTURE_ASSETS = (
+    ("ROP SW", 0.0800, "SIX", "CHF"),
+    ("LLY", 0.0700, "US", "USD"),
+    ("AAPL", 0.0600, "US", "USD"),
+    ("MSFT", 0.0500, "US", "USD"),
+    ("NVDA", 0.0450, "US", "USD"),
+    ("AMZN", 0.0450, "US", "USD"),
+    ("GOOGL", 0.0400, "US", "USD"),
+    ("META", 0.0300, "US", "USD"),
+    ("AVGO", 0.0200, "US", "USD"),
+    ("TSM", 0.0209, "US", "USD"),
+)
+_FIXTURE_TOTAL_WEIGHT = 0.4609
+
+
+def _fixture_snapshot(*, scope=SCOPE_TOP10, quarter="2026Q3",
+                      holding_date=date(2026, 9, 30),
+                      disclosure_date=date(2026, 10, 21)):
+    """A ten-row holdings snapshot; ``scope`` is what the revision will claim."""
+    assets = [
+        Asset(
+            asset_id=f"asset-{index}",
+            name=f"Name {ticker}",
+            asset_type=AssetType.EQUITY,
+            ticker=ticker,
+            market=market,
+            currency=currency,
+            weight=weight,
+            holding_date=holding_date,
+            source="test-fixture",
+        )
+        for index, (ticker, weight, market, currency) in enumerate(_FIXTURE_ASSETS)
+    ]
+    return HoldingSnapshot(
+        fund_code=DB_FUND,
+        assets=assets,
+        quarter=quarter,
+        holding_date=holding_date,
+        disclosure_date=disclosure_date,
+        disclosure_date_type="estimated",
+        holdings_scope=scope,
+        total_reported_weight=_FIXTURE_TOTAL_WEIGHT,
+        source="eastmoney-page",
+    )
+
+
+def _make_schema12_database(folder, *, snapshot=None):
+    """A self-contained schema 12 database built through the product API.
+
+    The file lives under the caller's ``tempfile`` directory, so the test never
+    reads or writes the production database: ``connect`` migrates an empty file
+    and ``Repository.save_snapshot`` writes the head row, the holdings mirror
+    and the revision (with its revision assets) that the service reads back.
+    """
+    path = Path(folder) / "schema12.db"
+    conn = connect(path)
+    try:
+        conn.execute(
+            "INSERT INTO funds (fund_code, name, is_qdii, source, updated_at)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (DB_FUND, "Fixture QDII", 1, "test-fixture", "2026-11-01T00:00:00"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    repository = Repository(path)
+    try:
+        repository.save_snapshot(snapshot if snapshot is not None else _fixture_snapshot())
+    finally:
+        repository.close()
+    return path
+
+
 class DatabaseHoldingsTests(unittest.TestCase):
-    """The schema 12 database path: the current revision owns the provenance."""
+    """The schema 12 database path: the current revision owns the provenance.
+
+    The fixture is a temporary database written by this test module.  It must
+    not depend on whatever the production database happens to hold today: a
+    routine data refresh once changed the newest snapshot's revision scope and
+    turned these assertions red even though the service behaved correctly.
+    """
 
     def setUp(self):
-        self.view = load_holdings_view(DB_FUND)
+        self._folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self._folder.cleanup)
+        self.path = _make_schema12_database(self._folder.name)
+        self.view = load_holdings_view(DB_FUND, db_path=self.path)
 
-    def test_legacy_database_returns_ten_rows_and_the_disclosed_weight(self):
+    def test_the_snapshot_returns_ten_rows_and_the_disclosed_weight(self):
         self.assertEqual(self.view.status, STATUS_OK)
         self.assertTrue(self.view.source.startswith("db"), self.view.source)
         self.assertEqual(len(self.view.rows), 10)
@@ -89,8 +175,7 @@ class DatabaseHoldingsTests(unittest.TestCase):
         self.assertEqual(self.view.holding_date, date(2026, 9, 30))
 
     def _current_revision(self):
-        conn = holdings_service.connect(
-            holdings_service.default_db_path(), read_only=True, allow_old_schema=True)
+        conn = holdings_service.connect(self.path, read_only=True, allow_old_schema=True)
         try:
             head = conn.execute(
                 "SELECT current_revision_id, holdings_scope, disclosure_date_type"
@@ -153,11 +238,38 @@ class DatabaseHoldingsTests(unittest.TestCase):
             return real_connect(path, **kwargs)
 
         with mock.patch.object(holdings_service, "connect", side_effect=spy):
-            load_holdings_view(DB_FUND)
+            load_holdings_view(DB_FUND, db_path=self.path)
         self.assertTrue(calls)
         for _path, kwargs in calls:
             self.assertIs(kwargs.get("read_only"), True)
             self.assertIs(kwargs.get("allow_old_schema"), True)
+
+    def test_a_newer_snapshot_without_scope_evidence_is_unknown(self):
+        """Data drift must not turn the older fixture assertions red.
+
+        A routine refresh can append a snapshot whose revision carries no scope
+        evidence (``unknown_scope``).  The service then reports the scope as
+        unknown for that snapshot while the revision still owns the
+        provenance -- the production behaviour observed on 2026-12-01.
+        """
+        with tempfile.TemporaryDirectory() as folder:
+            path = _make_schema12_database(folder)
+            repository = Repository(path)
+            try:
+                repository.save_snapshot(_fixture_snapshot(
+                    scope=SCOPE_UNKNOWN,
+                    quarter="2026Q4",
+                    holding_date=date(2026, 10, 31),
+                    disclosure_date=date(2026, 11, 20),
+                ))
+            finally:
+                repository.close()
+            view = load_holdings_view(DB_FUND, db_path=path)
+        self.assertEqual(view.holdings_scope, SCOPE_UNKNOWN)
+        self.assertEqual(view.scope_source, SCOPE_SOURCE_REVISION)
+        self.assertNotEqual(view.holdings_scope, SCOPE_TOP10)
+        self.assertIn("口徑未知", view.scope_label)
+        self.assertEqual(len(view.rows), 10)
 
 
 class LegacySchemaInferenceTests(unittest.TestCase):
