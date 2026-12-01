@@ -16,6 +16,7 @@ from fa.data import fx_pipeline, price_pipeline
 from fa.data import refresh_gate
 from fa.data.fx_pipeline import FxRequest
 from fa.data.price_pipeline import PriceRequest
+from fa.data.provider_adapters import default_fx_chain, default_price_chain
 
 #: Download window for a refresh: the recent gap, not the whole valuation window.
 REFRESH_LOOKBACK_DAYS = 10
@@ -162,6 +163,8 @@ def refresh_prices(groups, repository, *, provider=None, now,
     """One :func:`price_pipeline.update_prices` call per price group."""
     if repository is None:
         return RefreshOutcome()
+    if provider is None:
+        provider = default_price_chain().as_price_provider()
     results: list[RefreshGroupResult] = []
     for group in groups:
         start, end = _window(group.target_session, now, lookback_days)
@@ -215,6 +218,8 @@ def refresh_fx(groups, repository, *, provider=None, now,
     """One :func:`fx_pipeline.update_fx` call per FX group."""
     if repository is None:
         return RefreshOutcome()
+    if provider is None:
+        provider = default_fx_chain().as_fx_provider()
     results: list[RefreshGroupResult] = []
     for group in groups:
         start, end = _window(group.target_session, now, lookback_days)

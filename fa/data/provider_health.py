@@ -186,4 +186,45 @@ def _probe(info: dict, kind: str, timeout: float | None) -> None:
         info["error_kind"] = _error_kind(exc)
 
 
-__all__ = ["DEFAULT_DATABASE", "ERROR_KINDS", "HEALTH_STATES", "provider_health"]
+def persisted_health(*, database: Path | str | None = None,
+                     provider: str = PROVIDER_NAME,
+                     kind: str = KIND_PRICE) -> dict | None:
+    """Return the persisted ``(provider, kind)`` health row, if any (H5-06).
+
+    This is a read-only peek at ``provider_health`` (schema 13).  A schema 12
+    database, a missing row, or any SQLite error yields ``None`` instead of an
+    exception: health is evidence, never a reason to fail an estimation.
+    """
+    path = Path(database) if database is not None else DEFAULT_DATABASE
+    if not path.exists():
+        return None
+    conn = None
+    row = None
+    try:
+        conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+        conn.execute("PRAGMA query_only = 1")
+        row = conn.execute(
+            "SELECT provider, kind, health_state, consecutive_failures,"
+            " last_success_at, last_failure_at, last_error_code"
+            " FROM provider_health WHERE provider = ? AND kind = ?"
+            " ORDER BY updated_at DESC LIMIT 1", (provider, kind)).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+    if row is None:
+        return None
+    return {
+        "provider": str(row[0]),
+        "kind": str(row[1]),
+        "health_state": str(row[2]),
+        "consecutive_failures": int(row[3] or 0),
+        "last_success_at": row[4],
+        "last_failure_at": row[5],
+        "last_error_code": str(row[6] or ""),
+    }
+
+
+__all__ = ["DEFAULT_DATABASE", "ERROR_KINDS", "HEALTH_STATES",
+           "persisted_health", "provider_health"]

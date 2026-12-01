@@ -250,7 +250,92 @@ store 只做「寫入與查詢」，不碰行情表、不建立 `Repository`、�
 `tests/test_refresh_store.py`（append-only、upsert、政策雜湊、歷史查詢、purge、
 舊庫相容）皆為純 unittest，全部在 `%TEMP%` 的複本上跑，開發過程不開啟正式庫。
 
-## 11. 後續接入點（不在本批）
+## 11. H5：provider 契約、fallback 鏈與刷新摘要（已實作）
+
+H1–H4 讓「要不要刷新」與「刷新結果要存哪裡」變成可證明的東西，但資料從哪裡來
+仍然只有一條隱含的路徑：`price_pipeline`/`fx_pipeline` 內部直接呼叫 Yahoo。
+H5 把「來源」變成可替換的契約，並在失敗時明確說失敗，而不是回一筆空資料。
+
+### 11.1 契約（`fa/data/provider_protocol.py`）
+
+* `ProviderSpec` 描述來源**能做什麼**：`price_basis`（`close`／
+  `adjusted_close`／`close+adj_close`／`rate`）、`currency`、`timezone`、
+  `adjustment`、`trading_calendar`、`precision`、`field_semantics`。
+* `ProviderExpectation` 描述呼叫端**需要什麼**；空欄位是 wildcard。
+  `check_compatibility()` 在呼叫前比對兩者，違反項依 `VIOLATION_CODES` 順序回報
+  （`kind-mismatch`、`price-basis-mismatch`、`currency-mismatch`、
+  `timezone-mismatch`、`adjustment-mismatch`、`trading-calendar-mismatch`、
+  `precision-insufficient`、`field-semantics-mismatch`）。
+* `ProviderResponse` 是唯一的回傳形狀；`validate_response()` 在收到資料後檢查
+  狀態、`market_timestamp`／`available_at`、價格有效性、頻率、basis，最後才判斷
+  是否落後目標交易日（`stale-session`）。
+* 兩個函式都是純函式：不寫資料庫、不建連線，因此 chain 的行為可以用假的
+  provider 完整測試。
+
+### 11.2 fallback 鏈（`fa/data/provider_chain.py`）
+
+`ProviderChain` 依序嘗試 provider，只有**失敗**才換下一家：
+
+| 情況 | 結果 |
+| --- | --- |
+| 第一個相容且回應可用 | `ok`，`fallback_used=False` |
+| 不相容（規格不符） | `rejected`，**不呼叫**（不會浪費一次下載） |
+| 例外／回應不合法 | `failed`，記 `code` 後換下一家 |
+| 第二家以後成功 | `fallback-ok`，`fallback_reason = fallback:A->B` |
+| 只有第一家可用且失敗 | `failed`／`rejected`，reasons 含 `no-fallback` |
+| 全部失敗 | reasons 含 `all-failed` |
+
+`stale` 是特例：資料可用但落後，**不觸發 fallback**（H5-E2）——換一家不會讓
+昨天的收盤變成今天的。
+
+### 11.3 投影回既有 pipeline
+
+`as_price_provider()`／`as_fx_provider()` 把鏈接回
+`price_pipeline.update_prices`／`fx_pipeline.update_fx` 的 provider 參數：
+
+* 價格：若回應仍帶著 legacy `PriceFetch`（`raw["legacy_fetch"]`），直接沿用其
+  bars，只覆寫 `provider`／`fallback_used`／`fallback_reason`；否則由 canonical
+  bars 重建。
+* 匯率：fallback 成功的 FX 一律拒絕（`fallback-not-persistable:<provider>`）。
+  現行寫入端會用 primary provider 的名字標記 bars，換家會讓資料說謊（H5-D2）。
+* 失敗鏈投影成 `PriceFetch(error=...)`／`FxFetch(error=...)`，pipeline 因而把
+  該標的放進 `skipped`，不會寫入空資料。
+
+### 11.4 健康狀態與刷新摘要
+
+* `ProviderChain.record_health(conn)` 把上一次呼叫的每個嘗試寫進
+  `provider_health`（schema 13，`(provider, kind)` 為主鍵）：成功 → `ok`／
+  `consecutive_failures=0`；失敗 → `degraded` 且累計次數；`rejected` 不寫。
+* `provider_health.persisted_health()` 是唯讀窺視：schema 12 的資料庫、缺表或
+  缺列都回 `None`，不拋例外。
+* `refresh_summary.build_summary()` 把 `FetchOutcome` 轉成
+  `refresh_items` 的列（`ok`／`fallback-ok` → `ok`、`stale`／`rejected` →
+  `skipped`、`failed` → `failed`），並算出 run 狀態：
+  有成功也有失敗 → `partial`；只有失敗 → `failed`；否則 `completed`。
+  `persist_summary()` 寫入 run 與 items 後回傳**資料庫實際的** `update_id`，
+  `load_summary()` 可再讀回來。
+
+### 11.5 已知限制
+
+* **預設鏈長度是 1**（H5-A2）：`default_price_chain()`／`default_fx_chain()`
+  仍只有 Yahoo。fallback 機制已完成並有測試，但生產環境沒有第二個真實來源，
+  所以真實的 `fallback-ok` 目前不可達。
+* **FX 換家不可持久化**（H5-D2）：即使鏈成功換到第二家，投影層也會拒絕，
+  寧可跳過這一輪匯率。
+* **舊 `provider_health()` 的 FX `last_error` 缺陷**維持原狀（本批不修），
+  新程式請改用 `persisted_health()` 或 `ProviderChain.load_health()`。
+* **GUI 尚未揭露**：`provider_health`／refresh 歷史都還沒有畫面（留給 H6）。
+* **schema 12 期間** `persisted_health()` 一律 `None`；正式庫仍是 12，升級是
+  獨立批次。
+
+### 11.6 測試
+
+`tests/test_provider_protocol.py`（19）、`tests/test_provider_adapters.py`（9）、
+`tests/test_provider_chain.py`（17）、`tests/test_refresh_summary.py`（10）、
+`tests/test_provider_fallback_integration.py`（6）共 61 個 unittest；全部使用
+假 provider 或 `%TEMP%` 複本，不連網、不碰正式庫。
+
+## 12. 後續接入點（不在本批）
 
 * **正式庫升級**：schema 13 的 migration 已交付，但正式庫仍是 12；升級要走
   「備份 → 預演 → 還原」的獨立批次，不隨程式上線。

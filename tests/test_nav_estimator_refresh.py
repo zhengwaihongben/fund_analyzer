@@ -273,10 +273,10 @@ class RefreshOutcomeTests(RefreshCase):
         record = self._run(price_provider=boom)
         status = self._status(record)
         self.assertEqual(status["status"], "stale-refresh-failed")
-        self.assertIn("no network", status["reason"])
+        self.assertIn("all-failed", status["reason"])
         outcome = record["refresh"]["outcome"]
         self.assertEqual(outcome["refreshed"], [])
-        self.assertEqual(outcome["groups"][0]["skipped"], {"LLY": "provider-error: no network"})
+        self.assertEqual(outcome["groups"][0]["skipped"], {"LLY": "exception:no-fallback+all-failed"})
         joined = " ".join(record.get("warnings") or [])
         self.assertIn("價格刷新失敗", joined)
 
