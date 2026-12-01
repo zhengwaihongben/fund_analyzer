@@ -26,6 +26,10 @@ OUTCOME_TO_ITEM_STATUS = {
 }
 #: Run level status.
 RUN_STATUSES = ("completed", "partial", "failed")
+#: Item status -> provider bucket.
+_ITEM_BUCKETS = {"ok": "ok", "failed": "failed", "skipped": "skipped"}
+#: Prefix that marks an item's reason as a fallback note.
+_FALLBACK_PREFIX = "fallback:"
 
 
 def _now() -> str:
@@ -52,20 +56,67 @@ def _item_provider(outcome: FetchOutcome) -> str:
     return ""
 
 
-def _provider_counts(outcomes: Sequence[FetchOutcome]) -> dict[str, dict[str, int]]:
+def _provider_summary_from_items(
+        items: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, int]]:
+    """Per-provider counts from the item rows (the persisted source of truth).
+
+    Both :func:`build_summary` and :func:`load_summary` use this rule, so the
+    two agree key by key; a provider that only appears in a losing attempt is
+    not counted (the row keeps just the provider finally used).
+    """
     summary: dict[str, dict[str, int]] = {}
-    for outcome in outcomes:
-        for attempt in outcome.attempts:
-            if attempt.status == "ok":
-                bucket = "ok"
-            elif attempt.status == "failed":
-                bucket = "failed"
-            else:  # rejected / stale: the provider was not used for data
-                bucket = "skipped"
-            counts = summary.setdefault(
-                attempt.provider, {"ok": 0, "failed": 0, "skipped": 0})
-            counts[bucket] += 1
+    for item in items:
+        provider = str(item.get("provider") or "")
+        bucket = _ITEM_BUCKETS.get(str(item.get("status") or ""))
+        if not provider or bucket is None:
+            continue
+        counts = summary.setdefault(
+            provider, {"ok": 0, "failed": 0, "skipped": 0})
+        counts[bucket] += 1
     return summary
+
+
+def _fallback_summary_from_items(
+        items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Fallback reasons from ok items, in item order."""
+    reasons: list[str] = []
+    for item in items:
+        if item.get("status") != "ok":
+            continue
+        reason = str(item.get("failure_reason") or "")
+        if reason.startswith(_FALLBACK_PREFIX) and reason not in reasons:
+            reasons.append(reason)
+    return {"used": len(reasons), "reasons": reasons}
+
+
+def _revision_summary_from_items(
+        items: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    """Revision counters from the item rows (only ok rows carry a new id)."""
+    with_previous = with_new = changed = 0
+    for item in items:
+        previous = item.get("previous_revision_id")
+        new = item.get("new_revision_id")
+        if previous:
+            with_previous += 1
+        if new:
+            with_new += 1
+            if new != previous:
+                changed += 1
+    return {"assets_with_previous": with_previous,
+            "assets_with_new": with_new, "changed": changed}
+
+
+def _errors_from_items(
+        items: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Distinct failure reasons, keeping the first-seen order of the rows."""
+    reasons: list[str] = []
+    for item in items:
+        if item.get("status") != "failed":
+            continue
+        reason = str(item.get("failure_reason") or "")
+        if reason and reason not in reasons:
+            reasons.append(reason)
+    return reasons
 
 
 def _run_status(successful: int, failed: int) -> str:
@@ -137,8 +188,6 @@ def build_summary(
     stamp = requested_at.isoformat() if isinstance(requested_at, datetime) else (
         str(requested_at) if requested_at else _now())
     items: list[dict[str, Any]] = []
-    errors: list[str] = []
-    fallback_reasons: list[str] = []
     successful = failed = skipped = 0
     for outcome in rows:
         status = OUTCOME_TO_ITEM_STATUS.get(outcome.status, "failed")
@@ -149,11 +198,6 @@ def build_summary(
         else:
             skipped += 1
         reason = _item_reason(outcome)
-        if status == "failed" and reason not in errors:
-            errors.append(reason)
-        if outcome.fallback_used and outcome.fallback_reason:
-            if outcome.fallback_reason not in fallback_reasons:
-                fallback_reasons.append(outcome.fallback_reason)
         items.append({
             "asset_id": str(outcome.subject),
             "data_type": str(outcome.kind or "price"),
@@ -169,9 +213,6 @@ def build_summary(
             "requested_at": stamp,
             "completed_at": stamp,
         })
-    changed = sum(
-        1 for subject, revision in new_revisions.items()
-        if previous_revisions.get(subject) != revision)
     return RefreshSummary(
         run_id=run_id,
         fund_code=str(fund_code or ""),
@@ -184,16 +225,10 @@ def build_summary(
         failed_count=failed,
         skipped_count=skipped,
         items=tuple(items),
-        provider_summary=_provider_counts(rows),
-        fallback_summary={"used": len(fallback_reasons),
-                          "reasons": fallback_reasons},
-        revision_summary={
-            "assets_with_previous": sum(
-                1 for subject in new_revisions if previous_revisions.get(subject)),
-            "assets_with_new": len(new_revisions),
-            "changed": changed,
-        },
-        errors=tuple(errors),
+        provider_summary=_provider_summary_from_items(items),
+        fallback_summary=_fallback_summary_from_items(items),
+        revision_summary=_revision_summary_from_items(items),
+        errors=tuple(_errors_from_items(items)),
     )
 
 
@@ -213,62 +248,6 @@ def persist_summary(conn: sqlite3.Connection, summary: RefreshSummary) -> str:
             conn, run_id=run_id, items=[dict(item) for item in summary.items])
     conn.commit()
     return run_id
-
-
-_ITEM_BUCKETS = {"ok": "ok", "failed": "failed", "skipped": "skipped"}
-_FALLBACK_PREFIX = "fallback:"
-
-
-def _rebuilt_provider_summary(
-        items: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, int]]:
-    """Per-provider counts rebuilt from the stored item rows."""
-    summary: dict[str, dict[str, int]] = {}
-    for item in items:
-        provider = str(item.get("provider") or "")
-        bucket = _ITEM_BUCKETS.get(str(item.get("status") or ""))
-        if not provider or bucket is None:
-            continue
-        row = summary.setdefault(provider, {"ok": 0, "failed": 0, "skipped": 0})
-        row[bucket] += 1
-    return summary
-
-
-def _rebuilt_fallback_summary(
-        items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Fallback reasons rebuilt from ok items that record one."""
-    reasons: list[str] = []
-    for item in items:
-        if item.get("status") != "ok":
-            continue
-        reason = str(item.get("failure_reason") or "")
-        if reason.startswith(_FALLBACK_PREFIX) and reason not in reasons:
-            reasons.append(reason)
-    return {"used": len(reasons), "reasons": reasons}
-
-
-def _rebuilt_revision_summary(
-        items: Sequence[Mapping[str, Any]]) -> dict[str, int]:
-    """Revision counters rebuilt from the stored item rows."""
-    with_previous = with_new = changed = 0
-    for item in items:
-        previous = item.get("previous_revision_id")
-        new = item.get("new_revision_id")
-        if previous:
-            with_previous += 1
-        if new:
-            with_new += 1
-            if new != previous:
-                changed += 1
-    return {"assets_with_previous": with_previous,
-            "assets_with_new": with_new, "changed": changed}
-
-
-def _rebuilt_errors(items: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
-    """Distinct failure reasons of failed items, in a fixed order."""
-    reasons = {str(item.get("failure_reason") or "")
-               for item in items if item.get("status") == "failed"}
-    reasons.discard("")
-    return tuple(sorted(reasons))
 
 
 def _rebuild(record: Any) -> dict[str, Any]:
@@ -291,10 +270,10 @@ def _rebuild(record: Any) -> dict[str, Any]:
         "failed_count": failed,
         "skipped_count": skipped,
         "items": items,
-        "provider_summary": _rebuilt_provider_summary(items),
-        "fallback_summary": _rebuilt_fallback_summary(items),
-        "revision_summary": _rebuilt_revision_summary(items),
-        "errors": _rebuilt_errors(items),
+        "provider_summary": _provider_summary_from_items(items),
+        "fallback_summary": _fallback_summary_from_items(items),
+        "revision_summary": _revision_summary_from_items(items),
+        "errors": _errors_from_items(items),
     }
 
 

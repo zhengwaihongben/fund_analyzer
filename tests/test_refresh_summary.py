@@ -148,7 +148,51 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual(loaded["revision_summary"],
                          {"assets_with_previous": 1, "assets_with_new": 1,
                           "changed": 1})
-        self.assertEqual(loaded["errors"], ("http:all-failed",))
+        self.assertEqual(loaded["errors"], ["http:all-failed"])
+
+    def test_build_and_load_agree_on_every_summary_key(self):
+        fresh = outcome()
+        fallback = outcome(
+            "MSFT", status="fallback-ok", provider="secondary",
+            attempts=(attempt("primary", "failed", "http"), attempt("secondary")),
+            fallback_used=True)
+        failed = outcome(
+            "NVDA", status="failed", provider="primary",
+            attempts=(attempt("primary", "failed", "timeout"),),
+            reasons=("all-failed",), error_kind="timeout")
+        rejected = outcome(
+            "TSM", status="rejected", provider="p1",
+            attempts=(attempt("p1", "rejected", "no-fallback"),),
+            reasons=("no-fallback", "no-qualified-provider"))
+        built = summary_module.build_summary(
+            [fresh, fallback, failed, rejected], run_id="run-1",
+            fund_code="000369", trigger_source="manual", policy_version="p1",
+            requested_at=NOW,
+            previous_revisions={"AAPL": "rev-1", "MSFT": "rev-1",
+                                "NVDA": "rev-1"},
+            new_revisions={"AAPL": "rev-2", "MSFT": "rev-2", "NVDA": "rev-2"})
+        run_id = summary_module.persist_summary(self.conn, built)
+        loaded = summary_module.load_summary(self.conn, run_id)
+        self.assertIsNotNone(loaded)
+        expected = built.to_dict()
+        for key in ("provider_summary", "fallback_summary",
+                    "revision_summary", "errors"):
+            with self.subTest(key=key):
+                self.assertEqual(loaded[key], expected[key], key)
+
+    def test_errors_keep_first_seen_order(self):
+        built = summary_module.build_summary(
+            [outcome("A", "failed", provider="p", reasons=("all-failed",),
+                     error_kind="timeout"),
+             outcome("B", "failed", provider="p", reasons=("all-failed",),
+                     error_kind="http"),
+             outcome("C", "failed", provider="p", reasons=("all-failed",),
+                     error_kind="timeout")],
+            run_id="run-1")
+        run_id = summary_module.persist_summary(self.conn, built)
+        loaded = summary_module.load_summary(self.conn, run_id)
+        self.assertEqual(loaded["errors"],
+                         ["timeout:all-failed", "http:all-failed"])
 
     def test_load_summary_missing_returns_none(self):
         self.assertIsNone(summary_module.load_summary(self.conn, "refresh-nope"))
