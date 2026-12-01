@@ -297,6 +297,11 @@ def execute_refresh(
                     else:
                         status = "failed"
                     continue
+                # The fetch itself can overrun the budget: check after as well as
+                # before, so a slow success is reported as a timeout.
+                if clock() - began > timeout_seconds:
+                    status, error = "timeout", "timeout after %.3fs" % timeout_seconds
+                    break
                 status, error = "ok", ""
                 break
             results.append(RefreshItem(

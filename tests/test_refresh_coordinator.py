@@ -246,6 +246,23 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(run.items[0].status, "timeout")
         self.assertEqual(called, [])
 
+    def test_an_overrunning_success_is_reported_as_timeout(self):
+        plan = plan_refresh([need("AAPL", FreshnessState.STALE)], now=NOW)
+        ticks = {"t": 0.0}
+        called = []
+
+        def fetch(asset_id, data_type, market):
+            called.append(asset_id)
+            ticks["t"] = 5.0  # the provider call itself overruns the budget
+
+        run = execute_refresh(plan, fetch, now=NOW, timeout_seconds=1.0,
+                              sleep=lambda _s: None, clock=lambda: ticks["t"])
+        item = run.items[0]
+        self.assertEqual(called, ["AAPL"])
+        self.assertEqual(item.status, "timeout")
+        self.assertEqual(item.attempts, 1)
+        self.assertIn("timeout", item.error)
+
     def test_run_counts_and_serialisation(self):
         run = execute_refresh(self._plan(),
                               lambda *_: None, now=NOW, sleep=lambda _s: None,

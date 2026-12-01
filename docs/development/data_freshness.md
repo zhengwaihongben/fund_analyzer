@@ -21,7 +21,7 @@ pipeline（H3）與把刷新結果落庫（H4）是後續批次，不在本批�
 | --- | --- | --- | --- |
 | `fresh` | FRESH | 已覆蓋「上一個應有資料的交易日」 | 是 |
 | `delayed` | DELAYED | 超過預期時間，但仍在 grace 內 | 是 |
-| `stale` | STALE | 超過 grace，至少缺一個交易日 | 否 |
+| `stale` | STALE | 超過 grace 且未覆蓋上一個應有資料的交易日 | 否 |
 | `missing` | MISSING | 完全沒有資料 | 否 |
 | `unavailable` | UNAVAILABLE | 有舊資料但 provider 不可用 | 否 |
 | `blocked` | BLOCKED | 無法判斷（未知市場／日曆未驗證） | 否 |
@@ -66,7 +66,9 @@ expected = 交易日收盤（或早收時間）於交易所時區
 7. 已覆蓋上一個應有資料的交易日 → `fresh` / `fresh:up-to-date`（staleness 0）；
 8. `now <= expected + grace` → `delayed` / `delayed:within-grace`；
 9. 其他 → `stale` / `stale:missed-update`，`staleness_trading_days` 由日曆
-   `sessions_stale` 計算（只數嚴格在後的交易日）。
+   `sessions_stale` 計算（只數嚴格在後的交易日）；**只有 `latest_fetched_at`、
+   沒有市場時間戳**時無法判斷差幾個交易日，因此 `staleness_trading_days` 為
+   `None`（`stale` 仍表示未覆蓋上一個應有資料的交易日，但不宣稱落後天數）。
 
 ## 5. 政策表（H-C：40 組一次寫滿）
 
@@ -103,7 +105,9 @@ assessment 與 plan，讓報表能說明「這筆判定用哪一版政策」。
 
 * 成功 → `ok`；`RefreshRateLimited` → `rate_limited` 且**不重試**；
 * 其他例外重試到 `max_attempts`，退避 `(0.5, 1.0)` 秒；
-* 逾時 → `timeout`；`fetch` 的例外訊息記進 `error`；
+* 逾時 → `timeout`；**每次 fetch 前後都用量測時鐘檢查**，所以「呼叫成功但
+  超過 `timeout_seconds`」也回 `timeout`（`attempts` 保留實際次數）；
+  `fetch` 的例外訊息記進 `error`；
 * **評估結果原樣帶回**：刷新失敗不會讓資料看起來更可靠，也不會把 STALE 改寫成
   FRESH。
 

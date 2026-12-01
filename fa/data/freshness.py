@@ -373,9 +373,16 @@ def assess(
         return verdict(
             FreshnessState.DELAYED, "delayed:within-grace", expected=expected)
 
-    latest_session = (
-        latest_market_timestamp.astimezone(_market_tz(profile)).date()
-        if latest_market_timestamp is not None else session)
+    if latest_market_timestamp is None:
+        # Only a fetch timestamp is known: it says when we asked, not which
+        # session the data belongs to, so the trading-day distance is unknown.
+        return verdict(
+            FreshnessState.STALE,
+            "stale:missed-update",
+            expected=expected,
+            staleness=None,
+        )
+    latest_session = latest_market_timestamp.astimezone(_market_tz(profile)).date()
     return verdict(
         FreshnessState.STALE,
         "stale:missed-update",

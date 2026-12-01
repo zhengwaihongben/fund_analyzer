@@ -189,6 +189,17 @@ class AssessTests(unittest.TestCase):
         self.assertEqual(got.reason_code, "stale:missed-update")
         self.assertEqual(got.staleness_trading_days, 2)
 
+    def test_fetched_at_without_market_timestamp_has_unknown_staleness(self):
+        # A fetch timestamp says when we asked, not which session the data is
+        # from: the trading-day distance cannot be claimed, so it stays None.
+        got = assess(
+            "AAPL", "daily_price", "US", now=NOW,
+            latest_fetched_at=at(2026, 11, 25, 22, 50))
+        self.assertEqual(got.state, FreshnessState.STALE)
+        self.assertEqual(got.reason_code, "stale:missed-update")
+        self.assertIsNone(got.latest_market_timestamp)
+        self.assertIsNone(got.staleness_trading_days)
+
     def test_no_data_is_missing(self):
         got = assess("AAPL", "daily_price", "US", now=NOW)
         self.assertEqual(got.state, FreshnessState.MISSING)
