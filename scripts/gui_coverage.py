@@ -56,7 +56,7 @@ class GuiCoverageError(RuntimeError):
 
 def executable_lines(path: Path) -> set[int]:
     """Line numbers of the executable statements in one module (no deps)."""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+    tree = ast.parse(path.read_text(encoding="utf-8-sig"))
     lines: set[int] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.stmt):
@@ -92,7 +92,7 @@ def count_test_methods(paths: Sequence[Path]) -> int:
     total = 0
     for path in paths:
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
+            tree = ast.parse(path.read_text(encoding="utf-8-sig"))
         except (OSError, SyntaxError):       # pragma: no cover - broken checkout
             continue
         total += sum(1 for node in ast.walk(tree)

@@ -5,6 +5,11 @@ Everything that used to be scattered as module-level constants in
 ``fund_analyzer.py`` lives here. Callers may still pass a plain ``dict``
 config (the public API keeps that contract), but the defaults and the
 environment overrides have exactly one home now.
+
+This module used to be ``fa/config.py``; it is now the ``fa.config`` package
+so that per-user state can live next to it in :mod:`fa.config.user_config`
+(API keys, secrets). Every existing ``from fa.config import ...`` call site is
+unchanged.
 """
 from __future__ import annotations
 
@@ -12,7 +17,8 @@ import os
 from pathlib import Path
 
 # 專案根目錄（fa/ 的上一層）。所有相對路徑都以此為準，與進程 cwd 無關。
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+# 這裡是 fa/config/__init__.py，所以往上三層才是專案根。
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 DEFAULT_CONFIG = {
     "risk_free":    0.02,

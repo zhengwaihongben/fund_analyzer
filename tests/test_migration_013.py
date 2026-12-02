@@ -95,12 +95,12 @@ def _build_v12_database(path: Path) -> None:
 
 class SchemaThirteenSourceTests(unittest.TestCase):
     def test_schema_version_is_thirteen(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
 
     def test_migration_thirteen_is_registered(self) -> None:
         self.assertIn((13, MIGRATION_013), MIGRATIONS)
         self.assertIs(schema_module.MIGRATION_COLUMNS[13], MIGRATION_013_COLUMNS)
-        self.assertEqual(MIGRATIONS[-1][0], 13)
+        self.assertEqual(MIGRATIONS[-1][0], 14)
 
     def test_migration_thirteen_declares_the_three_tables(self) -> None:
         for table in NEW_TABLES:
@@ -122,7 +122,7 @@ class SchemaThirteenDatabaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             conn = connect(Path(tmp) / "x.db")
             try:
-                self.assertEqual(schema_version(conn), 13)
+                self.assertEqual(schema_version(conn), 14)
                 names = {
                     row[0]
                     for row in conn.execute(
@@ -206,7 +206,7 @@ class SchemaThirteenDatabaseTests(unittest.TestCase):
 
             conn = connect(path)
             try:
-                self.assertEqual(schema_version(conn), 13)
+                self.assertEqual(schema_version(conn), 14)
                 row = conn.execute(
                     "SELECT update_id, inserted, updated, revisions, trigger_source,"
                     " policy_version FROM data_update_runs WHERE update_id = 'price-1'"
@@ -222,13 +222,13 @@ class SchemaThirteenDatabaseTests(unittest.TestCase):
             path = Path(tmp) / "x.db"
             conn = connect(path)
             try:
-                self.assertEqual(initialise(conn), 13)
-                self.assertEqual(initialise(conn), 13)
+                self.assertEqual(initialise(conn), 14)
+                self.assertEqual(initialise(conn), 14)
                 columns = [row[1] for row in conn.execute(
                     "PRAGMA table_info(data_update_runs)")]
                 self.assertEqual(columns.count("trigger_source"), 1)
                 self.assertEqual(columns.count("policy_version"), 1)
-                self.assertEqual(schema_version(conn), 13)
+                self.assertEqual(schema_version(conn), 14)
             finally:
                 conn.close()
 

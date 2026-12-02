@@ -157,6 +157,10 @@ def analyze_fund(fund_code: str, base_output: Path = Path("output"),
     keep = {name for name in summary["files"].values() if name}
     keep.add(summary_path.name)
     keep.add(f"{fund_code}_master_report.html")
+    # 板塊新聞報告由 GUI 的「收集板塊新聞」按鈕獨立生成，分析流程不會重建，
+    # 因此必須列進 keep，否則下一次分析會把它們清掉。
+    keep.add(f"{fund_code}_news_report.html")
+    keep.add(f"{fund_code}_news_report.json")
     _prune_stale_outputs(save_dir, fund_code, keep)
 
     with open(summary_path, "w", encoding="utf-8") as f:

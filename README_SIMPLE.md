@@ -3,9 +3,12 @@
 A local desktop tool for Chinese public funds (公募基金). It reads data from
 public sources into one SQLite database, then answers questions about a fund,
 estimates a QDII fund's missing NAV, watches overseas holdings during extended
-hours, and backtests a rule-based strategy on point-in-time data.
+hours, and backtests a rule-based strategy on point-in-time data. Optionally, it
+can also collect recent sector news with your own DeepSeek API key.
 
-Everything runs on your machine; there is no server and no account.
+Everything runs on your machine; there is no server and no account. The only
+external service it can talk to is DeepSeek, and only when you press the news
+button after entering your own key.
 
 ## What it does
 
@@ -55,7 +58,26 @@ holdings and shows what the fund is doing before the Chinese NAV is published.
 - Stored runs, performance analysis, rolling windows, run comparison and
   Markdown reports.
 
-### 5. Data freshness
+### 5. Sector news (optional, needs your own DeepSeek key)
+Press `收集板塊新聞` and the fund's disclosed holdings are mapped to sectors,
+recent news for those sectors is searched, and a short Traditional-Chinese
+summary with source links is written next to the fund report.
+- **Sector mapping first, model only as a fallback**: `yfinance` / AKShare
+  classification is used when available, and the report prints a **coverage
+  ratio** (e.g. 72.8 %) plus the tickers that could not be mapped, instead of
+  hiding them.
+- **News, not numbers**: the model is told never to invent a figure; anything not
+  in the supplied search results is reported as 資料未提供. Undated items are
+  pushed to the end and at most two are kept.
+- **Auditable prompts**: the generated HTML shows the exact prompt sent for every
+  model call, collapsed by default.
+- **Opt-in and isolated**: it only runs when you press the button, a failure never
+  touches the fund report, and the output is embedded into the 綜合報告 once
+  `output/<code>/<code>_news_report.html` exists.
+- Cost is roughly 5–9k tokens on `deepseek-flash` (a few US cents) per report, and
+  identical sector queries are cached for the chosen window.
+
+### 6. Data freshness
 Every price, FX rate and NAV has a publication instant, so the tool can say
 whether what it holds is fresh, delayed, stale or simply not expected yet.
 - Seven states (`fresh` / `delayed` / `stale` / `missing` / `unavailable` /
@@ -65,7 +87,7 @@ whether what it holds is fresh, delayed, stale or simply not expected yet.
   market once, re-reads and withholds a holding whose refresh failed instead of
   valuing it on stale data; data is only ever appended.
 - The append-only refresh store records every item, the provider used and any
-  fallback (schema 13; the production database is still schema 12).
+  fallback (schema 14, which also adds the sector-mapping and news tables).
 - `python fund_analyzer.py <fund> --freshness-report` prints a read-only report;
   the 資料管理 window's fifth tab shows the same rows plus provider health.
 
@@ -77,6 +99,10 @@ post-market monitor, a read-only evaluation view and the five-tab 資料管理 w
 (coverage, gaps, update, history and 新鮮度). The same work is available
 from the CLI when you prefer scripts.
 
+The button row holds `收集板塊新聞` (build a sector news report) next to `設定`
+(enter or clear your DeepSeek API key). Nothing in the analysis flow depends on
+either button.
+
 ## Quick start
 
 ```bash
@@ -85,14 +111,17 @@ python fund_analyzer_gui.py          # GUI (or launch.vbs on Windows)
 python fund_analyzer.py 000369       # analysis from the CLI
 ```
 
-Requirements: Python 3.10, Tkinter, and the packages in `requirements.txt`.
+Requirements: Python 3.10, Tkinter, and the packages in `requirements.txt`. To
+use the optional sector news report you also need a DeepSeek API key — press
+`設定` in the GUI, or run `python scripts/set_api_key.py --set`. It is stored in
+`%APPDATA%\FundAnalyzer\config.json` (macOS/Linux:
+`~/.config/fund_analyzer/config.json`) and never in the repository.
 
 ## Data and safety
 
-- One local SQLite database (schema 13 in code; the production file is still
-  schema 12 until the separate upgrade) holds prices, FX, holdings, estimates,
-  refresh history and backtest runs; charts and Markdown reports are written
-  under `output/`.
+- One local SQLite database (schema 14) holds prices, FX, holdings, estimates,
+  refresh history, backtest runs, sector mappings and news reports; charts and
+  Markdown reports are written under `output/`.
 - The production database is guarded: opening it for writing needs an explicit
   `allow_production=True` (scripts need `--allow-production`), so a read-only
   view cannot change your data.
@@ -100,6 +129,10 @@ Requirements: Python 3.10, Tkinter, and the packages in `requirements.txt`.
   assets are reported, never replaced by zero.
 - The monitor's snapshots live in a separate cache file, not in the main
   database.
+- The DeepSeek key is stored outside the repository, in your user config
+  directory, and is never written into a log, an error message or a report;
+  deleting it (`清除金鑰` or `scripts/set_api_key.py --clear`) disables the news
+  report and nothing else.
 
 ## Limits worth knowing
 
@@ -110,12 +143,20 @@ Requirements: Python 3.10, Tkinter, and the packages in `requirements.txt`.
   monitor marks them `blocked` rather than pretending to be exact.
 - Estimated and official NAV are kept strictly apart, and pre/post-market prices
   are never treated as a closing price.
+- Sector mapping can fail for thinly covered listings (for example some Korean or
+  Swiss lines), which lowers the coverage ratio; the unmapped tickers are always
+  listed rather than estimated.
+- The news report is a summary of search results, not a verified fact base, and it
+  needs network access plus a paid API key — treat it as a starting point for
+  reading, and check the linked sources.
 
 ## Documentation
 
 | Document | Purpose |
 | :--- | :--- |
 | [`README.md`](README.md) | Full reference: architecture, every module, configuration |
+| [`README.md#sector-news-report`](README.md#sector-news-report) | Sector news report: pipeline, output, limits |
+| [`README.md#deepseek-api-key-sector-news-only`](README.md#deepseek-api-key-sector-news-only) | Where the key is stored and how to set or clear it |
 | [`docs/guides/usage.md`](docs/guides/usage.md) | GUI walkthrough and CLI reference |
 | [`docs/guides/qdii_usage.md`](docs/guides/qdii_usage.md) | QDII estimation, data quality, evaluation, asset classes |
 | [`docs/guides/monitor_usage.md`](docs/guides/monitor_usage.md) | Post-market monitor usage |

@@ -14,7 +14,7 @@ run inside the same transaction as the SQL body.
 from __future__ import annotations
 
 #: Current schema version, i.e. the highest applied migration.
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 MIGRATION_001 = """
 CREATE TABLE IF NOT EXISTS funds (
@@ -777,6 +777,61 @@ CREATE INDEX IF NOT EXISTS idx_data_update_runs_kind
     ON data_update_runs (kind, requested_at DESC);
 """
 
+#: v14 — Phase H5: sector news.  Three new tables only, no column additions,
+#: so :data:`MIGRATION_COLUMNS` stays untouched.  ``asset_sectors`` mirrors the
+#: ``asset_symbol_mappings`` shape (keyed by asset + provider) and deliberately
+#: allows ``sector`` to be NULL: a failed lookup is stored as
+#: ``sector_source='unresolved'`` so the next run can retry instead of guessing.
+#: ``news_searches`` is the paid-call audit log — ``UNIQUE (cache_key)`` means the
+#: same query + window + provider is only ever fetched once.  ``news_reports`` is
+#: insert-only history: a report is never overwritten.
+MIGRATION_014 = """
+CREATE TABLE IF NOT EXISTS asset_sectors (
+    asset_id           TEXT NOT NULL,
+    provider           TEXT NOT NULL,
+    sector             TEXT,
+    industry           TEXT,
+    sector_source      TEXT NOT NULL,
+    sector_confidence  REAL,
+    mapping_version    TEXT,
+    updated_at         TEXT NOT NULL,
+    PRIMARY KEY (asset_id, provider),
+    FOREIGN KEY(asset_id) REFERENCES assets(asset_id)
+);
+
+CREATE TABLE IF NOT EXISTS news_searches (
+    search_id      TEXT PRIMARY KEY,
+    fund_code      TEXT NOT NULL,
+    sector         TEXT,
+    query          TEXT NOT NULL,
+    cache_key      TEXT NOT NULL,
+    window_start   TEXT,
+    window_end     TEXT,
+    provider       TEXT NOT NULL,
+    status         TEXT NOT NULL,
+    result_json    TEXT NOT NULL DEFAULT '[]',
+    error          TEXT,
+    requested_at   TEXT NOT NULL,
+    finished_at    TEXT,
+    UNIQUE (cache_key)
+);
+
+CREATE TABLE IF NOT EXISTS news_reports (
+    run_id           TEXT PRIMARY KEY,
+    fund_code        TEXT NOT NULL,
+    holdings_date    TEXT,
+    model            TEXT NOT NULL,
+    prompt_version   TEXT NOT NULL,
+    window_days      INTEGER NOT NULL,
+    sectors_json     TEXT NOT NULL DEFAULT '[]',
+    search_ids_json  TEXT NOT NULL DEFAULT '[]',
+    citations_json   TEXT NOT NULL DEFAULT '[]',
+    report_markdown  TEXT NOT NULL,
+    status           TEXT NOT NULL,
+    created_at       TEXT NOT NULL
+);
+"""
+
 #: Ordered migrations; append new versions, never edit old ones.
 MIGRATIONS: list[tuple[int, str]] = [
     (1, MIGRATION_001),
@@ -792,6 +847,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (11, MIGRATION_011),
     (12, MIGRATION_012),
     (13, MIGRATION_013),
+    (14, MIGRATION_014),
 ]
 
 #: Per-version column additions applied before the SQL body.

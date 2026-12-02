@@ -1,0 +1,351 @@
+# -*- coding: utf-8 -*-
+"""使用者設定檔：目前只存 DeepSeek API key。
+
+金鑰來源有兩層，優先序固定：
+
+1. **環境變數** —— 依 :data:`ENV_KEYS` 的順序，取第一個 strip 後非空的值
+   （``FA_DEEPSEEK_API_KEY`` 優先於 ``DEEPSEEK_API_KEY``）；
+2. **使用者設定檔** —— :func:`config_path` 指到的 JSON，形狀是
+   ``{"deepseek": {"api_key": "sk-..."}}``，其他鍵原樣保留。
+
+兩者都沒有時 :func:`resolve_api_key` 回 ``(None, "none")``，要不要報錯由呼叫端
+決定（``fa.data.deepseek`` 會拋 ``MissingApiKeyError``）。
+
+設定檔位置：Windows 是 ``%APPDATA%\\FundAnalyzer\\config.json``，其他平台是
+``~/.config/fund_analyzer/config.json``。環境變數 ``FA_CONFIG_DIR`` 有值時整個
+目錄換成它（測試與可攜式安裝用）。
+
+舊的 ``PROJECT_ROOT/api_key.txt`` **已停用**，本模組不再讀取它：金鑰散在專案目錄
+裡既容易被提交進版控，也讓換機器就得重設。:func:`legacy_key_hint` 只回「這個舊檔
+還在」的絕對路徑字串，不讀內容，唯一用途是提示使用者用
+``python scripts/set_api_key.py --set`` 重新輸入一次。
+
+公開介面：
+
+* :func:`config_dir` / :func:`config_path` —— 設定檔位置；
+* :func:`load` / :func:`save` —— 讀寫整個 JSON 物件（``save`` 是原子寫入）；
+* :func:`get_api_key` / :func:`set_api_key` / :func:`clear_api_key` —— 只管金鑰，
+  其他鍵原樣保留；
+* :func:`resolve_api_key` —— 環境變數 → 設定檔，附來源標籤；
+* :func:`normalise_api_key` / :func:`validate_api_key` —— 正規化與合法性檢查；
+* :func:`masked_key` / :func:`source_label` / :func:`legacy_key_hint` —— 顯示用。
+
+金鑰只會出現在設定檔與 ``Authorization`` 標頭；本模組的日誌只記路徑與狀態，
+永遠不記 key 本身。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import tempfile
+
+from fa.config import PROJECT_ROOT
+from fa.utils.logging_setup import get_logger
+
+
+log = get_logger(__name__)  # 等同 logging.getLogger("fa.config.user_config")
+
+# 設定檔格式版本；目前只有一種，保留給日後的遷移判斷（本模組不寫入也不驗證它）。
+CONFIG_VERSION = 1
+# 環境變數優先序：前面有值就不再往後找。
+ENV_KEYS = ("FA_DEEPSEEK_API_KEY", "DEEPSEEK_API_KEY")
+
+_APP_DIR_NAME = "FundAnalyzer"
+_CONFIG_FILE_NAME = "config.json"
+_LEGACY_KEY_FILE_NAME = "api_key.txt"
+_KEY_SECTION = "deepseek"
+_KEY_FIELD = "api_key"
+
+# 使用者貼上金鑰時常見的雜訊：前後空白（含全形空白）、成對引號、零寬字元。
+_QUOTE_CHARS = ("'", '"')
+_ZERO_WIDTH_CHARS = ("\u200b", "\u200c", "\u200d", "\ufeff")
+
+# 驗證規則（真正的長度／字元集由服務端決定，這裡只攔明顯的貼錯）。
+_KEY_PREFIX = "sk-"
+_KEY_MIN_CHARS = 20
+_KEY_MAX_CHARS = 200
+
+_MASK = "••••••"
+_UNSET_LABEL = "（未設定）"
+
+
+# ---------------------------------------------------------------- 位置 -----
+
+def config_dir() -> Path:
+    """設定檔所在目錄。
+
+    ``FA_CONFIG_DIR`` 有值時直接用它（測試與可攜式安裝靠這個隔離）；否則
+    Windows 用 ``%APPDATA%\\FundAnalyzer``，其他平台用 ``~/.config/fund_analyzer``。
+    """
+    override = (os.environ.get("FA_CONFIG_DIR") or "").strip()
+    if override:
+        return Path(override).expanduser()
+
+    if os.name == "nt":
+        appdata = (os.environ.get("APPDATA") or "").strip()
+        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        return base / _APP_DIR_NAME
+
+    return Path.home() / ".config" / "fund_analyzer"
+
+
+def config_path() -> Path:
+    """設定檔完整路徑（``config_dir()/config.json``）。"""
+    return config_dir() / _CONFIG_FILE_NAME
+
+
+# ---------------------------------------------------------------- 讀寫 -----
+
+def load() -> dict:
+    """讀回整個設定檔；任何問題都回 ``{}``，永不拋。
+
+    * 檔案不存在 → 視為「還沒設定過」，只留 debug（第一次啟動時很常見，用
+      warning 會讓每次啟動都噴一行噪音）；
+    * 讀不到（權限／編碼）、不是合法 JSON、最外層不是物件 → ``log.warning``
+      後回 ``{}``，讓呼叫端當成「沒有設定」繼續跑。
+    """
+    path = config_path()
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        log.debug("使用者設定檔不存在（%s），視為尚未設定", path)
+        return {}
+    except (OSError, UnicodeDecodeError) as exc:
+        log.warning("無法讀取使用者設定檔 %s（%s），視為尚未設定",
+                    path, type(exc).__name__)
+        return {}
+
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        # 只記 JSON 的位置訊息，不記檔案內容（裡面可能有金鑰）。
+        log.warning("使用者設定檔不是合法 JSON（%s）：%s，視為尚未設定", path, exc)
+        return {}
+
+    if not isinstance(data, dict):
+        log.warning("使用者設定檔的最外層不是 JSON 物件（%s）：%s，視為尚未設定",
+                    path, type(data).__name__)
+        return {}
+    return data
+
+
+def save(cfg: dict) -> Path:
+    """把 ``cfg`` 原子寫進設定檔，回傳寫入的路徑。
+
+    先寫同目錄的暫存檔再 ``os.replace``，所以中途失敗不會留下半截 JSON，
+    讀者也不會看到寫到一半的檔案。POSIX 上把權限收到 ``0o600``（Windows 只
+    支援唯讀位，失敗就算了）。其他鍵原樣寫回，``ensure_ascii=False`` 讓中文
+    留在檔案裡可讀。
+    """
+    if not isinstance(cfg, dict):
+        raise TypeError(f"設定必須是 dict，收到 {type(cfg).__name__}")
+
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    handle = None
+    tmp_path: Path | None = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{_CONFIG_FILE_NAME}.", suffix=".tmp", dir=str(path.parent))
+        tmp_path = Path(tmp_name)
+        handle = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
+        json.dump(cfg, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+        handle.close()
+        handle = None
+
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError as exc:  # Windows：只支援唯讀位，忽略即可
+            log.debug("無法調整設定檔權限（%s）：%s", tmp_path, type(exc).__name__)
+
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if handle is not None:
+            handle.close()
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+    log.debug("使用者設定檔已寫入：%s", path)
+    return path
+
+
+# ---------------------------------------------------------------- 金鑰 -----
+
+def normalise_api_key(raw: str) -> str:
+    """把使用者輸入整理成可以直接送出的金鑰字串。
+
+    依序做三件事：去掉前後空白（含 ``\\r\\n\\t`` 與全形空白 ``\\u3000``）、
+    去掉兩端成對的引號（多層也拆，例如先貼進 Shell 再貼進來）、刪掉零寬字元
+    （``\\u200b`` / ``\\u200c`` / ``\\u200d`` / ``\\ufeff``，從網頁複製常夾帶）。
+    不是字串（``None``、數字）一律回空字串。
+    """
+    if not isinstance(raw, str):
+        return ""
+
+    text = raw.strip()
+    for char in _ZERO_WIDTH_CHARS:
+        text = text.replace(char, "")
+    text = text.strip()
+
+    trimmed = True
+    while trimmed:
+        trimmed = False
+        if len(text) >= 2 and text[0] == text[-1] and text[0] in _QUOTE_CHARS:
+            text = text[1:-1].strip()
+            trimmed = True
+    return text.strip()
+
+
+def validate_api_key(raw: str) -> str | None:
+    """檢查金鑰是否「看起來可用」；合格回 ``None``，否則回繁體中文錯誤訊息。
+
+    驗證前會先 :func:`normalise_api_key`，所以前後空白、成對引號、零寬字元
+    都不算錯（那些是貼上時帶進來的）。真正的規則是：
+
+    * 必須以 ``sk-`` 開頭；
+    * 長度 20..200 字元；
+    * 中間不能有空白（含換行、Tab、全形空白）。
+    """
+    key = normalise_api_key(raw)
+    if not key:
+        return "金鑰是空的，請輸入 DeepSeek API key（形如 sk-...）。"
+    if not key.startswith(_KEY_PREFIX):
+        return f"金鑰必須以 {_KEY_PREFIX} 開頭，請確認沒有貼到別的東西。"
+    if len(key) < _KEY_MIN_CHARS:
+        return f"金鑰長度只有 {len(key)} 字元，短於 {_KEY_MIN_CHARS} 字元，請確認沒有漏貼。"
+    if len(key) > _KEY_MAX_CHARS:
+        return f"金鑰長度 {len(key)} 字元，超過上限 {_KEY_MAX_CHARS} 字元，請確認沒有多貼。"
+    if any(char.isspace() for char in key):
+        return "金鑰中間不能有空白或換行，請確認只貼了金鑰本身。"
+    return None
+
+
+def _api_key_from_config(cfg: dict) -> str:
+    """從設定 dict 取出 ``deepseek.api_key`` 並正規化；取不到回空字串。"""
+    section = cfg.get(_KEY_SECTION)
+    if not isinstance(section, dict):
+        return ""
+    return normalise_api_key(section.get(_KEY_FIELD))
+
+
+def get_api_key() -> str | None:
+    """只從使用者設定檔取金鑰（不看環境變數）；沒設定或空白回 ``None``。"""
+    return _api_key_from_config(load()) or None
+
+
+def set_api_key(raw: str) -> Path:
+    """驗證後把金鑰寫進設定檔，其他鍵原樣保留，回傳設定檔路徑。
+
+    不合格時 :func:`validate_api_key` 的訊息會以 :class:`ValueError` 拋出；
+    這裡不寫檔，所以既有設定不會被壞值蓋掉。
+    """
+    key = normalise_api_key(raw)
+    problem = validate_api_key(key)
+    if problem:
+        raise ValueError(problem)
+
+    cfg = load()
+    section = cfg.get(_KEY_SECTION)
+    if not isinstance(section, dict):
+        section = {}
+    section[_KEY_FIELD] = key
+    cfg[_KEY_SECTION] = section
+    return save(cfg)
+
+
+def clear_api_key() -> Path:
+    """刪掉設定檔裡的金鑰，其他鍵（含 ``deepseek`` 底下的）原樣保留。"""
+    cfg = load()
+    section = cfg.get(_KEY_SECTION)
+    if isinstance(section, dict):
+        section.pop(_KEY_FIELD, None)
+        if not section:
+            cfg.pop(_KEY_SECTION, None)
+    return save(cfg)
+
+
+def resolve_api_key() -> tuple[str | None, str]:
+    """實際要用的金鑰與來源：``("sk-...", "env")`` / ``(key, "config")`` / ``(None, "none")``。
+
+    環境變數優先，依 :data:`ENV_KEYS` 的順序找第一個正規化後非空的值；都沒有
+    才看設定檔。回傳的 key 一律是正規化過的（可直接放進 ``Authorization``）。
+    """
+    for name in ENV_KEYS:
+        value = normalise_api_key(os.environ.get(name) or "")
+        if value:
+            return value, "env"
+
+    key = _api_key_from_config(load())
+    if key:
+        return key, "config"
+
+    return None, "none"
+
+
+# ---------------------------------------------------------------- 顯示 -----
+
+def masked_key(key: str | None) -> str:
+    """給人看的遮蔽版本：``前 3 字元 + •••••• + 後 4 字元``。
+
+    沒設定（``None`` / 空字串）回 ``（未設定）``。太短的值（< 7 字元）整段遮掉，
+    避免前綴與後綴重疊、反而把整個字串印出來。
+    """
+    text = normalise_api_key(key) if isinstance(key, str) else ""
+    if not text:
+        return _UNSET_LABEL
+    if len(text) < 7:
+        return _MASK
+    return f"{text[:3]}{_MASK}{text[-4:]}"
+
+
+def source_label(source: str) -> str:
+    """把 :func:`resolve_api_key` 的來源標籤轉成繁體中文說明。"""
+    if source == "env":
+        return "環境變數（FA_DEEPSEEK_API_KEY）"
+    if source == "config":
+        return "使用者設定檔"
+    return "未設定"
+
+
+def legacy_key_hint() -> str | None:
+    """舊 ``api_key.txt`` 還在的話回它的絕對路徑字串，否則 ``None``。
+
+    只看檔案在不在，**不會讀內容**：舊格式已經停用，這個路徑純粹是拿來提示
+    使用者「請用 ``--set`` 重新輸入一次」。
+    """
+    path = PROJECT_ROOT / _LEGACY_KEY_FILE_NAME
+    try:
+        if path.is_file():
+            return str(path)
+    except OSError as exc:  # 路徑本身有問題就當作沒有
+        log.debug("無法檢查舊金鑰檔 %s：%s", path, type(exc).__name__)
+    return None
+
+
+__all__ = [
+    "CONFIG_VERSION",
+    "ENV_KEYS",
+    "clear_api_key",
+    "config_dir",
+    "config_path",
+    "get_api_key",
+    "legacy_key_hint",
+    "load",
+    "masked_key",
+    "normalise_api_key",
+    "resolve_api_key",
+    "save",
+    "set_api_key",
+    "source_label",
+    "validate_api_key",
+]

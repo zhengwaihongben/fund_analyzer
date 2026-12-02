@@ -45,11 +45,19 @@ report/history catalogue — all on one local SQLite database.
   state machine and policy table, a refresh coordinator, the estimation-time
   refresh gate, the append-only refresh store (`schema 13`), provider contracts
   with a fallback chain and refresh summaries, and a read-only freshness report
-  (CLI + the 資料管理 window's fifth tab). The code head is **schema 13**
-  (`MIGRATION_013`); the production database is still **schema 12** and is
-  upgraded in a separate batch. The full suite is
+  (CLI + the 資料管理 window's fifth tab). Phase H delivered the code at **schema
+  13** (`MIGRATION_013`); the production database is now at **schema 14** after
+  the sector-news batch below. The full suite at delivery was
   **180 modules / 2,979 tests, 0 failures, 0 errors, 1 skipped**; per-batch notes
   are in [`docs/development/data_freshness.md`](docs/development/data_freshness.md).
+- **Sector news report (delivered 2026-12-03)** — an optional, button-triggered
+  report that maps disclosed holdings to sectors, searches recent sector news
+  through the user's own DeepSeek key and summarises it with source links; see
+  [Sector news report](#sector-news-report). Adds `fa/data/sectors.py`,
+  `fa/data/news.py`, `fa/data/deepseek.py`, `fa/analysis/news_report.py`,
+  `fa/viz/news.py`, the user-scoped key store `fa/config/user_config.py` (key in
+  `%APPDATA%\FundAnalyzer\config.json`, never in the repository), a `設定` dialog
+  and `MIGRATION_014`.
 
 ## Introduction
 
@@ -98,6 +106,11 @@ with the data that was *actually available* at the time.
   then archive API with retry/backoff, then SQLite, then a stale disk snapshot.
 - **Unified logging** — console + rotating file, a GUI log pane fed by a queue,
   `crash.log` for Python exceptions and `fatal.log` for native aborts.
+- **Sector news report (optional)** — maps the latest disclosed holdings to
+  sectors, pulls recent sector news through the DeepSeek API and summarises it
+  into `output/<code>/<code>_news_report.html` (embedded into the 綜合報告 when
+  the file exists). Needs your own DeepSeek key; it only runs when you press
+  `收集板塊新聞`.
 
 ### QDII NAV estimation (V2)
 - **One-day estimate** of the missing latest NAV from a point-in-time portfolio.
@@ -203,15 +216,17 @@ with the data that was *actually available* at the time.
 - **Pipeline** — price and FX providers write through a pipeline that fills
   availability metadata, keeps a 5-session / 12-day overlap and records
   revisions instead of silently overwriting.
-- **SQLite** — 13 schema versions of additive migrations (`MIGRATION_001`–`013`,
-  `SCHEMA_VERSION = 13`; 004 backtest runs, 005 rebalance/order events, 006 data
+- **SQLite** — 14 schema versions of additive migrations (`MIGRATION_001`–`014`,
+  `SCHEMA_VERSION = 14`; 004 backtest runs, 005 rebalance/order events, 006 data
   quality, 007 strategies, 008 data update runs, 009 strategy versions, 010
   research experiments, 011 validation studies, 012 holdings revisions and
   asset mappings, 013 refresh items/provider health/policy versions plus two
-  `data_update_runs` columns), one repository for every table, WAL mode,
-  migrations applied on connect. **The production database is still schema 12**;
-  upgrading it is a separate, rehearsed batch (`scripts/upgrade_production_to_schema12.py`
-  documents the v11→v12 procedure).
+  `data_update_runs` columns, 014 sector mappings and the news search/report
+  tables), one repository for every table, WAL mode, migrations applied on
+  connect. **The production database was migrated to schema 14** in the
+  sector-news batch; the earlier rehearsed scripts
+  (`scripts/upgrade_production_to_schema12.py` documents the v11→v12 procedure)
+  remain the template for future upgrades.
 - **Production-database guard** — `fa/data/database/guard.py` refuses to open
   the production database for writing unless the caller passes
   `allow_production=True` explicitly; scripts need `--allow-production`. See
@@ -678,6 +693,43 @@ database is a durability layer, not a dependency.
 - **Exports** — `output/reports/<run_id>.md`, `<run_id>_estimate.md` and
   `<left>_vs_<right>.md` (all under `output/reports/`, not the fund folder).
 
+## Sector news report
+
+An optional, button-triggered report that answers "what happened lately in the
+sectors this fund holds?". It is not part of the analysis pipeline: pressing the
+button in the GUI (`收集板塊新聞`) or calling it directly is the only way it runs,
+and a failure never affects the fund report.
+
+```python
+from fa.analysis.news_report import build_news_report
+result = build_news_report("017436", "output/017436")   # -> dict, also writes files
+```
+
+1. **Sector mapping** — each disclosed holding is mapped to an industry through
+   `yfinance` (US) or AKShare industry classification (CN/HK) first; only
+   holdings that cannot be resolved are classified by the model. The mapping is
+   cached in `asset_sectors`, and the report shows a **coverage ratio** so a
+   partially mapped portfolio is visible rather than silently averaged.
+2. **Search** — up to `FA_NEWS_MAX_SECTORS` sectors (default 5, weighted by
+   holding weight) are searched with 1–2 queries per sector over the last
+   `FA_NEWS_WINDOW_DAYS` days. Queries and result sets are stored in
+   `news_searches` and reused from cache within the same window.
+3. **Summary** — the model writes one section per sector plus an overall summary
+   in Traditional Chinese, with inline Markdown links to the source pages. It is
+   instructed never to invent numbers; anything not in the supplied results is
+   reported as 資料未提供. Each item keeps its publication date, undated items
+   are pushed to the end (at most 2 are kept), and URLs are normalised.
+4. **Output** — `output/<code>/<code>_news_report.html` (self-contained, no CDN,
+   no JavaScript) and `<code>_news_report.json`. The HTML also shows the exact
+   prompt that was sent for every model call, collapsed by default, so the report
+   is auditable. When the HTML exists, `generate_master_report()` embeds it in the
+   綜合報告; without a key or on any API error the button reports the reason and
+   leaves the rest of the fund report untouched.
+
+A run costs roughly 5–9k tokens on `deepseek-flash` (a few US cents); every
+prompt has thinking switched off (`thinking: {"type": "disabled"}`) because the
+task is extraction, not reasoning.
+
 ## Configuration
 
 ### Environment variables
@@ -711,6 +763,44 @@ database is a durability layer, not a dependency.
 A `CostModel` embedded in a `StrategySpec` wins over the `FA_BACKTEST_*` cost
 defaults; the runtime values actually used are shown in the backtest window and
 are part of the run identity.
+
+### DeepSeek API key (sector news only)
+
+The key is user-supplied and stored per user, never in the repository:
+
+| Where | Path / name |
+| :--- | :--- |
+| Setting file | `%APPDATA%\FundAnalyzer\config.json` (Windows), `~/.config/fund_analyzer/config.json` (macOS/Linux) |
+| Override directory | `FA_CONFIG_DIR` |
+| Environment (wins) | `FA_DEEPSEEK_API_KEY`, then `DEEPSEEK_API_KEY` |
+
+Three ways to set it, all writing the same setting file:
+
+- **GUI** — the `設定` button opens the key dialog: paste the key, `測試連線`
+  calls `GET /v1/models` so a wrong key fails immediately, then `儲存`. The
+  dialog also shows the masked key, its source, and a `清除金鑰` button. Pressing
+  `收集板塊新聞` without a key opens this dialog instead of failing.
+- **CLI** — `python scripts/set_api_key.py --set`, or `--show` / `--test` /
+  `--clear`. `--test` performs a real `GET /v1/models` call.
+- **Environment** — export `FA_DEEPSEEK_API_KEY` for a one-off run or CI.
+
+The setting file is written atomically (`mkstemp` + `os.replace`, mode `0600`
+where the platform supports it) and the key is never logged, never rendered in
+an error message and never written into a report. If no key is configured, the
+news button, `python scripts/set_api_key.py --test` and any direct call to
+`build_news_report()` fail with a message pointing at the dialog.
+
+Additional variables for the news report:
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `FA_NEWS_MODEL` | `deepseek-flash` | Model id for summaries |
+| `FA_NEWS_WINDOW_DAYS` | `7` | News look-back window |
+| `FA_NEWS_MAX_SECTORS` | `5` | Sectors covered per report, by holding weight |
+| `FA_NEWS_THINKING` | off | `on` re-enables model thinking |
+| `FA_NEWS_DEBUG_PROMPTS` | off | `1` also writes `<code>_news_report.prompts.json` |
+| `FA_DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | Endpoint override |
+| `FA_DEEPSEEK_TIMEOUT` | `60` | Per-request timeout in seconds (5–300) |
 
 ### Log files
 

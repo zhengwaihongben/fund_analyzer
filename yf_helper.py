@@ -79,6 +79,22 @@ def main():
                 df = yf.Ticker(payload["ticker"]).history(period=payload.get("period", "5d"))
             _real_stdout.write(json.dumps(_serialize_df(df)))
 
+        elif action == "sector":
+            ticker = str(payload.get("ticker") or "").strip()
+            if not ticker:
+                _real_stdout.write(json.dumps({"error": "sector: ticker is required"}))
+                return
+            with contextlib.redirect_stdout(io.StringIO()), \
+                 contextlib.redirect_stderr(io.StringIO()):
+                info = yf.Ticker(ticker).info
+            if not isinstance(info, dict):
+                info = {}
+            _real_stdout.write(json.dumps({
+                "ticker": ticker,
+                "sector": info.get("sector"),
+                "industry": info.get("industry"),
+            }))
+
         else:
             _real_stdout.write(json.dumps({"error": f"unknown action: {action}"}))
     except Exception as e:

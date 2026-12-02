@@ -106,6 +106,38 @@ def _history_job(reporter, fund_code):
     return list_estimates(fund_code or None, limit=100)
 
 
+def _news_job(reporter, fund_code, output_dir, db_path):
+    """Worker-side 板塊新聞收集：純資料進、純字典出。
+
+    所有會碰網絡／資料庫的 import 都放在函式內：GUI 冷啟動時不需要
+    DeepSeek 客戶端或新聞模組，缺少 API key 也不會讓視窗開不起來。
+    """
+    try:
+        reporter.report("正在載入持倉資料…")
+        from fa.data.holdings_service import load_holdings_view
+
+        view = load_holdings_view(fund_code, output_dir, db_path=db_path)
+        if not getattr(view, "rows", ()):
+            return {"success": False,
+                    "error": "找不到持倉資料，請先完成一次基金分析。"}
+
+        reporter.report("正在解析產業並收集新聞（可能需要一至兩分鐘）…")
+        from fa.analysis.news_report import build_news_report
+        from fa.data.database.repository import Repository
+
+        repository = Repository(db_path, allow_production=True)
+        try:
+            report = build_news_report(
+                fund_code, Path(output_dir), view, repository=repository)
+        finally:
+            repository.close()
+        reporter.report("正在整理板塊新聞報告…")
+        return {"success": True, "report": report}
+    except Exception as exc:  # noqa: BLE001 - 背景任務必須回傳乾淨的錯誤字串
+        log.exception("[%s] 板塊新聞背景任務失敗", fund_code)
+        return {"success": False, "error": f"板塊新聞收集失敗：{exc}"}
+
+
 class FundAnalyzerGUI:
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -124,6 +156,7 @@ class FundAnalyzerGUI:
         self._qdii_estimate = None
         self._backtest_window = None
         self._bundle_verify_window = None
+        self._settings_dialog = None
 
         # 生命週期：shutdown() 之後所有 after() 定時器都不再重新排隊
         self._history_loaded = False
@@ -243,6 +276,10 @@ class FundAnalyzerGUI:
         self.run_btn = ttk.Button(btns, text="開始分析", command=self.start_analysis)
         self.run_btn.pack(side="left", padx=(0, 6))
 
+        self.news_btn = ttk.Button(btns, text="收集板塊新聞",
+                                   command=self.collect_news, state="disabled")
+        self.news_btn.pack(side="left", padx=(0, 6))
+
         self.post_market_btn = ttk.Button(btns, text="盘后监控(实时预估)",
                                           command=self.open_post_market_window, state="disabled")
         self.post_market_btn.pack(side="left", padx=(0, 6))
@@ -260,6 +297,11 @@ class FundAnalyzerGUI:
         self.open_dir_btn = ttk.Button(btns, text="打開輸出目錄",
                                        command=self.open_output_dir, state="disabled")
         self.open_dir_btn.pack(side="left", padx=(0, 6))
+
+        # API Key 設定放在次要按鈕的最尾端，和 open_dir_btn 同一列。
+        self.settings_btn = ttk.Button(btns, text="設定",
+                                       command=self.open_settings)
+        self.settings_btn.pack(side="left", padx=(0, 6))
 
         self.ignore_cache_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(btns, text="忽略緩存（強制刷新）",
@@ -281,6 +323,9 @@ class FundAnalyzerGUI:
         self.result_listbox.configure(yscrollcommand=scrollbar.set)
         self.result_listbox.bind("<Double-Button-1>", self._on_result_double_click)
         self.result_listbox.bind("<Return>", self._on_result_double_click)
+
+        # 基金代碼一改變就同步「收集板塊新聞」的可用狀態。
+        self.code_var.trace_add("write", self._on_code_changed)
 
     def _build_shared_log_panel(self, parent: ttk.Frame):
         log_frame = ttk.LabelFrame(parent, text=" 運行日誌 ", style="Compact.TLabelframe")
@@ -429,6 +474,7 @@ class FundAnalyzerGUI:
         self.open_all_btn.configure(state="disabled")
         self.open_dir_btn.configure(state="disabled")
         self.qdii_btn.configure(state="disabled")
+        self.news_btn.configure(state="disabled")
         self._qdii_estimate = None
         self.run_btn.configure(state="disabled")
         self.status_var.set(f"正在分析 {fund_code} ...")
@@ -471,6 +517,8 @@ class FundAnalyzerGUI:
     def _on_analysis_done(self, summary, error):
         self.is_running = False
         self.run_btn.configure(state="normal")
+        has_output = self._output_dir is not None and bool(self.code_var.get().strip())
+        self.news_btn.configure(state="normal" if has_output else "disabled")
 
         if error:
             self.status_var.set("分析失敗")
@@ -490,6 +538,7 @@ class FundAnalyzerGUI:
 
         self._output_dir = out_dir
         self.open_dir_btn.configure(state="normal")
+        self.news_btn.configure(state="normal")
 
         self._qdii_estimate = summary.get("qdii_estimate")
         is_qdii = summary.get("analysis_mode") == "qdii"
@@ -525,6 +574,119 @@ class FundAnalyzerGUI:
         self.status_var.set(
             f"分析完成 — {len(self.result_files)} 個文件（{n_html} 個 HTML 報告）"
         )
+
+    def _on_code_changed(self, *_args):
+        """基金代碼改變時同步「收集板塊新聞」按鈕的可用狀態。"""
+        if self.is_running:
+            return
+        ready = bool(self.code_var.get().strip()) and self._output_dir is not None
+        self.news_btn.configure(state="normal" if ready else "disabled")
+
+    # --------------------------------------------------------
+    # 板塊新聞
+    # --------------------------------------------------------
+    def collect_news(self):
+        """在背景執行緒收集板塊新聞；Tk 只在主執行緒更新。"""
+        if self.is_running:
+            messagebox.showinfo("提示", "目前有任務在執行，請稍候。")
+            return
+        fund_code = self.code_var.get().strip()
+        if not fund_code:
+            messagebox.showwarning("提示", "請先輸入基金代碼並完成一次分析。")
+            return
+        out_dir = self._output_dir
+        if out_dir is None or not Path(out_dir).exists():
+            messagebox.showwarning("提示", "找不到輸出目錄，請先完成一次基金分析。")
+            return
+
+        from fa.config.user_config import resolve_api_key
+
+        key, _source = resolve_api_key()
+        if not key:
+            self.status_var.set("尚未設定 DeepSeek API Key")
+            self.open_settings()
+            return
+
+        from fa.config import PROJECT_ROOT
+
+        self.is_running = True
+        self.run_btn.configure(state="disabled")
+        self.news_btn.configure(state="disabled")
+        self.status_var.set(f"正在收集 {fund_code} 的板塊新聞…")
+        self._append_log(f"開始收集 {fund_code} 的板塊新聞（新聞視窗預設 7 天）")
+        try:
+            self.worker.submit(
+                _news_job, fund_code, Path(out_dir),
+                PROJECT_ROOT / "data" / "database" / "fund_analyzer.db",
+                on_progress=self._on_news_progress,
+                on_result=self._on_news_result,
+            )
+        except RuntimeError as exc:
+            self.is_running = False
+            self.run_btn.configure(state="normal")
+            self.news_btn.configure(state="normal")
+            self.status_var.set("板塊新聞未啟動")
+            messagebox.showwarning("提示", str(exc))
+
+    def _on_news_progress(self, message):
+        """主執行緒：把背景進度寫進狀態列。"""
+        if self._closed:
+            return
+        self.status_var.set(str(message))
+
+    def _on_news_result(self, ok, payload):
+        """主執行緒：處理板塊新聞的終止結果。"""
+        self.is_running = False
+        self.run_btn.configure(state="normal")
+        self.news_btn.configure(
+            state="normal" if self.code_var.get().strip() else "disabled")
+
+        if not ok:
+            self.status_var.set("板塊新聞收集失敗")
+            messagebox.showerror("錯誤", f"板塊新聞收集失敗：\n\n{payload}")
+            return
+
+        if not isinstance(payload, dict) or not payload.get("success"):
+            message = (payload.get("error") if isinstance(payload, dict)
+                       else str(payload)) or "未知原因"
+            self.status_var.set("板塊新聞收集失敗")
+            messagebox.showerror("板塊新聞", f"板塊新聞收集失敗：\n\n{message}")
+            return
+
+        report = payload.get("report") or {}
+        status = report.get("status")
+        if status != "ok":
+            warning = "；".join(report.get("warnings") or []) or "無法收集板塊新聞。"
+            self.status_var.set(f"板塊新聞：{status}")
+            messagebox.showwarning("板塊新聞", warning)
+            return
+
+        out_dir = Path(self._output_dir) if self._output_dir else None
+        fund_code = str(report.get("fund_code") or self.code_var.get().strip())
+        if out_dir is None:
+            return
+
+        try:
+            from fa.viz.master import generate_master_report
+
+            self._master_report_path = generate_master_report(fund_code, out_dir)
+        except Exception as exc:  # noqa: BLE001 - 報告失敗不應讓 GUI 崩潰
+            log.warning("重新生成綜合報告失敗：%s", exc)
+
+        for name, prefix in ((f"{fund_code}_news_report.html", "  [HTML] "),
+                             (f"{fund_code}_news_report.json", "  [FILE] ")):
+            path = out_dir / name
+            if path.exists() and name not in self.result_files:
+                self.result_files[name] = path
+                self.result_listbox.insert("end", prefix + name)
+
+        self.open_all_btn.configure(state="normal")
+        sector_count = len(report.get("sectors") or [])
+        self.status_var.set(f"板塊新聞完成 — {sector_count} 個板塊")
+        self._append_log(
+            f"板塊新聞完成：{sector_count} 個板塊，"
+            f"搜尋 {report.get('cost', {}).get('searches', 0)} 次、"
+            f"摘要 {report.get('cost', {}).get('chat_calls', 0)} 次")
 
     # --------------------------------------------------------
     # 事件處理
@@ -936,3 +1098,27 @@ class FundAnalyzerGUI:
     def open_output_dir(self):
         if self._output_dir and self._output_dir.exists():
             webbrowser.open(self._output_dir.as_uri())
+
+    # --------------------------------------------------------
+    # API Key 設定
+    # --------------------------------------------------------
+    def open_settings(self):
+        """開啟（或帶到前景）DeepSeek API Key 設定對話框。"""
+        dialog = self._settings_dialog
+        try:
+            alive = dialog is not None and bool(dialog.winfo_exists())
+        except tk.TclError:  # 主視窗已關閉，interpreter 也沒了
+            alive = False
+        if alive:
+            dialog.lift()
+            dialog.focus_set()
+            return
+        from fa.gui.settings_dialog import SettingsDialog
+
+        self._settings_dialog = SettingsDialog(
+            self.root, on_saved=self._on_settings_saved)
+
+    def _on_settings_saved(self):
+        if self._closed:
+            return
+        self.status_var.set("API Key 已更新")

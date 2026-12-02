@@ -13,7 +13,7 @@ import json
 import sqlite3
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 from fa.config import PRICE_REVISION_TOLERANCE
 from fa.data.database.connection import DatabaseError, connect, dumps, loads
@@ -123,6 +123,32 @@ def snapshot_from_assets(revision: HoldingRevision,
 
 class DuplicateRunError(DatabaseError):
     """A run with this ``run_id`` already exists; history is append-only."""
+
+
+class NewsSearchExists(DatabaseError):
+    """同一個 cache_key 已存在 → 呼叫端視為快取命中。"""
+
+
+def _news_record_get(record: Any, name: str, default: Any = None) -> Any:
+    """Read one field from a dataclass or a mapping; ``None`` means "use default"."""
+    if hasattr(record, name):
+        value = getattr(record, name)
+        return default if value is None else value
+    if hasattr(record, "get"):
+        value = record.get(name, default)
+        return default if value is None else value
+    return default
+
+
+def _naive_iso(value: Any) -> str | None:
+    """Normalise a timestamp to the naive-local ISO string the schema stores."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            value = value.astimezone().replace(tzinfo=None)
+        return value.isoformat(timespec="seconds")
+    return str(value)
 
 
 class StrategyNameTaken(DatabaseError):
@@ -3424,6 +3450,215 @@ class Repository:
         except sqlite3.Error as exc:
             raise DatabaseError(f"刪除驗證研究失敗: {exc}") from exc
         return cursor.rowcount > 0
+
+    def save_asset_sector(self, asset_id: str, provider: str, *, sector: str | None,
+                          industry: str | None = None, sector_source: str,
+                          sector_confidence: float | None = None,
+                          mapping_version: str | None = None) -> None:
+        """Upsert one asset's sector classification for one provider."""
+        try:
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO asset_sectors
+                        (asset_id, provider, sector, industry, sector_source,
+                         sector_confidence, mapping_version, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(asset_id, provider) DO UPDATE SET
+                        sector = excluded.sector,
+                        industry = excluded.industry,
+                        sector_source = excluded.sector_source,
+                        sector_confidence = excluded.sector_confidence,
+                        mapping_version = excluded.mapping_version,
+                        updated_at = excluded.updated_at
+                    """,
+                    (str(asset_id), str(provider), sector, industry,
+                     str(sector_source),
+                     None if sector_confidence is None else float(sector_confidence),
+                     mapping_version,
+                     datetime.now().isoformat(timespec="seconds")),
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"寫入資產產業分類失敗: {exc}") from exc
+
+    def load_asset_sectors(self, asset_ids: "Sequence[str]",
+                           provider: str) -> dict[str, dict]:
+        """Sector rows for the given assets under one provider."""
+        keys = [str(asset_id) for asset_id in asset_ids]
+        if not keys:
+            return {}
+        placeholders = ", ".join("?" for _ in keys)
+        rows = self._conn.execute(
+            f"""
+            SELECT asset_id, sector, industry, sector_source, sector_confidence,
+                   mapping_version, updated_at
+              FROM asset_sectors
+             WHERE provider = ? AND asset_id IN ({placeholders})
+            """,
+            [str(provider), *keys],
+        ).fetchall()
+        return {
+            row["asset_id"]: {
+                "sector": row["sector"],
+                "industry": row["industry"],
+                "sector_source": row["sector_source"],
+                "sector_confidence": row["sector_confidence"],
+                "mapping_version": row["mapping_version"],
+                "updated_at": row["updated_at"],
+            }
+            for row in rows
+        }
+
+    def save_news_search(self, record: Any) -> None:
+        """Record one news search; a repeated cache key raises NewsSearchExists."""
+        if not (hasattr(record, "get") or hasattr(record, "search_id")):
+            raise DatabaseError(f"save_news_search 需要 dataclass 或 mapping: {record!r}")
+        search_id = str(_news_record_get(record, "search_id", "")).strip()
+        if not search_id:
+            raise DatabaseError("news_searches.search_id 不可為空")
+        cache_key = str(_news_record_get(record, "cache_key", "")).strip()
+        if not cache_key:
+            raise DatabaseError("news_searches.cache_key 不可為空")
+        fund_code = str(_news_record_get(record, "fund_code", "")).strip()
+        if not fund_code:
+            raise DatabaseError("news_searches.fund_code 不可為空")
+        query = str(_news_record_get(record, "query", "")).strip()
+        if not query:
+            raise DatabaseError("news_searches.query 不可為空")
+        provider = str(_news_record_get(record, "provider", "")).strip()
+        if not provider:
+            raise DatabaseError("news_searches.provider 不可為空")
+        status = str(_news_record_get(record, "status", "failed")).strip().lower()
+        if status not in ("ok", "empty", "failed"):
+            raise DatabaseError(f"news_searches.status 未知: {status!r}")
+        requested_at = _naive_iso(_news_record_get(record, "requested_at", None))
+        if not requested_at:
+            raise DatabaseError("news_searches.requested_at 不可為空")
+        result = _news_record_get(record, "result", None)
+        if result is None:
+            result = _news_record_get(record, "result_json", None)
+        result_json = ("[]" if result is None else
+                       result if isinstance(result, str) else
+                       json.dumps(result, ensure_ascii=False, sort_keys=True))
+        try:
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO news_searches
+                        (search_id, fund_code, sector, query, cache_key,
+                         window_start, window_end, provider, status, result_json,
+                         error, requested_at, finished_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (search_id, fund_code,
+                     _news_record_get(record, "sector", None), query, cache_key,
+                     _naive_iso(_news_record_get(record, "window_start", None)),
+                     _naive_iso(_news_record_get(record, "window_end", None)),
+                     provider, status, result_json,
+                     _news_record_get(record, "error", None), requested_at,
+                     _naive_iso(_news_record_get(record, "finished_at", None))),
+                )
+        except sqlite3.IntegrityError as exc:
+            if "cache_key" in str(exc):
+                raise NewsSearchExists(
+                    f"新聞搜尋已存在（cache_key={cache_key}），視為快取命中: {exc}"
+                ) from exc
+            raise DatabaseError(f"新增新聞搜尋紀錄失敗: {exc}") from exc
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"新增新聞搜尋紀錄失敗: {exc}") from exc
+
+    def load_news_search(self, cache_key: str) -> dict | None:
+        """One stored search by cache key, or None."""
+        row = self._conn.execute(
+            "SELECT * FROM news_searches WHERE cache_key = ?", (str(cache_key),)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def list_news_searches(self, fund_code: str, limit: int = 50) -> list[dict]:
+        """Searches for one fund, newest first."""
+        bounded = max(1, min(200, int(limit)))
+        rows = self._conn.execute(
+            "SELECT * FROM news_searches WHERE fund_code = ? "
+            "ORDER BY requested_at DESC, search_id DESC LIMIT ?",
+            (str(fund_code).strip(), bounded),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_news_report(self, record: Any) -> None:
+        """Insert one report; a repeated run id never overwrites history."""
+        if not (hasattr(record, "get") or hasattr(record, "run_id")):
+            raise DatabaseError(f"save_news_report 需要 dataclass 或 mapping: {record!r}")
+        run_id = str(_news_record_get(record, "run_id", "")).strip()
+        if not run_id:
+            raise DatabaseError("news_reports.run_id 不可為空")
+        existing = self._conn.execute(
+            "SELECT 1 FROM news_reports WHERE run_id = ?", (run_id,)
+        ).fetchone()
+        if existing:
+            raise DatabaseError(f"新聞報告 {run_id} 已存在，歷史紀錄不可覆蓋")
+        fund_code = str(_news_record_get(record, "fund_code", "")).strip()
+        if not fund_code:
+            raise DatabaseError("news_reports.fund_code 不可為空")
+        model = str(_news_record_get(record, "model", "")).strip()
+        if not model:
+            raise DatabaseError("news_reports.model 不可為空")
+        prompt_version = str(_news_record_get(record, "prompt_version", "")).strip()
+        if not prompt_version:
+            raise DatabaseError("news_reports.prompt_version 不可為空")
+        status = str(_news_record_get(record, "status", "failed")).strip().lower()
+        if status not in ("ok", "partial", "failed"):
+            raise DatabaseError(f"news_reports.status 未知: {status!r}")
+        created_at = _naive_iso(_news_record_get(record, "created_at", None))
+        if not created_at:
+            raise DatabaseError("news_reports.created_at 不可為空")
+
+        def payload(*names: str) -> str:
+            for name in names:
+                value = _news_record_get(record, name, None)
+                if value is not None:
+                    return (value if isinstance(value, str)
+                            else json.dumps(value, ensure_ascii=False, sort_keys=True))
+            return "[]"
+
+        report_markdown = str(_news_record_get(record, "report_markdown", "") or "")
+        try:
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO news_reports
+                        (run_id, fund_code, holdings_date, model, prompt_version,
+                         window_days, sectors_json, search_ids_json, citations_json,
+                         report_markdown, status, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (run_id, fund_code,
+                     _news_record_get(record, "holdings_date", None), model,
+                     prompt_version,
+                     int(_news_record_get(record, "window_days", 7)),
+                     payload("sectors", "sectors_json"),
+                     payload("search_ids", "search_ids_json"),
+                     payload("citations", "citations_json"),
+                     report_markdown, status, created_at),
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"寫入新聞報告失敗: {exc}") from exc
+
+    def load_news_report(self, run_id: str) -> dict | None:
+        """One stored report by run id, or None."""
+        row = self._conn.execute(
+            "SELECT * FROM news_reports WHERE run_id = ?", (str(run_id),)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def list_news_reports(self, fund_code: str, limit: int = 20) -> list[dict]:
+        """Reports for one fund, newest first."""
+        bounded = max(1, min(200, int(limit)))
+        rows = self._conn.execute(
+            "SELECT * FROM news_reports WHERE fund_code = ? "
+            "ORDER BY created_at DESC, run_id DESC LIMIT ?",
+            (str(fund_code).strip(), bounded),
+        ).fetchall()
+        return [dict(row) for row in rows]
 
 
 def _experiment_record(row: Any) -> dict[str, Any]:

@@ -223,10 +223,10 @@ class GlobalHeadTests(unittest.TestCase):
     def test_the_global_head_is_still_schema_13(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="s12_head_"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        self.assertEqual(SCHEMA_VERSION, 13)
-        self.assertEqual(connection_module.SCHEMA_VERSION, 13)
-        self.assertEqual(database_admin_module.SCHEMA_VERSION, 13)
-        self.assertEqual(max(version for version, _sql in MIGRATIONS), 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(connection_module.SCHEMA_VERSION, 14)
+        self.assertEqual(database_admin_module.SCHEMA_VERSION, 14)
+        self.assertEqual(max(version for version, _sql in MIGRATIONS), 14)
         conn = connection_module.connect(tmp / "fresh.db")
         try:
             self.assertEqual(connection_module.schema_version(conn), SCHEMA_VERSION)

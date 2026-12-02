@@ -17,6 +17,18 @@ def generate_master_report(fund_code: str, save_dir: Path) -> Path:
             if (save_dir / chart).exists():
                 iframes += f'<iframe src="{chart}" style="width:100%; height:750px; border:none; margin-bottom:20px; box-shadow:0 4px 12px rgba(0,0,0,0.1); border-radius:8px; background:white;"></iframe>\n'
 
+        # 板塊新聞報告是選配區塊：只有在檔案存在時才嵌入，沒有新聞時
+        # 輸出的 HTML 與舊版逐位元相同。
+        news_file = f"{fund_code}_news_report.html"
+        if (save_dir / news_file).exists():
+            iframes += (
+                '<h2 style="color:#333; margin:24px 0 12px;">板塊新聞與 AI 摘要</h2>\n'
+                f'<iframe src="{news_file}" style="width:100%; height:900px; '
+                'border:none; margin-bottom:20px; box-shadow:0 4px 12px '
+                'rgba(0,0,0,0.1); border-radius:8px; background:white;">'
+                '</iframe>\n'
+            )
+
         html_content = f"""<!DOCTYPE html>
         <html>
         <head>

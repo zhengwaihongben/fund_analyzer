@@ -119,7 +119,7 @@ class ManifestTests(_Case):
         self.assertEqual(manifest.report.relative_path, "report.md")
         self.assertGreaterEqual(len(manifest.charts), 2)
         self.assertGreaterEqual(len(manifest.run_ids), 1)
-        self.assertEqual(manifest.schema_version, 13)
+        self.assertEqual(manifest.schema_version, 14)
         self.assertTrue(zip_path.exists())
 
     def test_every_recorded_hash_matches_the_file(self) -> None:
@@ -285,7 +285,7 @@ class DataSnapshotTests(_Case):
         self.export()
         manifest = research_bundle.read_manifest(self.directory)
         snapshot = manifest.data_snapshot
-        self.assertEqual(snapshot["schema_version"], 13)
+        self.assertEqual(snapshot["schema_version"], 14)
         self.assertEqual(set(snapshot["tables"]), {"market_prices", "fx_rates"})
         self.assertGreater(snapshot["tables"]["market_prices"]["rows"], 0)
         self.assertEqual(len(snapshot["tables"]["market_prices"]["sha256"]), 64)

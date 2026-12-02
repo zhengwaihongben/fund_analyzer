@@ -70,7 +70,7 @@ class OpenWalTests(_WalCase):
         finally:
             conn.close()
         self.assertEqual(rows, 2)
-        self.assertEqual(version, 13)
+        self.assertEqual(version, 14)
 
     def test_a_wal_without_its_shm_is_refused(self) -> None:
         copy = self._copy_without_shm()

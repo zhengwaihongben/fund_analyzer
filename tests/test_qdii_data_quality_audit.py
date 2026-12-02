@@ -75,7 +75,7 @@ class AuditTests(unittest.TestCase):
                     "revisions", "inputs", "provider_health", "conflicts",
                     "summary"):
             self.assertIn(key, report)
-        self.assertEqual(report["meta"]["schema_version"], 13)
+        self.assertEqual(report["meta"]["schema_version"], 14)
         self.assertEqual(report["counts"]["market_prices"], 3)
         self.assertEqual(report["inputs"]["runs"], 0)
         self.assertEqual(report["conflicts"], [])
@@ -89,7 +89,7 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(code, 0)
         text = target.read_text(encoding="utf-8")
         self.assertIn("# QDII data quality audit", text)
-        self.assertIn("schema_version: 13", text)
+        self.assertIn("schema_version: 14", text)
 
     def test_script_opens_the_database_read_only(self) -> None:
         source = SCRIPT_PATH.read_text(encoding="utf-8")

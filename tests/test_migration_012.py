@@ -31,8 +31,8 @@ class SchemaTwelveTests(unittest.TestCase):
             path = Path(tmp) / "x.db"
             conn = connect(path)
             try:
-                self.assertEqual(SCHEMA_VERSION, 13)
-                self.assertEqual(schema_version(conn), 13)
+                self.assertEqual(SCHEMA_VERSION, 14)
+                self.assertEqual(schema_version(conn), 14)
                 names = {row[0] for row in conn.execute(
                     "SELECT name FROM sqlite_master WHERE type='table'")}
             finally:
@@ -93,7 +93,7 @@ class BackfillTests(unittest.TestCase):
             self._downgrade_to_eleven(path)
             conn = connect(path)
             try:
-                self.assertEqual(schema_version(conn), 13)
+                self.assertEqual(schema_version(conn), 14)
                 rows = conn.execute(
                     "SELECT revision_no, disclosure_date_type, holdings_scope "
                     "FROM holdings_snapshot_revisions").fetchall()
