@@ -908,7 +908,7 @@ fund_analyzer/
 │   │                           estimation_storage · market ·
 │   │                           database/{connection,schema,repository,guard}
 │   ├── market/                 profiles · multi_market · quotes · session
-│   ├── gui/                    app · navigation · worker · formatting ·
+│   ├── gui/                    app · navigation · worker · formatting · theme ·
 │   │                           qdii_estimate · backtest_window ·
 │   │                           history_window · strategy_window (F6) ·
 │   │                           run_comparison_window (F7) ·
@@ -927,7 +927,7 @@ fund_analyzer/
 │   │                           data_reference · chart_geometry · experiment_csv
 │   ├── utils/                  logging_setup · net · cache · dates · tickers ·
 │   │                           calendar · calendars/{base,china,us,hong_kong,japan} ·
-│   │                           coverage · data_quality
+│   │                           coverage · data_quality · zh (簡→繁顯示轉換)
 │   ├── viz/                    charts · master
 │   ├── cli.py  config.py  errors.py  pipeline.py
 ├── config/backtests/           example StrategySpec files
@@ -937,11 +937,14 @@ fund_analyzer/
 │                               upgrade_production_to_schema12 · build_*_package)
 ├── tests/                     180 modules (test_*.py), stdlib unittest
 ├── docs/
+│   ├── guides/                       start here: usage · QDII · monitor ·
+│   │                                 troubleshooting · document_index
 │   ├── technical_specification/V2/   design documents and specifications
+│   ├── technical_specification/G/    G-stage specs (G0–G6)
 │   └── development/                  roadmap, acceptance matrix, per-batch
-│                                     evidence (v24_evidence/), QDII and
-│                                     monitor batch notes, review records,
-│                                     release manifest, backlog
+│                                     evidence (v24_evidence/, g_evidence/),
+│                                     QDII and monitor batch notes, review
+│                                     records, release manifest, backlog
 ├── data/                       empty skeleton (cache, database, exports)
 ├── install.bat / install.sh · launch.vbs · requirements.txt · pytest.ini
 ```
@@ -962,6 +965,7 @@ five log files, and `python_path.txt` (optional interpreter override for
 
 | Document | Purpose |
 | :--- | :--- |
+| [`README_SIMPLE.md`](README_SIMPLE.md) | Five-minute English overview for a first-time reader |
 | [`BACKTEST_GUIDE.md`](BACKTEST_GUIDE.md) | Backtest manual: parameter meanings, data needs, common errors |
 | [`docs/development/fund_analyzer_project_overview.md`](docs/development/fund_analyzer_project_overview.md) | Project overview, plan and current status (hand-off document) |
 | [`docs/development/v24_acceptance_matrix.md`](docs/development/v24_acceptance_matrix.md) | Stage 0/A/B/C/D/E acceptance matrix with per-item evidence |

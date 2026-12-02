@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo
 
 from fa.analysis.post_market import fetch_post_market_estimate
 from fa.gui.formatting import scope_text
+from fa.gui.theme import TEXT_FAINT, TEXT_MUTED
 from fa.utils.logging_setup import get_logger
 
 log = get_logger(__name__)
@@ -181,7 +182,7 @@ class PostMarketWindow(tk.Toplevel):
         top_frame.pack(fill="x")
 
         self.lbl_session = ttk.Label(top_frame, text="", font=("Arial", 9),
-                                     foreground="#555555")
+                                     foreground=TEXT_MUTED)
         self.lbl_session.pack(anchor="w", pady=(0, 4))
 
         self.lbl_estimate = ttk.Label(top_frame, text="计算中...", font=("Arial", 22, "bold"))
@@ -219,7 +220,7 @@ class PostMarketWindow(tk.Toplevel):
         self.cmb_interval.bind("<<ComboboxSelected>>",
                                lambda _event: self._on_interval_change())
 
-        self.lbl_time = ttk.Label(top_frame, text="", foreground="#888888", font=("Arial", 9))
+        self.lbl_time = ttk.Label(top_frame, text="", foreground=TEXT_FAINT, font=("Arial", 9))
         self.lbl_time.pack(pady=2)
 
         # 表格区（M4：§15.3 的 15 欄，工作階段與市場各自成欄）
@@ -572,7 +573,7 @@ class PostMarketWindow(tk.Toplevel):
         if self._last_payload is None:
             self.tree.delete(*self.tree.get_children())
             self.lbl_estimate.configure(text="無有效報價（非基金預估漲幅）",
-                                        foreground="#888888")
+                                        foreground=TEXT_FAINT)
             self.lbl_summary.configure(text="")
             self.lbl_alert.configure(text=f"⚠ {message}", foreground="#b71c1c")
         else:
@@ -609,7 +610,7 @@ class PostMarketWindow(tk.Toplevel):
             )
         else:
             self.lbl_estimate.configure(text="無有效報價（非基金預估漲幅）",
-                                        foreground="#888888")
+                                        foreground=TEXT_FAINT)
 
         # 昨日实际与期货参考
         yest = data.get("yesterday_official_return")
@@ -695,7 +696,7 @@ class PostMarketWindow(tk.Toplevel):
         self.lbl_session.configure(text=self._session_line(data),
                                    foreground="#b71c1c" if (
                                        (data.get("provider") or {}).get("error")
-                                   ) else "#555555")
+                                   ) else TEXT_MUTED)
 
         self._render_rows(data)
 

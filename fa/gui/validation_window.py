@@ -17,6 +17,7 @@ from fa.application import validation as service
 from fa.gui import research_canvas as drawing
 from fa.gui.experiment_window import axes_text, parse_axes
 from fa.gui.formatting import MISSING, number, pct
+from fa.gui.theme import BG_CARD
 from fa.gui.worker import WorkerBridge
 from fa.reporting import research_charts as charts
 
@@ -257,10 +258,10 @@ class ValidationWindow(tk.Toplevel):
         ttk.Button(exports, text="匯出研究報告",
                    command=self.export_report).pack(side="right", padx=4)
         self.timeline_canvas = tk.Canvas(walk, width=640, height=150,
-                                         background="#ffffff", highlightthickness=0)
+                                         background=BG_CARD, highlightthickness=0)
         self.timeline_canvas.pack(fill="both", expand=True, padx=2, pady=(2, 0))
         self.is_oos_canvas = tk.Canvas(walk, width=640, height=220,
-                                       background="#ffffff", highlightthickness=0)
+                                       background=BG_CARD, highlightthickness=0)
         self.is_oos_canvas.pack(fill="both", expand=True, padx=2, pady=(2, 0))
         self.walk_note = tk.StringVar(value="")
         ttk.Label(walk, textvariable=self.walk_note,

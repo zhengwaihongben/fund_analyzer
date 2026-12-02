@@ -17,6 +17,7 @@ from typing import Any, Callable
 from fa.application import experiments as service
 from fa.gui import research_canvas as drawing
 from fa.gui.formatting import quality_grade_text
+from fa.gui.theme import BG_CARD
 from fa.gui.worker import WorkerBridge
 from fa.reporting import research_charts as charts
 
@@ -623,7 +624,7 @@ class ExperimentWindow(tk.Toplevel):
             exports, text="匯出研究報告", command=self.export_report)
         self._export_report_button.pack(side="right", padx=4)
         self.visual_canvas = tk.Canvas(parent, width=drawing.WIDTH,
-                                       height=drawing.HEIGHT, background="#ffffff",
+                                       height=drawing.HEIGHT, background=BG_CARD,
                                        highlightthickness=0)
         self.visual_canvas.pack(fill="both", expand=True, padx=2, pady=2)
         self.visual_note = tk.StringVar(value="選一個實驗後按「繪製」。")
@@ -650,11 +651,11 @@ class ExperimentWindow(tk.Toplevel):
         self.sens_y_box.pack(side="left", padx=4)
         ttk.Button(bar, text="繪製", command=self.draw_sensitivity).pack(side="left")
         self.sens_canvas = tk.Canvas(parent, width=drawing.WIDTH,
-                                     height=drawing.HEIGHT // 2, background="#ffffff",
+                                     height=drawing.HEIGHT // 2, background=BG_CARD,
                                      highlightthickness=0)
         self.sens_canvas.pack(fill="both", expand=True, padx=2, pady=(2, 0))
         self.heat_canvas = tk.Canvas(parent, width=drawing.WIDTH,
-                                     height=drawing.HEIGHT, background="#ffffff",
+                                     height=drawing.HEIGHT, background=BG_CARD,
                                      highlightthickness=0)
         self.heat_canvas.pack(fill="both", expand=True, padx=2, pady=(2, 0))
         self.sens_note = tk.StringVar(value="")

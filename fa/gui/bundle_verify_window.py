@@ -12,6 +12,7 @@ from pathlib import Path
 from tkinter import filedialog, ttk
 from typing import Any, Callable
 
+from fa.gui.theme import TEXT_MUTED
 from fa.gui.worker import WorkerBridge
 
 __all__ = ["BundleVerifyWindow"]
@@ -71,7 +72,7 @@ class BundleVerifyWindow(tk.Toplevel):
 
         bottom = ttk.Frame(root)
         bottom.pack(fill="x")
-        ttk.Label(bottom, textvariable=self.status_var, foreground="#555555").pack(
+        ttk.Label(bottom, textvariable=self.status_var, foreground=TEXT_MUTED).pack(
             side="left")
         ttk.Button(bottom, text="關閉", command=self.close).pack(side="right")
 

@@ -18,6 +18,15 @@ from tkinter import messagebox, scrolledtext, ttk
 
 from fa.gui.crash import show_error
 from fa.gui.navigation import MainNotebook, WindowRegistry
+from fa.gui.theme import (
+    ACCENT,
+    ACCENT_TEXT,
+    GAP_BTN,
+    GAP_BTN_FIRST,
+    LOG_BG,
+    LOG_FG,
+    apply_theme,
+)
 from fa.gui.worker import WorkerBridge
 from fa.utils.logging_setup import get_logger
 
@@ -125,6 +134,7 @@ class FundAnalyzerGUI:
         self._log_poll_id = None
         self._result_poll_id = None
 
+        apply_theme(self.root)
         self._build_ui()
         self._setup_logging()
 
@@ -176,11 +186,11 @@ class FundAnalyzerGUI:
 
         self.status_var = tk.StringVar(value="就緒")
         status = ttk.Label(main, textvariable=self.status_var,
-                           relief="sunken", anchor="w", padding=(6, 2))
+                           relief="sunken", anchor="w", style="Status.TLabel", padding=(6, 2))
         status.pack(fill="x", side="bottom")
 
     def _build_analysis_tab(self, parent: ttk.Frame):        # ---- 參數區 ----
-        param = ttk.LabelFrame(parent, text=" 分析參數 ", padding=10)
+        param = ttk.LabelFrame(parent, text=" 分析參數 ", style="Section.TLabelframe")
         param.pack(fill="x", padx=10, pady=(10, 5))
 
         ttk.Label(param, text="基金代碼:").grid(row=0, column=0, sticky="w", padx=(0, 4), pady=4)
@@ -207,7 +217,7 @@ class FundAnalyzerGUI:
 
         ttk.Label(param,
                   text="格式 YYYY-MM-DD，留空 = 從基金成立日追蹤",
-                  foreground="#888888").grid(
+                  style="Faint.TLabel").grid(
             row=2, column=2, columnspan=4, sticky="w", padx=(0, 0), pady=4)
 
         ttk.Label(param, text="基準市場:").grid(row=3, column=0, sticky="w", padx=(0, 4), pady=4)
@@ -221,7 +231,7 @@ class FundAnalyzerGUI:
 
         ttk.Label(param,
                   text="auto=自動判斷（.NDX=美股，sh000300=A股，HSI=港股）",
-                  foreground="#888888").grid(
+                  style="Faint.TLabel").grid(
             row=3, column=2, columnspan=4, sticky="w", padx=(0, 0), pady=4)
 
         param.columnconfigure(3, weight=1)
@@ -256,12 +266,12 @@ class FundAnalyzerGUI:
                         variable=self.ignore_cache_var).pack(side="right")
 
         # ---- 結果列表 ----
-        result_frame = ttk.LabelFrame(parent, text=" 生成的文件（雙擊打開） ", padding=4)
+        result_frame = ttk.LabelFrame(parent, text=" 生成的文件（雙擊打開） ", style="Compact.TLabelframe")
         result_frame.pack(fill="both", expand=True, padx=10, pady=(5, 10))
 
         self.result_listbox = tk.Listbox(
             result_frame, height=7, font=("Consolas", 9),
-            activestyle="none", selectbackground="#3b6ea5", selectforeground="white",
+            activestyle="none", selectbackground=ACCENT, selectforeground=ACCENT_TEXT,
         )
         self.result_listbox.pack(fill="both", expand=True, side="left")
 
@@ -273,12 +283,12 @@ class FundAnalyzerGUI:
         self.result_listbox.bind("<Return>", self._on_result_double_click)
 
     def _build_shared_log_panel(self, parent: ttk.Frame):
-        log_frame = ttk.LabelFrame(parent, text=" 運行日誌 ", padding=4)
+        log_frame = ttk.LabelFrame(parent, text=" 運行日誌 ", style="Compact.TLabelframe")
         log_frame.pack(fill="both", expand=False, padx=8, pady=(0, 4))
         self.log_text = scrolledtext.ScrolledText(
             log_frame, height=12, state="disabled",
-            font=("Consolas", 9), background="#1e1e1e", foreground="#d4d4d4",
-            insertbackground="#d4d4d4", wrap="word",
+            font=("Consolas", 9), background=LOG_BG, foreground=LOG_FG,
+            insertbackground=LOG_FG, wrap="word",
         )
         self.log_text.pack(fill="both", expand=True)
 
@@ -564,41 +574,41 @@ class FundAnalyzerGUI:
             self.refresh_estimation_history()
 
     def _build_reports_tab(self, parent: ttk.Frame):
-        card = ttk.LabelFrame(parent, text=" 報告與歷史 ", padding=16)
-        card.pack(fill="both", expand=True, padx=16, pady=16)
+        card = ttk.LabelFrame(parent, text=" 報告與歷史 ", style="Card.TLabelframe")
+        card.pack(fill="x", expand=False, padx=16, pady=16)
         ttk.Label(
             card,
             text=("檢視已保存的 QDII 估算與策略回測紀錄，預覽渲染後的 Markdown 報告，"
                   "並匯出到 output/reports。\n\n"
                   "報告內容一律讀自已保存的資料，不會重新估算或重跑回測。"),
-            justify="left", foreground="#555555",
+            justify="left", style="Muted.TLabel",
         ).pack(anchor="w")
         ttk.Button(card, text="開啟歷史視窗",
-                   command=self.open_history_window).pack(anchor="w", pady=(12, 0))
+                   command=self.open_history_window).pack(anchor="w", pady=GAP_BTN_FIRST)
         ttk.Button(card, text="開啟資料管理視窗",
-                   command=self.open_data_management_window).pack(anchor="w", pady=(6, 0))
+                   command=self.open_data_management_window).pack(anchor="w", pady=GAP_BTN)
         ttk.Button(card, text="開啟策略驗證",
-                   command=self.open_validation_window).pack(anchor="w", pady=(6, 0))
+                   command=self.open_validation_window).pack(anchor="w", pady=GAP_BTN)
         ttk.Button(card, text="驗證研究包",
-                   command=self.open_bundle_verify_window).pack(anchor="w", pady=(6, 0))
+                   command=self.open_bundle_verify_window).pack(anchor="w", pady=GAP_BTN)
 
     # ---- QDII 估算頁籤 -------------------------------------------------
     def _build_backtest_tab(self, parent: ttk.Frame):
         """Stage C: the backtest tab is an entry to the strategy window."""
-        card = ttk.LabelFrame(parent, text=" 策略回測 ", padding=16)
-        card.pack(fill="both", expand=True, padx=16, pady=16)
+        card = ttk.LabelFrame(parent, text=" 策略回測 ", style="Card.TLabelframe")
+        card.pack(fill="x", expand=False, padx=16, pady=16)
         ttk.Label(
-            card, justify="left", foreground="#555555",
+            card, justify="left", style="Muted.TLabel",
             text=("設定 StrategySpec 形狀的策略參數，交由 V2.3.2 回測引擎執行。\n"
                   "所有結果面板都讀自已保存的 BacktestRun，不會在 GUI 重新計算。"),
         ).pack(anchor="w")
         ttk.Button(card, text="開啟回測視窗",
-                   command=self.open_backtest_window).pack(anchor="w", pady=(12, 0))
+                   command=self.open_backtest_window).pack(anchor="w", pady=GAP_BTN_FIRST)
 
     def _build_estimation_tab(self, parent: ttk.Frame):
         from fa.gui.qdii_estimate import HISTORY_COLUMNS
 
-        head = ttk.LabelFrame(parent, text=" 歷史估值紀錄 ", padding=10)
+        head = ttk.LabelFrame(parent, text=" 歷史估值紀錄 ", style="Section.TLabelframe")
         head.pack(fill="x", padx=12, pady=(8, 4))
 
         filter_row = ttk.Frame(head)
@@ -613,7 +623,7 @@ class FundAnalyzerGUI:
         ttk.Button(
             filter_row, text="開啟即時估算", command=self.open_qdii_window
         ).pack(side="left", padx=(8, 0))
-        self.history_status = ttk.Label(filter_row, text="", foreground="#777777")
+        self.history_status = ttk.Label(filter_row, text="", style="Hint.TLabel")
         self.history_status.pack(side="right")
 
         keys = tuple(key for key, _, _ in HISTORY_COLUMNS)

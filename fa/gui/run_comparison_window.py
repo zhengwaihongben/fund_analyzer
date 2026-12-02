@@ -15,6 +15,7 @@ from typing import Any, Callable
 from fa.application import reporting as reporting_service
 from fa.gui import formatting
 from fa.gui import research_canvas as drawing
+from fa.gui.theme import BG_CARD
 from fa.gui.worker import WorkerBridge
 from fa.reporting import research_charts as charts
 
@@ -119,13 +120,13 @@ class RunComparisonWindow(tk.Toplevel):
         ttk.Button(controls, text="重繪",
                    command=self.draw_curves).pack(side="left")
         self.equity_canvas = tk.Canvas(curves, width=900, height=210,
-                                       background="#ffffff", highlightthickness=0)
+                                       background=BG_CARD, highlightthickness=0)
         self.equity_canvas.pack(fill="both", expand=True, padx=2, pady=(2, 0))
         self.drawdown_canvas = tk.Canvas(curves, width=900, height=160,
-                                         background="#ffffff", highlightthickness=0)
+                                         background=BG_CARD, highlightthickness=0)
         self.drawdown_canvas.pack(fill="both", expand=True, padx=2, pady=(2, 0))
         self.rolling_canvas = tk.Canvas(curves, width=900, height=160,
-                                        background="#ffffff", highlightthickness=0)
+                                        background=BG_CARD, highlightthickness=0)
         self.rolling_canvas.pack(fill="both", expand=True, padx=2, pady=(2, 2))
         self.curves_note = tk.StringVar(value="")
         ttk.Label(curves, textvariable=self.curves_note,

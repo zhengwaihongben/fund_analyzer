@@ -35,6 +35,7 @@ from fa.gui.formatting import (
     disclosure_type_text,
     status_text,
 )
+from fa.gui.theme import TEXT_FAINT
 from fa.gui.worker import WorkerBridge
 from fa.utils.data_quality import (
     QUALITY_BLOCKING_LABELS,
@@ -49,7 +50,7 @@ log = get_logger(__name__)
 
 _POSITIVE = "#e53935"   # 紅漲
 _NEGATIVE = "#43a047"   # 綠跌
-_MUTED = "#888888"
+_MUTED = TEXT_FAINT
 
 # (key, heading, width)：表格欄位順序即規格 §6.3 的順序。
 TABLE_COLUMNS = (

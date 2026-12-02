@@ -13,6 +13,7 @@ from tkinter import ttk
 from typing import Any
 
 from fa.application import reporting as reporting_service
+from fa.gui.theme import TEXT_HINT
 from fa.gui.worker import WorkerBridge
 from fa.reporting.multi_comparison import (
     EQUITY_TABLE_LIMIT,
@@ -97,7 +98,7 @@ class MultiRunComparisonWindow(tk.Toplevel):
     def _tab_equity(self) -> ttk.Treeview:
         frame = ttk.Frame(self.notebook)
         self.notebook.add(frame, text="權益")
-        self.equity_note = ttk.Label(frame, text="", foreground="#777777")
+        self.equity_note = ttk.Label(frame, text="", foreground=TEXT_HINT)
         self.equity_note.pack(fill="x")
         keys = ["session"] + [item.run_id for item in self.comparison.runs]
         tree = ttk.Treeview(frame, columns=keys, show="headings", height=12)

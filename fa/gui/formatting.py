@@ -152,6 +152,7 @@ def color_for(value: Any) -> str:
     Chinese market convention: red = positive, green = negative.  Callers must
     still print the sign, because colour alone is not an accessible signal.
     """
+    # 這裡刻意寫死色碼而不匯入 fa.gui.theme：本模組必須保持零 Tkinter 依賴。
     if _is_missing(value):
         return "#777777"
     try:

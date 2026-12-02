@@ -4,14 +4,14 @@ from pathlib import Path
 
 
 def generate_master_report(fund_code: str, save_dir: Path) -> Path:
-        """生成一个包含核心图表的综合 HTML 报告。"""
+        """生成一個包含核心圖表的綜合 HTML 報告。"""
         charts = [
             f"{fund_code}_holdings_pie.html",
             f"{fund_code}_nav_sma_boll.html",
             f"{fund_code}_risk_metrics.html"
         ]
         
-        # 过滤出实际存在的文件，生成 iframe 代码
+        # 過濾出實際存在的檔案，生成 iframe 程式碼
         iframes = ""
         for chart in charts:
             if (save_dir / chart).exists():
@@ -21,7 +21,7 @@ def generate_master_report(fund_code: str, save_dir: Path) -> Path:
         <html>
         <head>
             <meta charset="utf-8">
-            <title>{fund_code} · 综合分析报告</title>
+            <title>{fund_code} · 綜合分析報告</title>
             <style>
                 body {{
                     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -43,7 +43,7 @@ def generate_master_report(fund_code: str, save_dir: Path) -> Path:
         <body>
             <div class="container">
                 <div class="header">
-                    <h1>{fund_code} · 基金分析报告</h1>
+                    <h1>{fund_code} · 基金分析報告</h1>
                 </div>
                 {iframes}
             </div>

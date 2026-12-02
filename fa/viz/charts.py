@@ -11,12 +11,13 @@ from fa.data.benchmark import fetch_benchmark
 from fa.data.holdings import _clean_holdings, top_holdings
 from fa.utils.dates import latest_quarter_label
 from fa.utils.logging_setup import get_logger
+from fa.utils.zh import to_traditional
 
 
 log = get_logger(__name__)
 
 def plot_trend(df: pd.DataFrame, fund_code: str, save_dir: Path) -> Path:
-    log.info(f"[{fund_code}] 生成净值趋势图 ...")
+    log.info(f"[{fund_code}] 生成淨值趨勢圖 ...")
     fig = go.Figure()
     fig.add_trace(go.Scatter(
         x=df["Date"], y=df["NAV"],
@@ -46,8 +47,19 @@ def plot_trend(df: pd.DataFrame, fund_code: str, save_dir: Path) -> Path:
     )
     out = save_dir / f"{fund_code}_trend.html"
     fig.write_html(out, include_plotlyjs="cdn")
-    log.info(f"[{fund_code}] 趋势图 → {out.name}")
+    log.info(f"[{fund_code}] 趨勢圖 → {out.name}")
     return out
+
+
+def _pie_label(name, code) -> str:
+    """餅圖標籤：名稱 (代碼)。名稱過長截斷，代碼永遠保留。"""
+    name = str(name).strip()
+    code = str(code).strip()
+    if not code:
+        return name
+    if len(name) > 8:
+        name = name[:8] + "…"
+    return "{0} ({1})".format(name, code)
 
 
 def plot_holdings(holdings: pd.DataFrame, fund_code: str, save_dir: Path):
@@ -58,13 +70,13 @@ def plot_holdings(holdings: pd.DataFrame, fund_code: str, save_dir: Path):
 
     holdings = _clean_holdings(holdings)
     if "Weight" not in holdings.columns or "QuarterLabel" not in holdings.columns:
-        log.warning(f"[{fund_code}] 持仓数据字段不足，跳过绘图")
+        log.warning(f"[{fund_code}] 持倉資料欄位不足，跳過繪圖")
         return None
 
     latest_q = latest_quarter_label(holdings)
     latest = top_holdings(holdings, 10)[["StockCode", "Stock", "Weight"]]
     if latest.empty:
-        log.warning(f"[{fund_code}] 无最新季度持仓，跳过绘图")
+        log.warning(f"[{fund_code}] 無最新季度持倉，跳過繪圖")
         return None
 
     # 只保留最新季度：下游（盤後估算、報告）不再看到歷史季度
@@ -72,14 +84,15 @@ def plot_holdings(holdings: pd.DataFrame, fund_code: str, save_dir: Path):
     clean_path = save_dir / f"{fund_code}_holdings_clean.csv"
     latest_rows.to_csv(clean_path, index=False, encoding="utf-8-sig")
 
-    log.info(f"[{fund_code}] 最新季度 {latest_q} 前十大重仓股:")
+    log.info(f"[{fund_code}] 最新季度 {latest_q} 前十大重倉股:")
     for i, (_, row) in enumerate(latest.iterrows(), start=1):
         log.info(f"  {i:>2}. {row['StockCode']:<10}{row['Stock']:<26}{row['Weight']:>8.2f}%")
     total = float(latest["Weight"].sum())
     rest = max(0.0, 100.0 - total)
     log.info(f"      Top 10 Total: {total:.2f}%    其他（未披露）: {rest:.2f}%")
 
-    labels = [str(name) for name in latest["Stock"]]
+    labels = [_pie_label(to_traditional(name), code)
+              for name, code in zip(latest["Stock"], latest["StockCode"])]
     values = [float(w) for w in latest["Weight"]]
     codes = [str(code) for code in latest["StockCode"]]
     if rest > 0.01:
@@ -96,22 +109,24 @@ def plot_holdings(holdings: pd.DataFrame, fund_code: str, save_dir: Path):
             sort=False,
             direction="clockwise",
             texttemplate="%{label}<br>%{value:.2f}%",
-            textposition="inside",
+            textposition="auto",
+            insidetextorientation="horizontal",
             textfont=dict(size=11),
-            hovertemplate="%{label}<br>%{customdata}<br>占净值 %{value:.2f}%<extra></extra>",
+            automargin=True,
+            hovertemplate="%{label}<br>佔淨值 %{value:.2f}%<extra></extra>",
         )
     )
     fig.update_layout(
         title=(
-            f"{fund_code} · 最新季度持仓（{latest_q}）"
-            f"<br><sup>前十大合计 {total:.2f}%，其余 {rest:.2f}% 为未披露持仓/其他资产</sup>"
+            f"{fund_code} · 最新季度持倉（{latest_q}）"
+            f"<br><sup>前十大合計 {total:.2f}%，其餘 {rest:.2f}% 為未披露持倉/其他資產</sup>"
         ),
         template="plotly_white", height=620, showlegend=False,
         margin=dict(l=40, r=40, t=110, b=40),
     )
     out = save_dir / f"{fund_code}_holdings_pie.html"
     fig.write_html(out, include_plotlyjs="cdn")
-    log.info(f"[{fund_code}] 持仓饼图 → {out.name}")
+    log.info(f"[{fund_code}] 持倉餅圖 → {out.name}")
     return out
 
 
@@ -157,25 +172,25 @@ def plot_technical(df: pd.DataFrame, cfg: dict,
 
     # ================= 行 2: MACD =================
     colors = ['#ef5350' if val > 0 else '#26a69a' for val in df["MACD_Hist"]]
-    fig.add_trace(go.Bar(x=df["Date"], y=df["MACD_Hist"], name="MACD Hist", marker_color=colors, opacity=0.7), row=2, col=1)
-    fig.add_trace(go.Scatter(x=df["Date"], y=df["MACD_DIF"], mode="lines", name="DIF", line=dict(color="#1f77b4", width=1.2)), row=2, col=1)
-    fig.add_trace(go.Scatter(x=df["Date"], y=df["MACD_DEA"], mode="lines", name="DEA", line=dict(color="#ff9800", width=1.2)), row=2, col=1)
+    fig.add_trace(go.Bar(x=df["Date"], y=df["MACD_Hist"], name="MACD Hist", marker_color=colors, opacity=0.7, legend="legend2"), row=2, col=1)
+    fig.add_trace(go.Scatter(x=df["Date"], y=df["MACD_DIF"], mode="lines", name="DIF", line=dict(color="#1f77b4", width=1.2), legend="legend2"), row=2, col=1)
+    fig.add_trace(go.Scatter(x=df["Date"], y=df["MACD_DEA"], mode="lines", name="DEA", line=dict(color="#ff9800", width=1.2), legend="legend2"), row=2, col=1)
 
     # ================= 行 3: RSI & KDJ (NAV proxy) =================
-    fig.add_trace(go.Scatter(x=df["Date"], y=df["RSI"], mode="lines", name="RSI", line=dict(color="#8e44ad", width=1.4)), row=3, col=1)
-    fig.add_trace(go.Scatter(x=df["Date"], y=df["KDJ_K"], mode="lines", name="KDJ K (NAV proxy)", line=dict(color="#ff9800", width=1.2)), row=3, col=1)
-    fig.add_trace(go.Scatter(x=df["Date"], y=df["KDJ_D"], mode="lines", name="KDJ D (NAV proxy)", line=dict(color="#1f77b4", width=1.2)), row=3, col=1)
+    fig.add_trace(go.Scatter(x=df["Date"], y=df["RSI"], mode="lines", name="RSI", line=dict(color="#8e44ad", width=1.4), legend="legend3"), row=3, col=1)
+    fig.add_trace(go.Scatter(x=df["Date"], y=df["KDJ_K"], mode="lines", name="KDJ K (NAV proxy)", line=dict(color="#ff9800", width=1.2), legend="legend3"), row=3, col=1)
+    fig.add_trace(go.Scatter(x=df["Date"], y=df["KDJ_D"], mode="lines", name="KDJ D (NAV proxy)", line=dict(color="#1f77b4", width=1.2), legend="legend3"), row=3, col=1)
     fig.add_hline(y=70, line_dash="dash", line_color="red", opacity=0.3, row=3, col=1)
     fig.add_hline(y=30, line_dash="dash", line_color="green", opacity=0.3, row=3, col=1)
 
     # ================= 行 4: NAV 方向強度 (proxy) =================
-    fig.add_trace(go.Scatter(x=df["Date"], y=df["NAV_DX"], mode="lines", name="NAV_DX (proxy)", line=dict(color="#000000", width=1.5)), row=4, col=1)
-    fig.add_trace(go.Scatter(x=df["Date"], y=df["NAV_DI_Plus"], mode="lines", name="+DI (proxy)", line=dict(color="#26a69a", width=1, dash="dot")), row=4, col=1)
-    fig.add_trace(go.Scatter(x=df["Date"], y=df["NAV_DI_Minus"], mode="lines", name="-DI (proxy)", line=dict(color="#ef5350", width=1, dash="dot")), row=4, col=1)
+    fig.add_trace(go.Scatter(x=df["Date"], y=df["NAV_DX"], mode="lines", name="NAV_DX (proxy)", line=dict(color="#000000", width=1.5), legend="legend4"), row=4, col=1)
+    fig.add_trace(go.Scatter(x=df["Date"], y=df["NAV_DI_Plus"], mode="lines", name="+DI (proxy)", line=dict(color="#26a69a", width=1, dash="dot"), legend="legend4"), row=4, col=1)
+    fig.add_trace(go.Scatter(x=df["Date"], y=df["NAV_DI_Minus"], mode="lines", name="-DI (proxy)", line=dict(color="#ef5350", width=1, dash="dot"), legend="legend4"), row=4, col=1)
     fig.add_hline(y=25, line_dash="dash", line_color="gray", opacity=0.5, row=4, col=1)
 
     # ================= 行 5: NAV 波動度 (proxy) =================
-    fig.add_trace(go.Scatter(x=df["Date"], y=df["NAV_VOL"], mode="lines", name="NAV_VOL (proxy)", line=dict(color="#17becf", width=1.5), fill="tozeroy", fillcolor="rgba(23,190,207,0.1)"), row=5, col=1)
+    fig.add_trace(go.Scatter(x=df["Date"], y=df["NAV_VOL"], mode="lines", name="NAV_VOL (proxy)", line=dict(color="#17becf", width=1.5), fill="tozeroy", fillcolor="rgba(23,190,207,0.1)", legend="legend5"), row=5, col=1)
 
     # ================= 按鈕顯隱邏輯 =================
     total_traces = len(fig.data)
@@ -190,7 +205,7 @@ def plot_technical(df: pd.DataFrame, cfg: dict,
 
     fig.update_layout(
         updatemenus=[dict(
-            type="buttons", direction="right", x=0.0, y=1.05, xanchor="left", yanchor="top",
+            type="buttons", direction="right", x=0.0, y=1.06, xanchor="left", yanchor="top",
             showactive=True, active=0, bgcolor="#f0f0f0", bordercolor="#cccccc", font=dict(size=13),
             buttons=[
                 dict(label="SMA", method="update", args=[{"visible": visible_sma}]),
@@ -201,16 +216,30 @@ def plot_technical(df: pd.DataFrame, cfg: dict,
         height=1300, # 因為子圖變多，高度增加到 1300
         hovermode="x unified",
         template="plotly_white",
-        margin=dict(l=60, r=40, t=100, b=60),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, bgcolor="rgba(255,255,255,0.8)", bordercolor="#cccccc", borderwidth=1),
+        margin=dict(l=76, r=40, t=130, b=60),
     )
+
+    # 每個子圖各自一個右上角 legend（原本的全域水平 legend 已移除，
+    # 它會和 updatemenus 的 SMA/BOLL 按鈕在圖頂爭同一條空間）。
+    # 垂直位置由該列 y 軸 domain 的上緣推導，避免硬編碼數字隨高度/邊距走位。
+    _legend_style = dict(
+        x=1.0, xanchor="right", yanchor="top", orientation="h",
+        bgcolor="rgba(255,255,255,0.85)", bordercolor="#cccccc", borderwidth=1,
+        font=dict(size=10),
+    )
+    for _n in range(1, 6):
+        _axis = "yaxis" if _n == 1 else "yaxis%d" % _n
+        _key = "legend" if _n == 1 else "legend%d" % _n
+        _top = fig.layout[_axis].domain[1]
+        fig.update_layout({_key: dict(_legend_style, y=round(_top - 0.004, 4))})
+
     
     # 配置 X 軸（只有最下面的 5 號圖顯示滑塊和日期）
     for i in range(1, 5):
         fig.update_xaxes(rangeslider=dict(visible=False), type="date", row=i, col=1)
     
     fig.update_xaxes(
-        rangeslider=dict(visible=True), type="date", row=5, col=1,
+        rangeslider=dict(visible=True, thickness=0.05), type="date", row=5, col=1,
         tickformatstops=[
             dict(dtickrange=[None, 604800000], value="%Y-%m-%d"),
             dict(dtickrange=[604800000, "M1"], value="%Y-%m-%d"),
@@ -220,12 +249,12 @@ def plot_technical(df: pd.DataFrame, cfg: dict,
         hoverformat="%Y-%m-%d"
     )
     
-    # 配置 Y 軸標題
+    # 配置 Y 軸標題（標題需短，否則在窄欄寬下會超出該列高度並與鄰列重疊）
     fig.update_yaxes(title_text="Unit NAV", row=1, col=1)
     fig.update_yaxes(title_text="MACD", row=2, col=1)
-    fig.update_yaxes(title_text="震盪指標（KDJ 為 NAV proxy）", range=[-20, 120], row=3, col=1)
-    fig.update_yaxes(title_text="NAV 方向強度 (proxy)", range=[0, 100], row=4, col=1)
-    fig.update_yaxes(title_text="NAV 波動度 (proxy)", row=5, col=1)
+    fig.update_yaxes(title_text="RSI / KDJ", range=[-20, 120], row=3, col=1)
+    fig.update_yaxes(title_text="方向強度", range=[0, 100], row=4, col=1)
+    fig.update_yaxes(title_text="波動度", row=5, col=1)
 
     out = save_dir / f"{fund_code}_nav_sma_boll.html"
     fig.write_html(out, include_plotlyjs="cdn")
@@ -236,7 +265,7 @@ def plot_technical(df: pd.DataFrame, cfg: dict,
 def plot_risk_metrics(df: pd.DataFrame, metrics: dict,
                       fund_code: str, save_dir: Path,
                       aum: float = None, aum_date: str = None) -> Path:
-    log.info(f"[{fund_code}] 生成风险指标图 ...")
+    log.info(f"[{fund_code}] 生成風險指標圖 ...")
     df = df.copy()
     nav = df["NAV"]
     dd = ((nav - nav.cummax()) / nav.cummax()) * 100
@@ -260,7 +289,7 @@ def plot_risk_metrics(df: pd.DataFrame, metrics: dict,
         fill="tozeroy", fillcolor="rgba(200,120,120,0.12)",
     ), row=2, col=1)
 
-    # 指标卡片
+    # 指標卡片
     sh = metrics.get("sharpe")
     so = metrics.get("sortino")
     ca = metrics.get("calmar")
@@ -279,9 +308,9 @@ def plot_risk_metrics(df: pd.DataFrame, metrics: dict,
         bordercolor="#cccccc", borderwidth=1,
     )
 
-    # 副标题带 AUM（可选）
+    # 副標題帶 AUM（可選）
     if aum is not None:
-        sub = f"Risk-Adjusted Performance Metrics | AUM: {aum} 亿元"
+        sub = f"Risk-Adjusted Performance Metrics | AUM: {aum} 億元"
         if aum_date:
             sub += f" ({aum_date})"
     else:
@@ -304,34 +333,34 @@ def plot_risk_metrics(df: pd.DataFrame, metrics: dict,
 
     out = save_dir / f"{fund_code}_risk_metrics.html"
     fig.write_html(out, include_plotlyjs="cdn")
-    log.info(f"[{fund_code}] 风险指标图 → {out.name}")
+    log.info(f"[{fund_code}] 風險指標圖 → {out.name}")
     return out
 
 
 def plot_excess_return(df: pd.DataFrame, fund_code: str, save_dir: Path,
                        benchmark: str, benchmark_market: str = "auto") -> Path:
     """
-    绘制基金相对基准的累计超额收益曲线。
+    繪製基金相對基準的累計超額收益曲線。
 
-    计算方法（几何累加）：
-        基金累计净值   = (1 + 基金日收益).cumprod()
-        基准累计净值   = (1 + 基准日收益).cumprod()
-        累计超额收益   = 基金累计净值 / 基准累计净值 - 1
+    計算方法（幾何累加）：
+        基金累計淨值   = (1 + 基金日收益).cumprod()
+        基準累計淨值   = (1 + 基准日收益).cumprod()
+        累計超額收益   = 基金累計淨值 / 基準累計淨值 - 1
     """
-    log.info(f"[{fund_code}] 生成累计超额收益曲线 (基准: {benchmark}) ...")
+    log.info(f"[{fund_code}] 生成累計超額收益曲線 (基準: {benchmark}) ...")
 
     bench = fetch_benchmark(benchmark, market=benchmark_market)
     if bench.empty:
-        log.warning(f"[{fund_code}] 基准数据获取失败，跳过超额收益图")
+        log.warning(f"[{fund_code}] 基準資料取得失敗，跳過超額收益圖")
         return None
 
-    # 对齐日期：先取共同交易日的「价格」，再各自算收益率。
+    # 對齊日期：先取共同交易日的「價格」，再各自算收益率。
     # 【修正】原做法兩邊各自 pct_change 後才內連接，任一方休市就會錯配基準日。
     merged = df[["Date", "NAV"]].merge(
         bench[["Date", "BenchClose"]], on="Date", how="inner"
     ).sort_values("Date").dropna().reset_index(drop=True)
     if len(merged) < 31:
-        log.warning(f"[{fund_code}] 基金与基准重叠日期不足 31 天，跳过超额收益图")
+        log.warning(f"[{fund_code}] 基金與基準重疊日期不足 31 天，跳過超額收益圖")
         return None
 
     merged["DailyRet"] = merged["NAV"].pct_change()
@@ -341,17 +370,17 @@ def plot_excess_return(df: pd.DataFrame, fund_code: str, save_dir: Path,
     merged["BenchCum"] = (1 + merged["BenchRet"]).cumprod()
     merged["Excess"]   = (merged["FundCum"] / merged["BenchCum"] - 1) * 100
 
-    # 统计
+    # 統計
     final_excess = merged["Excess"].iloc[-1]
     max_excess   = merged["Excess"].max()
     min_excess   = merged["Excess"].min()
-    log.info(f"[{fund_code}] 累计超额收益: 期末 {final_excess:+.2f}%  "
+    log.info(f"[{fund_code}] 累計超額收益: 期末 {final_excess:+.2f}%  "
              f"最高 {max_excess:+.2f}%  最低 {min_excess:+.2f}%")
 
-    # 画图
+    # 繪圖
     fig = go.Figure()
 
-    # 主线
+    # 主線
     fig.add_trace(go.Scatter(
         x=merged["Date"], y=merged["Excess"],
         mode="lines",
@@ -361,10 +390,10 @@ def plot_excess_return(df: pd.DataFrame, fund_code: str, save_dir: Path,
         hovertemplate="%{x|%Y-%m-%d}<br>Excess: %{y:+.2f}%<extra></extra>",
     ))
 
-    # 零线
+    # 零線
     fig.add_hline(y=0, line=dict(color="#666666", width=1, dash="dash"))
 
-    # 最高点 / 最低点标注
+    # 最高點 / 最低點標註
     if max_excess > 0:
         idx_max = merged["Excess"].idxmax()
         fig.add_annotation(
@@ -386,7 +415,7 @@ def plot_excess_return(df: pd.DataFrame, fund_code: str, save_dir: Path,
             bgcolor="rgba(255,255,255,0.85)",
         )
 
-    # 顶部信息卡
+    # 頂部資訊卡
     stat_text = (
         f"Final: {final_excess:+.2f}%   |   "
         f"Peak: {max_excess:+.2f}%   |   "
@@ -426,12 +455,13 @@ def plot_excess_return(df: pd.DataFrame, fund_code: str, save_dir: Path,
         hovermode="x unified",
         template="plotly_white",
         height=600,
-        margin=dict(l=60, r=40, t=130, b=60),
+        margin=dict(l=76, r=40, t=130, b=60),
         showlegend=False,
     )
 
     out = save_dir / f"{fund_code}_excess_return.html"
     fig.write_html(out, include_plotlyjs="cdn")
-    log.info(f"[{fund_code}] 超额收益图 → {out.name}")
+    log.info(f"[{fund_code}] 超額收益圖 → {out.name}")
     return out
+
 

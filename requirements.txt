@@ -8,3 +8,7 @@ numpy>=1.24.0,<3.0.0
 plotly>=5.18.0,<7.0.0
 requests>=2.31.0,<3.0.0
 yfinance>=0.2.40,<1.0.0
+
+# 可選：把持股名稱等簡體字轉成繁體（fa/utils/zh.py 會自動偵測）。
+# 未安裝時退回內建的最小對照表，輸出仍是繁體，只是覆蓋面較窄。
+opencc-python-reimplemented>=0.1.7
