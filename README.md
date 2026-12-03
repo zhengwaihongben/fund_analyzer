@@ -746,6 +746,40 @@ A run costs roughly 5–9k tokens on `deepseek-flash` (a few US cents); every
 prompt has thinking switched off (`thinking: {"type": "disabled"}`) because the
 task is extraction, not reasoning.
 
+## Event review (大事回顧)
+
+A second optional, button-triggered report (`大事回顧`) that answers "when did the
+NAV move sharply, and what was happening in the news at that time?". It reads the
+daily NAV history already written to `output/<code>/<code>_daily_nav.csv` and never
+touches the analysis pipeline.
+
+```python
+from fa.analysis.event_attribution import build_event_review
+result = build_event_review("017436", "output/017436")   # -> dict, also writes files
+```
+
+1. **Detection** — daily returns are z-scored against a trailing 60-session
+   volatility (`|z| ≥ 2.5`), with a three-day cumulative test (`|Σr| ≥ 2.5σ`) to
+   catch slow slides, a 5-session gap for merging, and a `1.5%` minimum cumulative
+   move. Consecutive moves in the **same** direction are merged into one episode;
+   a sharp move in the **opposite** direction is a separate event even when it
+   follows immediately. Episodes are ranked by `|cum| × log(1 + days)` and
+   capped at 8 per year and 12 in total.
+2. **Attribution** — only events that ended within the last 365 days are
+   attributed; older ones are listed as numbers with `attribution_status:
+   "historical"`. Each recent event gets 3 queries anchored on the event month
+   (never "latest"), the results are filtered to the event window
+   (`start − 2 days … end + 3 days`), aggregator pages are dropped, and the model
+   must cite the supplied articles for every bullet. Anything it cannot back with
+   a citation is discarded; when nothing qualifies the event is marked
+   `no_evidence` with the text 新聞視窗內未找到明確報導 — no speculative
+   explanations are ever produced.
+3. **Output** — `output/<code>/<code>_event_review.json` and a self-contained
+   `_event_review.html` (Plotly from CDN, NAV line chart with shaded event bands,
+   a severity-sorted event table, and expandable citations/queries). Search
+   results and attributions are cached in `news_searches`, so re-running only pays
+   for new events.
+
 ## Configuration
 
 ### Environment variables

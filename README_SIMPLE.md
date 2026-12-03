@@ -85,7 +85,22 @@ report, together with a 本期主題分布 chart and a 引用與數字檢查 car
 - Cost is roughly 5–9k tokens on `deepseek-flash` (a few US cents) per report, and
   identical sector queries are cached for the chosen window.
 
-### 6. Data freshness
+### 6. Event review (optional, 大事回顧)
+Press `大事回顧` and the stored daily NAV history is scanned for sharp moves:
+returns are z-scored against a trailing 60-session volatility (`|z| ≥ 2.5`), a
+three-day cumulative test catches slow slides, and consecutive moves in the same
+direction are merged into one episode while an opposite move starts a new one.
+- **Only recent events get explanations**: events that ended within the last 365
+  days are searched with month-anchored queries and attributed from dated news
+  inside the event window; older events are listed as numbers only.
+- **No speculative causes**: every bullet must cite one of the retrieved
+  articles, and an event whose news window holds nothing usable is shown as
+  `no_evidence` (新聞視窗內未找到明確報導) instead of a guess.
+- **Output**: `output/<code>/<code>_event_review.html` with a NAV chart, shaded
+  event bands and a severity-sorted table, plus the matching JSON. Search and
+  attribution results are cached, so re-running only pays for new events.
+
+### 7. Data freshness
 Every price, FX rate and NAV has a publication instant, so the tool can say
 whether what it holds is fresh, delayed, stale or simply not expected yet.
 - Seven states (`fresh` / `delayed` / `stale` / `missing` / `unavailable` /
@@ -107,9 +122,10 @@ post-market monitor, a read-only evaluation view and the five-tab 資料管理 w
 (coverage, gaps, update, history and 新鮮度). The same work is available
 from the CLI when you prefer scripts.
 
-The button row holds `收集板塊新聞` (build a sector news report) next to `設定`
-(enter or clear your DeepSeek API key). Nothing in the analysis flow depends on
-either button.
+The button row holds `收集板塊新聞` (build a sector news report) and `大事回顧`
+(scan the NAV history for sharp moves and explain them) next to `設定` (enter or
+clear your DeepSeek API key). Nothing in the analysis flow depends on these
+buttons.
 
 ## Quick start
 
