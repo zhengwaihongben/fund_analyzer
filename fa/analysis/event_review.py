@@ -1,0 +1,309 @@
+# -*- coding: utf-8 -*-
+"""基金淨值的「大事回顧」事件偵測（純函式，不碰網路與檔案以外的 I/O）。
+
+一個 *事件* 是連續的異常報酬區間：先以滾動標準差找出單日異常（``z`` 分數）
+與三日累積異常（補「陰跌」），再把同方向、間隔不超過 ``gap_sessions`` 個
+交易日的觸發日合併成一個 :class:`EventEpisode`。方向相反的觸發一律切成兩個
+事件——大跌後立刻大漲是兩件事，不該被平均成「沒事」。
+
+對外只有兩個入口：
+
+* :func:`detect_episodes` —— 吃日期與日報酬（%），回傳事件清單；
+* :func:`load_nav_series` —— 讀 ``output/<code>/<code>_daily_nav.csv``。
+
+兩者都不會因為壞資料拋錯：資料不足、含 NaN、長度不符都回空結果。
+"""
+
+from __future__ import annotations
+
+import csv
+import math
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Sequence
+
+from fa.utils.logging_setup import get_logger
+
+log = get_logger(__name__)
+
+__all__ = ["EventEpisode", "detect_episodes", "load_nav_series"]
+
+
+@dataclass(frozen=True)
+class EventEpisode:
+    """一段被判定為「大事」的淨值區間。
+
+    ``cum_return`` 是區間內所有交易日複合後的報酬（%），不只是觸發日；
+    ``max_single`` 取方向極值（下跌事件為最負的那天）；``max_drawdown``
+    是區間內累積曲線的最大回撤（%，<= 0）；``triggers`` 是實際觸發的日期。
+    """
+
+    start: date
+    end: date
+    direction: int        # +1 上漲, -1 下跌
+    cum_return: float     # 區間累積報酬（%）
+    max_single: float     # 區間內最極端的單日報酬（%），下跌事件取最負
+    max_drawdown: float   # 區間內最大回撤（%），<= 0
+    days: int             # 區間內交易日數
+    severity: float
+    triggers: tuple[date, ...]
+
+
+# ---------------------------------------------------------------------------
+# 統計小工具
+# ---------------------------------------------------------------------------
+def _std(values: Sequence[float]) -> float:
+    """母體標準差（``ddof=0``）；樣本為空時回 0.0。"""
+    count = len(values)
+    if count <= 0:
+        return 0.0
+    mean = sum(values) / count
+    variance = sum((value - mean) ** 2 for value in values) / count
+    return math.sqrt(max(variance, 0.0))
+
+
+def _compound(returns: Sequence[float]) -> float:
+    """把日報酬（%）複合成區間報酬（%）。"""
+    level = 1.0
+    for value in returns:
+        level *= 1.0 + value / 100.0
+    return (level - 1.0) * 100.0
+
+
+def _cumulative_curve(returns: Sequence[float]) -> list[float]:
+    """由日報酬產生以 100 起算的累積曲線（沒有 NAV 時的替代）。"""
+    level = 100.0
+    curve: list[float] = []
+    for value in returns:
+        level *= 1.0 + value / 100.0
+        curve.append(level)
+    return curve
+
+
+def _max_drawdown(curve: Sequence[float]) -> float:
+    """累積曲線的最大回撤（%），必定 <= 0；曲線為空或全非正時回 0.0。"""
+    peak: float | None = None
+    worst = 0.0
+    for value in curve:
+        if not math.isfinite(value) or value <= 0:
+            continue
+        if peak is None or value > peak:
+            peak = value
+        drawdown = (value / peak - 1.0) * 100.0
+        if drawdown < worst:
+            worst = drawdown
+    return min(0.0, worst)
+
+
+def _clean_navs(navs: Sequence[float] | None, size: int) -> list[float] | None:
+    """NAV 序列要能對上日報酬、全是有限正數才採用；否則回 ``None``。"""
+    if navs is None:
+        return None
+    try:
+        values = [float(value) for value in navs]
+    except (TypeError, ValueError):
+        return None
+    if len(values) != size:
+        return None
+    if not all(math.isfinite(value) and value > 0 for value in values):
+        return None
+    return values
+
+
+# ---------------------------------------------------------------------------
+# 事件偵測
+# ---------------------------------------------------------------------------
+def detect_episodes(
+    dates: Sequence[date],
+    returns: Sequence[float],
+    *,
+    vol_window: int = 60,
+    min_vol_window: int = 20,
+    z_threshold: float = 2.5,
+    three_day_threshold: float = 2.5,
+    gap_sessions: int = 5,
+    per_year: int = 8,
+    total_cap: int = 12,
+    min_cum_return: float = 1.5,
+    navs: Sequence[float] | None = None,
+) -> list[EventEpisode]:
+    """找出顯著的上漲／下跌區間，依時間由舊到新回傳。
+
+    參數
+    ----
+    dates, returns
+        交易日與日報酬（%），長度必須一致。
+    navs
+        選填的 NAV 序列；給了且合法就用它算 ``max_drawdown``，否則用累積
+        報酬曲線。
+
+    回傳值已套用 ``min_cum_return`` 過濾與「每年 ``per_year`` 個、總數
+    ``total_cap`` 個」的上限，並依 ``start`` 排序。資料不合法時回 ``[]``，
+    不拋例外。
+    """
+    size = len(dates)
+    if size != len(returns) or size < min_vol_window + 1:
+        return []
+
+    try:
+        rets = [float(value) for value in returns]
+    except (TypeError, ValueError):
+        return []
+    if not all(math.isfinite(value) for value in rets):
+        return []
+
+    nav_series = _clean_navs(navs, size)
+    global_std = _std(rets)
+
+    # 每個交易日的滾動 sigma；None 代表「樣本不足或 sigma<=0，不判定」。
+    sigmas: list[float | None] = [None] * size
+    for index in range(size):
+        window = rets[max(0, index - vol_window):index]
+        if len(window) < min_vol_window:
+            continue
+        sigma = _std(window)
+        if sigma > 0:
+            sigmas[index] = sigma
+
+    # 單日觸發方向（0 表示沒觸發）。
+    single: list[int] = [0] * size
+    for index in range(size):
+        sigma = sigmas[index]
+        if sigma is None:
+            continue
+        if abs(rets[index] / sigma) >= z_threshold and rets[index] != 0:
+            single[index] = 1 if rets[index] > 0 else -1
+
+    # 三日觸發：最近三個交易日都沒有單日觸發時，才用三日合計補陰跌。
+    triggers: list[tuple[int, int]] = []
+    for index in range(size):
+        sigma = sigmas[index]
+        if sigma is None:
+            continue
+        if single[index] != 0:
+            triggers.append((index, single[index]))
+            continue
+        if index < 2 or any(single[index - 2:index + 1]):
+            continue
+        total = rets[index - 2] + rets[index - 1] + rets[index]
+        if total != 0 and abs(total) >= three_day_threshold * sigma:
+            triggers.append((index, 1 if total > 0 else -1))
+
+    if not triggers:
+        return []
+
+    # 合併：同方向且與「當前事件最後一個觸發日」相隔 <= gap_sessions 才併入。
+    groups: list[list[tuple[int, int]]] = []
+    for index, direction in triggers:
+        if groups:
+            last_index, last_direction = groups[-1][-1]
+            if last_direction == direction and index - last_index <= gap_sessions:
+                groups[-1].append((index, direction))
+                continue
+        groups.append([(index, direction)])
+
+    episodes: list[EventEpisode] = []
+    for group in groups:
+        first_index = group[0][0]
+        last_index = group[-1][0]
+        direction = group[0][1]
+        segment = rets[first_index:last_index + 1]
+        cum_return = _compound(segment)
+        max_single = max(segment) if direction > 0 else min(segment)
+        if nav_series is not None:
+            curve = nav_series[first_index:last_index + 1]
+        else:
+            curve = _cumulative_curve(segment)
+        drawdown = _max_drawdown(curve)
+        days = last_index - first_index + 1
+        segment_std = _std(segment)
+        if global_std > 0:
+            factor = max(0.5, segment_std / global_std)
+        else:
+            factor = 0.5
+        severity = abs(cum_return) * math.log(1 + days) * factor
+        episodes.append(
+            EventEpisode(
+                start=dates[first_index],
+                end=dates[last_index],
+                direction=direction,
+                cum_return=cum_return,
+                max_single=max_single,
+                max_drawdown=drawdown,
+                days=days,
+                severity=severity,
+                triggers=tuple(dates[index] for index, _ in group),
+            )
+        )
+
+    episodes = [
+        episode for episode in episodes
+        if abs(episode.cum_return) >= min_cum_return
+    ]
+
+    # 先按起始年份各留 per_year 個，再從全部保留者取 total_cap 個。
+    by_year: dict[int, list[EventEpisode]] = {}
+    for episode in episodes:
+        by_year.setdefault(episode.start.year, []).append(episode)
+
+    kept: list[EventEpisode] = []
+    for year in sorted(by_year):
+        ranked = sorted(
+            by_year[year], key=lambda item: (-item.severity, item.start)
+        )
+        kept.extend(ranked[:max(0, per_year)])
+
+    kept.sort(key=lambda item: (-item.severity, item.start))
+    kept = kept[:max(0, total_cap)]
+    kept.sort(key=lambda item: (item.start, item.end))
+    return kept
+
+
+# ---------------------------------------------------------------------------
+# NAV 讀取
+# ---------------------------------------------------------------------------
+def load_nav_series(
+    out_dir: Path,
+    fund_code: str,
+) -> tuple[list[date], list[float], list[float]] | None:
+    """讀 ``<out_dir>/<code>/<code>_daily_nav.csv``。
+
+    回傳 ``(日期, NAV, 日報酬%)``；缺檔、缺欄位或任一列格式錯誤都回 ``None``。
+    """
+    code = str(fund_code or "").strip()
+    if not code:
+        return None
+    path = Path(out_dir) / code / f"{code}_daily_nav.csv"
+    try:
+        with path.open("r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            fieldnames = reader.fieldnames or []
+            required = ("Date", "NAV", "DailyReturn")
+            if any(name not in fieldnames for name in required):
+                return None
+
+            dates: list[date] = []
+            navs: list[float] = []
+            returns: list[float] = []
+            for row in reader:
+                raw_date = str(row.get("Date") or "").strip()
+                if not raw_date:
+                    continue
+                try:
+                    parsed = date.fromisoformat(raw_date[:10])
+                    nav = float(str(row.get("NAV") or "").strip())
+                    daily = float(str(row.get("DailyReturn") or "").strip())
+                except (TypeError, ValueError):
+                    return None
+                if not (math.isfinite(nav) and math.isfinite(daily)):
+                    return None
+                dates.append(parsed)
+                navs.append(nav)
+                returns.append(daily)
+    except (OSError, csv.Error):
+        return None
+
+    if not dates:
+        return None
+    return dates, navs, returns
