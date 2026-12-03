@@ -309,7 +309,7 @@ class PayloadTests(_MonitorCase):
         (self.save_dir / f"{FUND}_holdings_clean.csv").unlink()
         data = self.build(utc(2026, 11, 25, 15, 0))
         self.assertEqual(data["status"], "error")
-        self.assertTrue(any("持仓" in message for message in data["messages"]))
+        self.assertTrue(any("持倉" in message for message in data["messages"]))
 
     def test_a_naive_now_is_rejected(self):
         with self.assertRaises(ValueError):

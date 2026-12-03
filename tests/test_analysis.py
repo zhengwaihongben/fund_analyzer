@@ -146,7 +146,7 @@ class HoldingsChartTests(unittest.TestCase):
         # Plotly 依版本決定把圖表腳本裡的中文寫成原字或 \uXXXX 轉義，兩種都算通過。
         visible = re.sub(r"\\u([0-9a-fA-F]{4})",
                          lambda m: chr(int(m.group(1), 16)), html)
-        self.assertIn("最新季度持仓", visible)
+        self.assertIn("最新季度持倉", visible)
         self.assertIn("其他（未披露）", visible)   # 未披露部分要畫成一片，不能藏起來
 
         clean = pd.read_csv(self.tmp / "000369_holdings_clean.csv", encoding="utf-8-sig")

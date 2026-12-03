@@ -408,7 +408,7 @@ def build_market_monitor(
     view = load_holdings_view(fund_code, save_dir)
     if view.status != STATUS_OK or not view.rows:
         result["status"] = "error"
-        result["messages"].append("找不到持仓数据，请先在主界面运行一次分析。")
+        result["messages"].append("找不到持倉數據，請先在主界面運行一次分析。")
         return result
 
     result.update(_scope_payload(view))
@@ -432,7 +432,7 @@ def build_market_monitor(
     tickers = list(ticker_map.values())
     if not tickers:
         result["status"] = "error"
-        result["messages"].append("持仓中没有可映射的美股/港股代码。")
+        result["messages"].append("持倉中沒有可映射的美股/港股代碼。")
         return result
 
     reference_time = regular_close_instant(
