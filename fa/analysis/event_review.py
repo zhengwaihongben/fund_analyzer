@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """基金淨值的「大事回顧」事件偵測（純函式，不碰網路與檔案以外的 I/O）。
 
 一個 *事件* 是連續的異常報酬區間：先以滾動標準差找出單日異常（``z`` 分數）
@@ -118,13 +118,13 @@ def detect_episodes(
     dates: Sequence[date],
     returns: Sequence[float],
     *,
-    vol_window: int = 60,
+    vol_window: int = 30,
     min_vol_window: int = 20,
-    z_threshold: float = 2.5,
-    three_day_threshold: float = 2.5,
-    gap_sessions: int = 5,
-    per_year: int = 8,
-    total_cap: int = 12,
+    z_threshold: float = 2.2,
+    three_day_threshold: float = 2.2,
+    gap_sessions: int = 4,
+    per_year: int = 20,
+    total_cap: int = 30,
     min_cum_return: float = 1.5,
     navs: Sequence[float] | None = None,
 ) -> list[EventEpisode]:
@@ -317,3 +317,4 @@ def load_nav_series(
     if not dates:
         return None
     return dates, navs, returns
+

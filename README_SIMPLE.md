@@ -87,7 +87,7 @@ report, together with a 本期主題分布 chart and a 引用與數字檢查 car
 
 ### 6. Event review (optional, 大事回顧)
 Press `大事回顧` and the stored daily NAV history is scanned for sharp moves:
-returns are z-scored against a trailing 60-session volatility (`|z| ≥ 2.5`), a
+returns are z-scored against a trailing 30-session volatility (`|z| ≥ 2.2`), a
 three-day cumulative test catches slow slides, and consecutive moves in the same
 direction are merged into one episode while an opposite move starts a new one.
 - **Only recent events get explanations**: events that ended within the last 365

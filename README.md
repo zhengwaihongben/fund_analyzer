@@ -758,13 +758,13 @@ from fa.analysis.event_attribution import build_event_review
 result = build_event_review("017436", "output/017436")   # -> dict, also writes files
 ```
 
-1. **Detection** — daily returns are z-scored against a trailing 60-session
-   volatility (`|z| ≥ 2.5`), with a three-day cumulative test (`|Σr| ≥ 2.5σ`) to
-   catch slow slides, a 5-session gap for merging, and a `1.5%` minimum cumulative
-   move. Consecutive moves in the **same** direction are merged into one episode;
-   a sharp move in the **opposite** direction is a separate event even when it
-   follows immediately. Episodes are ranked by `|cum| × log(1 + days)` and
-   capped at 8 per year and 12 in total.
+1. **Detection** — daily returns are z-scored against a trailing 30-session
+   volatility (`|z| ≥ 2.2`), with a three-day cumulative test (`|Σr| ≥ 2.2σ`) to
+   catch slow slides, a 4-session gap for merging, and a `1.5%` minimum
+   cumulative move. Consecutive moves in the **same** direction are merged into
+   one episode; a sharp move in the **opposite** direction is a separate event
+   even when it follows immediately. Episodes are ranked by `|cum| × log(1 +
+   days)` and capped at 20 per year and 30 in total.
 2. **Attribution** — only events that ended within the last 365 days are
    attributed; older ones are listed as numbers with `attribution_status:
    "historical"`. Each recent event gets 3 queries anchored on the event month

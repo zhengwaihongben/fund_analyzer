@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """「大事回顧」的 AI 歸因與報告組裝。
 
 把 :mod:`fa.analysis.event_review` 偵測到的事件，接上新聞搜尋與 DeepSeek
@@ -54,11 +54,11 @@ EVENT_CHAT_ATTEMPTS = 3
 NO_EVIDENCE_SUMMARY = "新聞視窗內未找到明確報導"
 
 DETECTION_DEFAULTS = {
-    "vol_window": 60,
-    "z_threshold": 2.5,
-    "gap_sessions": 5,
-    "per_year": 8,
-    "total_cap": 12,
+    "vol_window": 30,
+    "z_threshold": 2.2,
+    "gap_sessions": 4,
+    "per_year": 20,
+    "total_cap": 30,
     "min_cum_return": 1.5,
 }
 
@@ -955,3 +955,4 @@ def build_event_review(
 
     _write_outputs(report, out, code, warnings)
     return report
+
