@@ -1157,4 +1157,22 @@ inaccurate. Nothing here constitutes investment advice.
 
 ## License
 
-[MIT](./LICENSE)
+This project is dual-licensed:
+
+- **Open source — [GNU AGPL-3.0-or-later](./LICENSE).** You may use, modify and
+  distribute it, provided derivative works are released under the same licence
+  and, if you run a modified version as a network service, its source is offered
+  to users. This blocks closed-source redistribution and includes an express
+  patent grant.
+- **Commercial licence.** For closed-source use, embedding in a proprietary
+  product, or any terms incompatible with the AGPL, a separate commercial
+  licence is available from the copyright holder.
+
+Trademarks and branding are **not** covered by either licence; see
+[`TRADEMARK.md`](TRADEMARK.md). External contributions require agreement to
+[`CLA.md`](CLA.md); see [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+Releases published before 2026-12-04 were distributed under the MIT licence and
+remain available under those terms.
+
+This tool is not investment advice; see [Disclaimer](#disclaimer).
