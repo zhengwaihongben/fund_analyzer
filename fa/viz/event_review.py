@@ -114,6 +114,12 @@ def _int_text(value: Any, default: str = "—") -> str:
         return default
 
 
+def _data_num(value: Any) -> str:
+    """``data-*`` 用的純數值：ASCII 負號、不帶百分號，讓 JS 直接 parseFloat。"""
+    number = _num(value)
+    return f"{number:.4f}" if number is not None else ""
+
+
 def _direction_of(event: dict) -> int:
     cum = _num(event.get("cum_return"))
     if cum is not None and cum != 0:
@@ -405,7 +411,11 @@ def _render_event(event: dict, index: int) -> str:
     collapsed_summary = summary or (
         _NO_EVIDENCE_TEXT if attribution == "no_evidence" else "—")
     return f"""
-      <details class="event">
+      <details class="event" data-start="{_attr(event.get('start'))}"
+               data-end="{_attr(event.get('end'))}"
+               data-cum="{_data_num(event.get('cum_return'))}"
+               data-days="{_int_text(event.get('days'), '')}"
+               data-severity="{_data_num(event.get('severity'))}">
         <summary class="event-row">
           <span class="col-idx">{index}</span>
           <span class="col-range">{_esc(_event_span(event))}</span>
@@ -464,6 +474,130 @@ def _render_queries(queries: Any) -> str:
         </div>"""
 
 
+_SORT_HINT = ("預設依嚴重度排序；點欄頭第一次由小到大（時間由舊到新、"
+              "漲跌由跌到漲、天數由短到長），再點一次反向；點列展開歸因。")
+
+
+def _head_cell(css: str, label: str, *, key: str = "", title: str = "",
+               aria_label: str = "", aria_sort: str = "none",
+               mark: str = "") -> str:
+    """表頭儲存格；帶 ``key`` 的欄頭是可按鈕，其餘是純文字。"""
+    if not key:
+        return (f'<span class="{_attr(css)} head-cell" role="columnheader">'
+                f'{_esc(label)}</span>')
+    label_attr = f' aria-label="{_attr(aria_label)}"' if aria_label else ""
+    return (
+        f'<span class="{_attr(css)} head-cell" role="columnheader" '
+        f'aria-sort="{_attr(aria_sort)}">'
+        f'<button type="button" class="sort-btn" data-sort-key="{_attr(key)}" '
+        f'title="{_attr(title)}"{label_attr}>'
+        f'{_esc(label)}'
+        f'<span class="sort-mark" aria-hidden="true">{_esc(mark)}</span>'
+        f'</button></span>')
+
+
+# 純前端排序：只搬動既有的 <details> 節點，不重建 DOM，展開狀態因此保留。
+_SORT_JS = """
+    <script>
+    (function () {
+      var card = document.querySelector(".events-card");
+      if (!card) { return; }
+      var list = card.querySelector(".event-list");
+      var head = card.querySelector(".event-head");
+      if (!list || !head) { return; }
+      var rows = Array.prototype.slice.call(
+          list.querySelectorAll("details.event"));
+      var buttons = Array.prototype.slice.call(
+          head.querySelectorAll(".sort-btn"));
+      if (!rows.length || !buttons.length) { return; }
+
+      // 預設沿用伺服器端的嚴重度由大到小。
+      var state = { key: "severity", dir: -1 };
+
+      function attr(row, key) {
+        var value = row.getAttribute("data-" + key);
+        return value === null ? "" : value;
+      }
+
+      function number(row, key) {
+        var raw = attr(row, key);
+        if (!raw) { return null; }
+        var value = parseFloat(raw);
+        return isNaN(value) ? null : value;
+      }
+
+      function compare(a, b, key) {
+        if (key === "start") {
+          var left = attr(a, key);
+          var right = attr(b, key);
+          if (left === right) { return 0; }
+          return left < right ? -1 : 1;
+        }
+        var x = number(a, key);
+        var y = number(b, key);
+        if (x === null && y === null) { return 0; }
+        if (x === null) { return 1; }
+        if (y === null) { return -1; }
+        return x - y;
+      }
+
+      function renumber(ordered) {
+        ordered.forEach(function (row, index) {
+          var cell = row.querySelector(".col-idx");
+          if (cell) { cell.textContent = String(index + 1); }
+        });
+      }
+
+      function paint() {
+        buttons.forEach(function (button) {
+          var active = button.getAttribute("data-sort-key") === state.key;
+          var cell = button.parentNode;
+          var mark = button.querySelector(".sort-mark");
+          if (active) {
+            button.classList.add("is-active");
+          } else {
+            button.classList.remove("is-active");
+          }
+          cell.setAttribute("aria-sort", !active ? "none" :
+              (state.dir === 1 ? "ascending" : "descending"));
+          if (mark) {
+            mark.textContent = !active ? "" : (state.dir === 1 ? "\\u25B2" : "\\u25BC");
+          }
+        });
+      }
+
+      function sortBy(key) {
+        if (key === state.key) {
+          state.dir = -state.dir;
+        } else {
+          state.key = key;
+          // 新欄位第一次點：嚴重度沿用由大到小，其餘由小到大。
+          state.dir = key === "severity" ? -1 : 1;
+        }
+        rows.sort(function (a, b) {
+          var diff = compare(a, b, state.key) * state.dir;
+          if (diff !== 0) { return diff; }
+          var tie = compare(a, b, "start");
+          return tie !== 0 ? tie : compare(b, a, "severity");
+        });
+        var fragment = document.createDocumentFragment();
+        rows.forEach(function (row) { fragment.appendChild(row); });
+        list.appendChild(fragment);
+        renumber(rows);
+        paint();
+      }
+
+      buttons.forEach(function (button) {
+        button.addEventListener("click", function () {
+          sortBy(button.getAttribute("data-sort-key"));
+        });
+      });
+
+      paint();
+    })();
+    </script>"""
+
+
 def _render_events(report: dict) -> str:
     raw = report.get("events")
     events = [event for event in (raw or []) if isinstance(event, dict)]
@@ -476,22 +610,27 @@ def _render_events(report: dict) -> str:
     </section>"""
     rows = "\n".join(_render_event(event, index)
                      for index, event in enumerate(events, start=1))
+    head = "".join((
+        _head_cell("col-idx", "#", key="severity", title="依嚴重度排序",
+                   aria_label="依嚴重度排序", aria_sort="descending", mark="\u25BC"),
+        _head_cell("col-range", "事件區間", key="start", title="依事件起始日排序"),
+        _head_cell("col-return", "期間漲跌", key="cum", title="依期間漲跌排序"),
+        _head_cell("col-single", "最大單日"),
+        _head_cell("col-days", "持續", key="days", title="依持續天數排序"),
+        _head_cell("col-status", "狀態"),
+        _head_cell("col-summary", "歸因摘要"),
+    ))
     return f"""
     <section class="card events-card">
       <div class="section-head">
         <h2>事件列表</h2>
-        <span class="hint">依嚴重度排序，點擊任一列展開歸因</span>
+        <span class="hint">{_SORT_HINT}</span>
       </div>
-      <div class="event-head" role="presentation">
-        <span class="col-idx">#</span>
-        <span class="col-range">事件區間</span>
-        <span class="col-return">期間漲跌</span>
-        <span class="col-single">最大單日</span>
-        <span class="col-days">持續</span>
-        <span class="col-status">狀態</span>
-        <span class="col-summary">歸因摘要</span>
-      </div>
+      <div class="event-head" role="row">{head}</div>
+      <div class="event-list">
       {rows}
+      </div>
+      {_SORT_JS}
     </section>"""
 
 
@@ -615,6 +754,30 @@ _CSS = """
       font-size: 12px; color: var(--muted); padding: 0 6px 8px;
       border-bottom: 1px solid var(--line);
     }
+    /* 可排序欄頭：按鈕外觀沿用表頭字級，hover 才給底色，避免搶走列的眼睛 */
+    .head-cell { display: flex; align-items: center; min-width: 0; }
+    .head-cell .sort-btn {
+      font: inherit; color: inherit; letter-spacing: inherit;
+      background: none; border: 0; margin: 0 -4px; padding: 2px 4px;
+      display: inline-flex; align-items: center; gap: 3px;
+      border-radius: 4px; cursor: pointer; white-space: nowrap;
+      transition: background-color 120ms ease, color 120ms ease;
+    }
+    .head-cell .sort-btn:hover { color: var(--accent); background: #eef4f8; }
+    .head-cell .sort-btn:focus-visible {
+      outline: 2px solid var(--accent); outline-offset: 1px;
+    }
+    .head-cell[aria-sort="ascending"] .sort-btn,
+    .head-cell[aria-sort="descending"] .sort-btn {
+      color: var(--ink); font-weight: 700;
+    }
+    .sort-mark {
+      font-size: 9px; line-height: 1; color: var(--accent); opacity: 0.8;
+    }
+    .sort-btn:not(.is-active) .sort-mark { color: var(--muted); opacity: 0.5; }
+    .sort-btn:not(.is-active) .sort-mark::before { content: "⇅"; }
+    .sort-btn:hover .sort-mark,
+    .sort-btn:focus-visible .sort-mark { opacity: 1; }
     details.event { border-bottom: 1px solid var(--line); }
     details.event:last-of-type { border-bottom: none; }
     details.event > summary.event-row {

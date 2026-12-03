@@ -1,11 +1,15 @@
 # -*- coding: utf-8 -*-
 """大事回顧 HTML 渲染（純函式）。
 
-只驗字串輸出：不連網、不讀資料庫，也不需要 Plotly 實際執行。
+只驗字串輸出：不連網、不讀資料庫，也不需要 Plotly 實際執行。排序是純前端
+行為，這裡只確認頁面帶了排序所需的資料、可點欄頭與對應的 script。
 """
 from __future__ import annotations
 
-import pytest
+import re
+import tempfile
+import unittest
+from pathlib import Path
 
 from fa.viz.event_review import render_event_review_html, write_event_review
 
@@ -82,71 +86,151 @@ def _report(**overrides) -> dict:
     return report
 
 
-def test_renders_header_events_and_attribution():
-    html_text = render_event_review_html(_report())
+class RenderTests(unittest.TestCase):
+    def test_renders_header_events_and_attribution(self):
+        html_text = render_event_review_html(_report())
 
-    assert "大事回顧" in html_text
-    assert "淨值顯著波動事件與原因" in html_text
-    assert "2025-01-02 ~ 2025-01-06 連續下跌 −9.20%" in html_text
-    # attributed 事件的摘要與引用連結都要出現
-    assert "市場擔憂政策收緊" in html_text
-    assert 'href="https://example.com/a"' in html_text
-    assert "範例財經" in html_text
-    # historical 事件只給數字提示
-    assert "僅列出數字（AI 歸因只做最近 12 個月）" in html_text
-    # 非 http(s) 的偽連結不得變成 href
-    assert 'href="javascript:alert(1)"' not in html_text
-    # 事件表與成本列
-    assert "最大單日 −4.10%" in html_text
-    assert "本次：搜尋 1 次、摘要 1 次、耗時 12.3 秒" in html_text
-    assert "|z| ≥ 2.5σ（60 日）" in html_text
+        self.assertIn("大事回顧", html_text)
+        self.assertIn("淨值顯著波動事件與原因", html_text)
+        self.assertIn("2025-01-02 ~ 2025-01-06 連續下跌 −9.20%", html_text)
+        # attributed 事件的摘要與引用連結都要出現
+        self.assertIn("市場擔憂政策收緊", html_text)
+        self.assertIn('href="https://example.com/a"', html_text)
+        self.assertIn("範例財經", html_text)
+        # historical 事件只給數字提示
+        self.assertIn("僅列出數字（AI 歸因只做最近 12 個月）", html_text)
+        # 非 http(s) 的偽連結不得變成 href
+        self.assertNotIn('href="javascript:alert(1)"', html_text)
+        # 事件表與成本列
+        self.assertIn("最大單日 −4.10%", html_text)
+        self.assertIn("本次：搜尋 1 次、摘要 1 次、耗時 12.3 秒", html_text)
+        self.assertIn("|z| ≥ 2.5σ（60 日）", html_text)
+
+    def test_events_sorted_by_severity_desc(self):
+        report = _report()
+        report["events"] = list(reversed(report["events"]))
+        html_text = render_event_review_html(report)
+        table = html_text[html_text.index('class="event-head"'):]
+        self.assertLess(table.index("2025-01-02 ~ 2025-01-06"),
+                        table.index("2024-06-17 ~ 2024-06-18"))
+
+    def test_empty_events_show_empty_state(self):
+        html_text = render_event_review_html(_report(events=[]))
+        self.assertIn("沒有超過門檻", html_text)
+
+    def test_no_nav_status_uses_warn_capsule(self):
+        html_text = render_event_review_html(
+            _report(status="no_nav", series=[], events=[]))
+        self.assertIn("無淨值資料", html_text)
+        self.assertIn('class="status warn"', html_text)
+        self.assertIn("沒有超過門檻", html_text)
+
+    def test_malicious_summary_is_escaped(self):
+        report = _report()
+        report["events"] = [dict(report["events"][0],
+                                 summary='<script>alert("x")</script> 下跌')]
+        html_text = render_event_review_html(report)
+        self.assertNotIn("<script>alert", html_text)
+        self.assertIn("&lt;script&gt;alert", html_text)
+
+    def test_no_evidence_event_shows_grey_notice(self):
+        report = _report()
+        report["events"] = [dict(report["events"][0],
+                                 attribution_status="no_evidence", summary="")]
+        html_text = render_event_review_html(report)
+        self.assertIn("新聞視窗內未找到明確報導", html_text)
+        self.assertIn('class="event-summary muted"', html_text)
+
+    def test_write_event_review_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "012553_event_review.html"
+            returned = write_event_review(target, _report())
+
+            self.assertEqual(returned, target)
+            text = target.read_text(encoding="utf-8")
+            self.assertIn("大事回顧", text)
+            self.assertIn('<meta charset="utf-8">', text)
 
 
-def test_events_sorted_by_severity_desc():
-    report = _report()
-    report["events"] = list(reversed(report["events"]))
-    html_text = render_event_review_html(report)
-    table = html_text[html_text.index('class="event-head"'):]
-    assert table.index("2025-01-02 ~ 2025-01-06") < table.index(
-        "2024-06-17 ~ 2024-06-18")
+class SortableTableTests(unittest.TestCase):
+    """欄頭排序：資料屬性、可點欄頭、預設排序與前端 script。"""
+
+    def setUp(self):
+        self.html = render_event_review_html(_report())
+        # 只看事件表，避開圖表 script 與 CSS 裡同名的字串
+        self.head = self.html[self.html.index('<div class="event-head"'):
+                              self.html.index('<div class="event-list"')]
+        self.table = self.html[self.html.index('class="card events-card"'):]
+
+    def test_01_rows_carry_sortable_data_attributes(self):
+        self.assertIn('data-start="2025-01-02"', self.html)
+        self.assertIn('data-end="2025-01-06"', self.html)
+        self.assertIn('data-cum="-9.2000"', self.html)
+        self.assertIn('data-days="3"', self.html)
+        self.assertIn('data-severity="12.3000"', self.html)
+        # 兩列都要有，排序才有東西可排
+        self.assertEqual(self.html.count('class="event" data-start='), 2)
+
+    def test_02_sortable_headers_are_buttons_with_aria_sort(self):
+        for key in ("severity", "start", "cum", "days"):
+            self.assertIn(f'data-sort-key="{key}"', self.head)
+        self.assertIn('<button type="button" class="sort-btn"', self.head)
+        # 只有四個可排序欄頭帶 aria-sort；事件區間／漲跌／持續預設 none
+        self.assertEqual(len(re.findall(r'aria-sort="(?:ascending|descending|none)"',
+                                        self.head)), 4)
+        self.assertEqual(self.head.count('aria-sort="none"'), 3)
+
+    def test_03_default_sort_is_severity_descending(self):
+        self.assertEqual(self.head.count('aria-sort="descending"'), 1)
+        severity = re.search(
+            r'<span class="col-idx head-cell" role="columnheader" '
+            r'aria-sort="(?P<sort>[a-z]+)"><button[^>]*'
+            r'data-sort-key="severity"', self.head)
+        self.assertIsNotNone(severity)
+        self.assertEqual(severity.group("sort"), "descending")
+        # 初始已標好方向，沒有 JS 也看得出是嚴重度排序
+        self.assertIn('data-sort-key="severity" title="依嚴重度排序" '
+                      'aria-label="依嚴重度排序">#', self.head)
+
+    def test_04_sorting_script_is_embedded(self):
+        self.assertIn("function sortBy(key)", self.html)
+        self.assertIn('querySelectorAll("details.event")', self.html)
+        self.assertIn("createDocumentFragment", self.html)
+        # 重排後重新編號 #，不出現跳號
+        self.assertIn('row.querySelector(".col-idx")', self.html)
+        self.assertIn('setAttribute("aria-sort"', self.html)
+
+    def test_05_hint_explains_sorting_and_expanding(self):
+        self.assertIn("預設依嚴重度排序", self.html)
+        self.assertIn("點欄頭", self.html)
+        self.assertIn("由舊到新", self.html)
+        self.assertIn("由跌到漲", self.html)
+        self.assertIn("再點一次反向", self.html)
+        self.assertIn("點列展開歸因", self.html)
+        self.assertNotIn("依嚴重度排序，點擊任一列展開歸因", self.html)
+
+    def test_06_numbering_matches_initial_order(self):
+        self.assertIn('<span class="col-idx">1</span>', self.table)
+        self.assertIn('<span class="col-idx">2</span>', self.table)
+        first = self.table.index('<span class="col-idx">1</span>')
+        self.assertLess(first, self.table.index("2025-01-02 ~ 2025-01-06"))
+
+    def test_07_rows_keep_sort_data_in_degraded_states(self):
+        report = _report()
+        report["events"] = [dict(report["events"][1],
+                                 attribution_status="no_evidence", summary="")]
+        html_text = render_event_review_html(report)
+        self.assertIn('data-start="2024-06-17"', html_text)
+        self.assertIn('data-cum="4.1000"', html_text)
+        self.assertIn('data-severity="6.4000"', html_text)
+        self.assertIn("新聞視窗內未找到明確報導", html_text)
+        self.assertIn('data-sort-key="start"', html_text)
+
+    def test_08_empty_events_have_no_sort_ui(self):
+        html_text = render_event_review_html(_report(events=[]))
+        self.assertNotIn("data-sort-key", html_text)
+        self.assertNotIn("function sortBy", html_text)
 
 
-def test_empty_events_show_empty_state():
-    html_text = render_event_review_html(_report(events=[]))
-    assert "沒有超過門檻" in html_text
-
-
-def test_no_nav_status_uses_warn_capsule():
-    html_text = render_event_review_html(
-        _report(status="no_nav", series=[], events=[]))
-    assert "無淨值資料" in html_text
-    assert 'class="status warn"' in html_text
-    assert "沒有超過門檻" in html_text
-
-
-def test_malicious_summary_is_escaped():
-    report = _report()
-    report["events"] = [dict(report["events"][0],
-                             summary='<script>alert("x")</script> 下跌')]
-    html_text = render_event_review_html(report)
-    assert "<script>alert" not in html_text
-    assert "&lt;script&gt;alert" in html_text
-
-
-def test_no_evidence_event_shows_grey_notice():
-    report = _report()
-    report["events"] = [dict(report["events"][0],
-                             attribution_status="no_evidence", summary="")]
-    html_text = render_event_review_html(report)
-    assert "新聞視窗內未找到明確報導" in html_text
-    assert 'class="event-summary muted"' in html_text
-
-
-def test_write_event_review_roundtrip(tmp_path):
-    target = tmp_path / "012553_event_review.html"
-    returned = write_event_review(target, _report())
-
-    assert returned == target
-    text = target.read_text(encoding="utf-8")
-    assert "大事回顧" in text
-    assert "<meta charset=\"utf-8\">" in text
+if __name__ == "__main__":
+    unittest.main()
