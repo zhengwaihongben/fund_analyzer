@@ -138,6 +138,77 @@ def _news_job(reporter, fund_code, output_dir, db_path):
         return {"success": False, "error": f"板塊新聞收集失敗：{exc}"}
 
 
+def _event_review_job(reporter, fund_code, output_dir, db_path):
+    """Worker-side 大事回顧：純資料進、純字典出。
+
+    event_attribution / event_review 由其他 lane 提供，可能尚未存在；
+    所有 import 都延後到這裡，模組缺席時回傳「模組尚未安裝」而不是讓
+    GUI 崩潰。JSON 先寫、HTML 後寫，兩者都落在同一個輸出目錄。
+    """
+    try:
+        reporter.report("正在載入持倉資料…")
+        from fa.data.holdings_service import load_holdings_view
+
+        view = load_holdings_view(fund_code, output_dir, db_path=db_path)
+        if not getattr(view, "rows", ()):
+            return {"success": False,
+                    "error": "找不到持倉資料，請先完成一次基金分析。"}
+
+        import importlib.util
+
+        try:
+            missing = [name for name in (
+                "fa.analysis.event_attribution", "fa.viz.event_review")
+                if importlib.util.find_spec(name) is None]
+        except (ImportError, ValueError):
+            missing = ["fa.analysis.event_attribution"]
+        if missing:
+            log.warning("[%s] 大事回顧模組尚未安裝：%s", fund_code, missing)
+            return {"success": False, "module_missing": True,
+                    "error": "大事回顧模組尚未安裝"}
+
+        reporter.report("正在整理大事與新聞歸因（可能需要一至兩分鐘）…")
+        from fa.analysis.event_attribution import build_event_review
+        from fa.data.database.repository import Repository
+
+        out = Path(output_dir)
+        repository = Repository(db_path, allow_production=True)
+        try:
+            report = build_event_review(
+                fund_code, out, view, repository=repository,
+                lookback_days=365, use_cache=True)
+        finally:
+            repository.close()
+
+        reporter.report("正在輸出大事回顧報告…")
+        import json
+
+        json_path = out / f"{fund_code}_event_review.json"
+        try:
+            json_path.write_text(
+                json.dumps(report, ensure_ascii=False, indent=2, default=str),
+                encoding="utf-8")
+        except Exception:  # noqa: BLE001 - JSON 只是輔助產物
+            log.debug("寫入大事回顧 JSON 失敗", exc_info=True)
+
+        from fa.viz.event_review import write_event_review
+
+        write_event_review(out / f"{fund_code}_event_review.html", report)
+        return {"success": True, "report": report}
+    except Exception as exc:  # noqa: BLE001 - 背景任務必須回傳乾淨的錯誤字串
+        log.exception("[%s] 大事回顧背景任務失敗", fund_code)
+        return {"success": False, "error": f"大事回顧產生失敗：{exc}"}
+
+
+def _count_news_attributed(report, events):
+    """數出有新聞歸因的事件（event_attribution 以 attribution_status 標示）。"""
+    return sum(
+        1 for event in (events or ())
+        if isinstance(event, dict)
+        and event.get("attribution_status") == "attributed"
+    )
+
+
 class FundAnalyzerGUI:
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -279,6 +350,11 @@ class FundAnalyzerGUI:
         self.news_btn = ttk.Button(btns, text="收集板塊新聞",
                                    command=self.collect_news, state="disabled")
         self.news_btn.pack(side="left", padx=(0, 6))
+
+        self.event_review_btn = ttk.Button(
+            btns, text="大事回顧", command=self.collect_event_review,
+            state="disabled")
+        self.event_review_btn.pack(side="left", padx=(0, 6))
 
         self.post_market_btn = ttk.Button(btns, text="盘后监控(实时预估)",
                                           command=self.open_post_market_window, state="disabled")
@@ -475,6 +551,7 @@ class FundAnalyzerGUI:
         self.open_dir_btn.configure(state="disabled")
         self.qdii_btn.configure(state="disabled")
         self.news_btn.configure(state="disabled")
+        self.event_review_btn.configure(state="disabled")
         self._qdii_estimate = None
         self.run_btn.configure(state="disabled")
         self.status_var.set(f"正在分析 {fund_code} ...")
@@ -519,6 +596,7 @@ class FundAnalyzerGUI:
         self.run_btn.configure(state="normal")
         has_output = self._output_dir is not None and bool(self.code_var.get().strip())
         self.news_btn.configure(state="normal" if has_output else "disabled")
+        self.event_review_btn.configure(state="normal" if has_output else "disabled")
 
         if error:
             self.status_var.set("分析失敗")
@@ -539,6 +617,7 @@ class FundAnalyzerGUI:
         self._output_dir = out_dir
         self.open_dir_btn.configure(state="normal")
         self.news_btn.configure(state="normal")
+        self.event_review_btn.configure(state="normal")
 
         self._qdii_estimate = summary.get("qdii_estimate")
         is_qdii = summary.get("analysis_mode") == "qdii"
@@ -581,6 +660,7 @@ class FundAnalyzerGUI:
             return
         ready = bool(self.code_var.get().strip()) and self._output_dir is not None
         self.news_btn.configure(state="normal" if ready else "disabled")
+        self.event_review_btn.configure(state="normal" if ready else "disabled")
 
     # --------------------------------------------------------
     # 板塊新聞
@@ -701,6 +781,128 @@ class FundAnalyzerGUI:
             self._append_log(
                 "  [降級] " + (warnings[0] if warnings
                              else "產業分類未解析，板塊僅以持股名稱彙整。"))
+
+    # --------------------------------------------------------
+    # 大事回顧
+    # --------------------------------------------------------
+    def collect_event_review(self):
+        """在背景執行緒產生大事回顧；Tk 只在主執行緒更新。"""
+        if self.is_running:
+            messagebox.showinfo("提示", "目前有任務在執行，請稍候。")
+            return
+        fund_code = self.code_var.get().strip()
+        if not fund_code:
+            messagebox.showwarning("提示", "請先輸入基金代碼並完成一次分析。")
+            return
+        out_dir = self._output_dir
+        if out_dir is None or not Path(out_dir).exists():
+            messagebox.showwarning("提示", "找不到輸出目錄，請先完成一次基金分析。")
+            return
+
+        from fa.config import PROJECT_ROOT
+
+        self.is_running = True
+        self.run_btn.configure(state="disabled")
+        self.news_btn.configure(state="disabled")
+        self.event_review_btn.configure(state="disabled")
+        self.status_var.set("大事回顧產生中…")
+        self._append_log(f"開始產生 {fund_code} 的大事回顧（回看 365 天）")
+        try:
+            self.worker.submit(
+                _event_review_job, fund_code, Path(out_dir),
+                PROJECT_ROOT / "data" / "database" / "fund_analyzer.db",
+                on_progress=self._on_event_review_progress,
+                on_result=self._on_event_review_result,
+            )
+        except RuntimeError as exc:
+            self.is_running = False
+            self.run_btn.configure(state="normal")
+            self.news_btn.configure(state="normal")
+            self.event_review_btn.configure(state="normal")
+            self.status_var.set("大事回顧未啟動")
+            messagebox.showwarning("提示", str(exc))
+
+    def _on_event_review_progress(self, message):
+        """主執行緒：把背景進度寫進狀態列。"""
+        if self._closed:
+            return
+        self.status_var.set(str(message))
+
+    def _on_event_review_result(self, ok, payload):
+        """主執行緒：處理大事回顧的終止結果。"""
+        self.is_running = False
+        self.run_btn.configure(state="normal")
+        ready = (bool(self.code_var.get().strip())
+                 and self._output_dir is not None)
+        self.news_btn.configure(state="normal" if ready else "disabled")
+        self.event_review_btn.configure(state="normal" if ready else "disabled")
+
+        if self._closed:
+            return
+
+        if not ok:
+            self.status_var.set("大事回顧失敗")
+            self._append_log(f"[錯誤] 大事回顧失敗：{payload}")
+            messagebox.showerror("錯誤", f"大事回顧失敗：\n\n{payload}")
+            return
+
+        if not isinstance(payload, dict) or not payload.get("success"):
+            if isinstance(payload, dict) and payload.get("module_missing"):
+                message = "大事回顧模組尚未安裝"
+            else:
+                message = ((payload.get("error") if isinstance(payload, dict)
+                            else str(payload)) or "未知原因")
+            self.status_var.set("大事回顧失敗")
+            self._append_log(f"[錯誤] {message}")
+            messagebox.showerror("大事回顧", message)
+            return
+
+        report = payload.get("report") or {}
+        status = report.get("status")
+        warnings = [str(w).strip() for w in (report.get("warnings") or [])
+                    if str(w).strip()]
+        if status == "no_nav":
+            message = "找不到淨值資料，請先執行分析"
+            self.status_var.set(message)
+            self._append_log(f"[警告] {message}")
+            messagebox.showwarning("大事回顧", message)
+            return
+        if status != "ok":
+            message = (warnings[0] if warnings
+                       else f"大事回顧未完成（{status or '未知狀態'}）。")
+            self.status_var.set("大事回顧失敗")
+            self._append_log(f"[錯誤] {message}")
+            messagebox.showwarning("大事回顧", message)
+            return
+
+        out_dir = Path(self._output_dir) if self._output_dir else None
+        if out_dir is None:
+            return
+        fund_code = str(report.get("fund_code") or self.code_var.get().strip())
+
+        events = report.get("events") or []
+        attributed = _count_news_attributed(report, events)
+        self.status_var.set(
+            f"大事回顧完成 — {len(events)} 個事件（{attributed} 個有新聞歸因）")
+        self._append_log(
+            f"大事回顧完成：{len(events)} 個事件，{attributed} 個有新聞歸因")
+        if warnings:
+            self._append_log("  [警告] " + warnings[0])
+
+        for name, prefix in ((f"{fund_code}_event_review.html", "  [HTML] "),
+                             (f"{fund_code}_event_review.json", "  [FILE] ")):
+            path = out_dir / name
+            if path.exists() and name not in self.result_files:
+                self.result_files[name] = path
+                self.result_listbox.insert("end", prefix + name)
+        self.open_all_btn.configure(state="normal")
+
+        html_path = out_dir / f"{fund_code}_event_review.html"
+        if html_path.exists():
+            webbrowser.open(html_path.as_uri())
+        else:
+            self._append_log(
+                f"  [警告] 找不到 {html_path.name}，請確認輸出目錄。")
 
     # --------------------------------------------------------
     # 事件處理
