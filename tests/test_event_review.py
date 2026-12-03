@@ -173,3 +173,19 @@ def test_load_nav_series_returns_none_for_bad_input(tmp_path):
         encoding="utf-8",
     )
     assert load_nav_series(tmp_path, "012553") is None
+
+
+def test_load_nav_series_accepts_code_directory(tmp_path):
+    folder = tmp_path / "025687"
+    folder.mkdir()
+    (folder / "025687_daily_nav.csv").write_text(
+        "Date,NAV,DailyReturn\n2025-10-14,1.0,0.0\n2025-10-17,0.9793,0.0\n",
+        encoding="utf-8",
+    )
+
+    loaded = load_nav_series(folder, "025687")
+
+    assert loaded is not None
+    dates, navs, _ = loaded
+    assert dates == [date(2025, 10, 14), date(2025, 10, 17)]
+    assert navs == pytest.approx([1.0, 0.9793])

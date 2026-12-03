@@ -269,12 +269,22 @@ def load_nav_series(
 ) -> tuple[list[date], list[float], list[float]] | None:
     """讀 ``<out_dir>/<code>/<code>_daily_nav.csv``。
 
+    ``out_dir`` 可以是輸出根目錄，也可以是已經指向該檔案的代碼目錄
+    （``output/<code>``）——GUI 與 smoke 腳本兩邊的慣例不同，這裡兩種都接受。
+
     回傳 ``(日期, NAV, 日報酬%)``；缺檔、缺欄位或任一列格式錯誤都回 ``None``。
     """
     code = str(fund_code or "").strip()
     if not code:
         return None
-    path = Path(out_dir) / code / f"{code}_daily_nav.csv"
+    base = Path(out_dir)
+    name = f"{code}_daily_nav.csv"
+    path = next(
+        (folder / name for folder in (base / code, base) if (folder / name).is_file()),
+        None,
+    )
+    if path is None:
+        return None
     try:
         with path.open("r", encoding="utf-8-sig", newline="") as handle:
             reader = csv.DictReader(handle)
