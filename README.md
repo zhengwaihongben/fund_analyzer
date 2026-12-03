@@ -107,10 +107,20 @@ with the data that was *actually available* at the time.
 - **Unified logging** — console + rotating file, a GUI log pane fed by a queue,
   `crash.log` for Python exceptions and `fatal.log` for native aborts.
 - **Sector news report (optional)** — maps the latest disclosed holdings to
-  sectors, pulls recent sector news through the DeepSeek API and summarises it
-  into `output/<code>/<code>_news_report.html` (embedded into the 綜合報告 when
-  the file exists). Needs your own DeepSeek key; it only runs when you press
-  `收集板塊新聞`.
+  sectors and searches **three tracks per sector**: policy / regulation (limited
+  to official sites for the holdings' market), technology / product, and a single
+  company anchor. Retrieved items are classified into 政策 / 技術 / 供應鏈 /
+  公司動態 by source domain and title keywords, company items are capped at two
+  per sector so the report cannot collapse into price chatter, and a separate
+  macro block covers market-wide policy. The result is written to
+  `output/<code>/<code>_news_report.html` (embedded into the 綜合報告 when the
+  file exists) with a 本期主題分布 block and a 引用與數字檢查 card.
+- **Anti-hallucination is enforced in code, not just in the prompt** — every URL
+  must come from the retrieved items: Markdown links outside that allow-list are
+  stripped from the model output before saving, and the citation list is rebuilt
+  from the cleaned text. Numbers that do not appear in any retrieved snippet are
+  listed for review instead of being trusted. Needs your own DeepSeek key; it
+  only runs when you press `收集板塊新聞`.
 
 ### QDII NAV estimation (V2)
 - **One-day estimate** of the missing latest NAV from a point-in-time portfolio.
@@ -706,10 +716,16 @@ result = build_news_report("017436", "output/017436")   # -> dict, also writes f
 ```
 
 1. **Sector mapping** — each disclosed holding is mapped to an industry through
-   `yfinance` (US) or AKShare industry classification (CN/HK) first; only
-   holdings that cannot be resolved are classified by the model. The mapping is
-   cached in `asset_sectors`, and the report shows a **coverage ratio** so a
-   partially mapped portfolio is visible rather than silently averaged.
+   `yfinance` (US) or AKShare industry classification (CN: the cninfo
+   `stock_industry_change_cninfo` / `stock_profile_cninfo` endpoints, falling back
+   to the Eastmoney endpoint; HK unchanged) first; only holdings that cannot be
+   resolved are classified by the model. The mapping is cached in `asset_sectors`,
+   and the report shows a **coverage ratio** so a partially mapped portfolio is
+   visible rather than silently averaged. If nothing resolves, the report does not
+   abort: the holdings are collected into a **未分類** bucket as their own anchors,
+   the JSON sets `sector_resolution_degraded: true`, the GUI status line says the
+   industry classification was not resolved, and the HTML header shows a warning
+   chip.
 2. **Search** — up to `FA_NEWS_MAX_SECTORS` sectors (default 5, weighted by
    holding weight) are searched with 1–2 queries per sector over the last
    `FA_NEWS_WINDOW_DAYS` days. Queries and result sets are stored in

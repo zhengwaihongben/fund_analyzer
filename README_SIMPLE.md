@@ -60,15 +60,23 @@ holdings and shows what the fund is doing before the Chinese NAV is published.
 
 ### 5. Sector news (optional, needs your own DeepSeek key)
 Press `收集板塊新聞` and the fund's disclosed holdings are mapped to sectors,
-recent news for those sectors is searched, and a short Traditional-Chinese
-summary with source links is written next to the fund report.
+then each sector is searched on three tracks — policy / regulation (official
+sites only), technology / product, and one company anchor — plus a separate
+market-wide macro block. Items are tagged 政策 / 技術 / 供應鏈 / 公司動態 and a
+short Traditional-Chinese summary with source links is written next to the fund
+report, together with a 本期主題分布 chart and a 引用與數字檢查 card.
 - **Sector mapping first, model only as a fallback**: `yfinance` / AKShare
   classification is used when available, and the report prints a **coverage
   ratio** (e.g. 72.8 %) plus the tickers that could not be mapped, instead of
   hiding them.
 - **News, not numbers**: the model is told never to invent a figure; anything not
   in the supplied search results is reported as 資料未提供. Undated items are
-  pushed to the end and at most two are kept.
+  pushed to the end and at most two are kept. Company items are capped at two per
+  sector so the summary does not turn into a price recap.
+- **Enforced, not just requested**: any Markdown link whose URL was not actually
+  retrieved is stripped from the summary before it is saved (and the citation
+  list is rebuilt from the cleaned text), and figures that do not appear in any
+  retrieved snippet are surfaced in the 引用與數字檢查 card for manual review.
 - **Auditable prompts**: the generated HTML shows the exact prompt sent for every
   model call, collapsed by default.
 - **Opt-in and isolated**: it only runs when you press the button, a failure never
