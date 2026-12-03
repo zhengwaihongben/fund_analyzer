@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from datetime import date
 from typing import Any, Iterable
 
 from fa.utils.logging_setup import get_logger
@@ -88,6 +89,51 @@ _QUERY_TERMS: dict[str, tuple[str, ...]] = {
 
 #: akshare 回傳欄位／鍵名中代表產業的字樣。
 _SECTOR_MARKERS = ("行業", "行业", "產業", "产业", "industry", "sector")
+
+#: 簡體／交易所分類名 → 上表（:data:`_QUERY_TERMS` 等）的繁中鍵。
+#: cninfo 系列端點回簡體（``半导体``、``计算机、通信和其他电子设备制造业``），
+#: 不先正規化就查不到精選詞，只能退回 ``["半导体"]`` 這種較差的查詢。
+#: 純新增語義：不在表內的名稱由 :func:`_sector_key` 原樣回傳。
+_SECTOR_ALIASES: dict[str, str] = {
+    # 申萬三級行業（stock_industry_change_cninfo 的 行业大类）
+    "半导体": "半導體",
+    "数字芯片设计": "半導體",
+    "集成电路制造": "半導體",
+    "集成电路封测": "半導體",
+    "半导体设备": "半導體",
+    # 證監會／國標行業（stock_profile_cninfo 的 所属行业）
+    "信息技术": "資訊科技",
+    "软件和信息技术服务业": "資訊科技",
+    "计算机、通信和其他电子设备制造业": "資訊科技",
+    "医药制造业": "醫療保健",
+    "货币金融服务": "金融",
+    "资本市场服务": "金融",
+    "电力、热力生产和供应业": "公用事業",
+    "汽车制造业": "非必需消費",
+    "食品制造业": "必需消費",
+    "农副食品加工业": "必需消費",
+    "电气机械和器材制造业": "工業",
+    "专用设备制造业": "工業",
+    "通用设备制造业": "工業",
+    "化学原料和化学制品制造业": "原材料",
+    "房地产业": "房地產",
+    "石油和天然气开采业": "能源",
+}
+
+
+def _sector_key(name: Any) -> str | None:
+    """把簡體／別名產業名正規化成查表用的繁中鍵；查不到就原樣回傳。"""
+    text = _clean_text(name)
+    if text is None:
+        return None
+    alias = _SECTOR_ALIASES.get(text)
+    if alias is not None:
+        return alias
+    collapsed = text.replace(" ", "").replace("\u3000", "")
+    alias = _SECTOR_ALIASES.get(collapsed)
+    if alias is not None:
+        return alias
+    return text
 
 
 @dataclass(frozen=True)
@@ -165,9 +211,15 @@ def query_terms(mapping: SectorMapping) -> list[str]:
     sector = _clean_text(mapping.sector)
     if sector is None:
         return []
-    terms = _QUERY_TERMS.get(sector)
+    key = _sector_key(sector) or sector
+    terms = _QUERY_TERMS.get(key)
     if terms is None:
-        terms = _QUERY_TERMS.get(sector.lower())
+        terms = _QUERY_TERMS.get(key.lower())
+    if terms is None and key != sector:
+        # 別名改寫後查不到（表改動過的保險）：再試一次原始字串。
+        terms = _QUERY_TERMS.get(sector)
+        if terms is None:
+            terms = _QUERY_TERMS.get(sector.lower())
     if terms is not None:
         return list(terms)[:3]
     return [sector]
@@ -252,6 +304,107 @@ def _extract_sector_from_frame(frame: Any) -> tuple[str, str | None] | None:
     return None
 
 
+#: cninfo 行業變更端點的預設起始日；``end_date`` 不給會被 akshare 預設成
+#: ``20220713``，2022 下半年後上市者因此回空表並讓它拋 ``KeyError: '变更日期'``。
+_CNINFO_START_DATE = "20000101"
+#: 首選分類標準（申萬）；cninfo 的 ``分类标准`` 欄用簡體。
+_CNINFO_SW_STANDARD = "申银万国"
+
+
+def _cninfo_end_date() -> str:
+    """cninfo 查詢用的今天（``%Y%m%d``）；不硬編碼日期。"""
+    return date.today().strftime("%Y%m%d")
+
+
+def _extract_cninfo_industry_change(frame: Any) -> tuple[str, str | None] | None:
+    """解析 ``stock_industry_change_cninfo``：取**最新一筆**行業。
+
+    該端點每列一種分類標準（申萬新／舊、證監會、巨潮、中證…），且按
+    ``变更日期`` 升序排列；直接丟給 :func:`_extract_sector_from_frame` 會命中
+    第一列（最舊的申萬舊分類）。這裡先優先申萬列，再按日期排序取最後一列，
+    並保留 ``行业大类`` / ``行业次类`` 兩個層級。
+    """
+    rows = [
+        row for row in _iter_frame_rows(frame)
+        if _clean_text(row.get("行业大类")) or _clean_text(row.get("行业中类"))
+    ]
+    if not rows:
+        return None
+
+    preferred = [
+        row for row in rows
+        if _CNINFO_SW_STANDARD in (_clean_text(row.get("分类标准")) or "")
+    ]
+    pool = preferred or rows
+    # sorted 是穩定排序：日期相同時保留原始列序，最後一列勝出。
+    latest = sorted(pool, key=lambda row: _clean_text(row.get("变更日期")) or "")[-1]
+
+    sector = _clean_text(latest.get("行业大类")) or _clean_text(latest.get("行业中类"))
+    if sector is None:
+        return None
+    industry = _clean_text(latest.get("行业次类")) or _clean_text(latest.get("行业大类"))
+    return sector, industry
+
+
+def _extract_cninfo_profile_sector(frame: Any) -> tuple[str, str | None] | None:
+    """解析 ``stock_profile_cninfo`` 寬表的 ``所属行业`` 欄。
+
+    該端點對不存在的代碼**不拋錯**，只回 ``(0, 26)`` 空表，所以必須用
+    ``df.empty`` 判失敗，不能只看有沒有丟例外。
+    """
+    if frame is None:
+        return None
+    try:
+        if bool(getattr(frame, "empty", False)):
+            return None
+    except Exception:  # 非 pandas 物件的 empty 屬性怪異 → 交給逐列解析
+        pass
+    for row in _iter_frame_rows(frame):
+        for key, cell in row.items():
+            if not _row_looks_like_sector_key(key):
+                continue
+            text = _clean_text(cell)
+            if text is not None:
+                # 寬表只有一層「所屬行業」，industry 留空比複製同一字串誠實。
+                return text, None
+    return None
+
+
+def _fetch_cn_industry_change(ak: Any, symbol: str) -> tuple[str, str | None] | None:
+    function = getattr(ak, "stock_industry_change_cninfo", None)
+    if function is None:
+        return None
+    frame = function(
+        symbol=symbol,
+        start_date=_CNINFO_START_DATE,
+        end_date=_cninfo_end_date(),
+    )
+    return _extract_cninfo_industry_change(frame)
+
+
+def _fetch_cn_profile(ak: Any, symbol: str) -> tuple[str, str | None] | None:
+    function = getattr(ak, "stock_profile_cninfo", None)
+    if function is None:
+        return None
+    return _extract_cninfo_profile_sector(function(symbol=symbol))
+
+
+def _fetch_cn_individual_info(ak: Any, symbol: str) -> tuple[str, str | None] | None:
+    function = getattr(ak, "stock_individual_info_em", None)
+    if function is None:
+        return None
+    return _extract_sector_from_frame(function(symbol=symbol))
+
+
+#: CN 候選端點（順序即優先序）：行業變更（最新一筆）→ 公司檔案 → 東財個股資訊。
+#: 東財系在部分網路環境整體被擋且慢，只留作最後手段。
+_CN_SECTOR_FETCHERS: tuple[tuple[str, Any], ...] = (
+    ("stock_industry_change_cninfo", _fetch_cn_industry_change),
+    ("stock_profile_cninfo", _fetch_cn_profile),
+    ("stock_individual_info_em", _fetch_cn_individual_info),
+)
+
+
 def _fetch_akshare_sector(ticker: str, market: str) -> tuple[str, str | None] | None:
     """以 akshare 取得中股／港股的行業；任何例外都視為失敗。"""
     if market not in (MARKET_CN, MARKET_HK):
@@ -260,16 +413,21 @@ def _fetch_akshare_sector(ticker: str, market: str) -> tuple[str, str | None] | 
 
     symbol = _akshare_symbol(ticker, market)
     if market == MARKET_CN:
-        candidates: list[tuple[str, Any]] = []
-        individual = getattr(ak, "stock_individual_info_em", None)
-        if individual is not None:
-            candidates.append(("stock_individual_info_em", individual))
-    else:
-        candidates = []
-        for name in ("stock_hk_company_profile_em", "stock_hk_security_profile_em"):
-            function = getattr(ak, name, None)
-            if function is not None:
-                candidates.append((name, function))
+        for name, fetcher in _CN_SECTOR_FETCHERS:
+            try:
+                found = fetcher(ak, symbol)
+            except Exception as exc:  # 供應商失敗 → 換下一個端點
+                log.warning("akshare %s 取得 %s 行業失敗: %s", name, ticker, exc)
+                continue
+            if found is not None:
+                return found
+        return None
+
+    candidates: list[tuple[str, Any]] = []
+    for name in ("stock_hk_company_profile_em", "stock_hk_security_profile_em"):
+        function = getattr(ak, name, None)
+        if function is not None:
+            candidates.append((name, function))
 
     for name, function in candidates:
         try:
@@ -487,3 +645,247 @@ def resolve_sectors(
         total_weight=total_weight,
         unresolved=tuple(unresolved_tickers),
     )
+
+
+# ---------------------------------------------------------------------------
+# 政策 / 技術 / 官方站點查詢詞
+# ---------------------------------------------------------------------------
+#: 產業 → 1–2 個繁中政策類搜尋詞。鍵與 :data:`_QUERY_TERMS` 一致。
+POLICY_QUERY_TERMS: dict[str, tuple[str, ...]] = {
+    "半導體": ("半導體 政策 補貼", "晶片 出口管制"),
+    "半導體業": ("半導體 政策 補貼", "晶片 出口管制"),
+    "Semiconductors": ("半導體 政策 補貼", "晶片 出口管制"),
+    "資訊科技": ("數位 政策 補貼", "資安 法規 監管"),
+    "Technology": ("數位 政策 補貼", "資安 法規 監管"),
+    "軟體": ("軟體 政策 補貼", "資料 保護 法規"),
+    "Software": ("軟體 政策 補貼", "資料 保護 法規"),
+    "通訊服務": ("電信 監管 政策", "頻譜 標售 法規"),
+    "Communication Services": ("電信 監管 政策", "頻譜 標售 法規"),
+    "醫療保健": ("醫保 政策 藥品", "FDA 審批 監管"),
+    "Healthcare": ("醫保 政策 藥品", "FDA 審批 監管"),
+    "金融": ("金融 監管 政策", "資本適足 新規"),
+    "金融服務": ("金融 監管 政策", "資本適足 新規"),
+    "Financial Services": ("金融 監管 政策", "資本適足 新規"),
+    "能源": ("能源 政策 補貼", "碳排 法規"),
+    "Energy": ("能源 政策 補貼", "碳排 法規"),
+    "工業": ("製造業 政策 補貼", "工業 安全 法規"),
+    "Industrials": ("製造業 政策 補貼", "工業 安全 法規"),
+    "必需消費": ("食品 安全 法規", "消費 補貼 政策"),
+    "Consumer Defensive": ("食品 安全 法規", "消費 補貼 政策"),
+    "非必需消費": ("消費 刺激 政策", "零售 監管 法規"),
+    "Consumer Cyclical": ("消費 刺激 政策", "零售 監管 法規"),
+    "公用事業": ("電價 調整 政策", "公用事業 監管"),
+    "Utilities": ("電價 調整 政策", "公用事業 監管"),
+    "房地產": ("房地產 調控 政策", "房貸 利率 監管"),
+    "Real Estate": ("房地產 調控 政策", "房貸 利率 監管"),
+    "原材料": ("原物料 出口 關稅", "礦產 環保 法規"),
+    "原物料": ("原物料 出口 關稅", "礦產 環保 法規"),
+    "Basic Materials": ("原物料 出口 關稅", "礦產 環保 法規"),
+    "電動車": ("新能源車 政策 補貼", "電池 法規"),
+    "人工智慧": ("人工智慧 監管 法規", "AI 政策 補貼"),
+}
+
+#: 產業 → 1–2 個繁中技術／產品類搜尋詞。鍵與 :data:`_QUERY_TERMS` 一致。
+TECH_QUERY_TERMS: dict[str, tuple[str, ...]] = {
+    "半導體": ("先進製程 技術", "晶片 新產品"),
+    "半導體業": ("先進製程 技術", "晶片 新產品"),
+    "Semiconductors": ("先進製程 技術", "晶片 新產品"),
+    "資訊科技": ("雲端 運算 技術", "AI 應用 技術"),
+    "Technology": ("雲端 運算 技術", "AI 應用 技術"),
+    "軟體": ("軟體 開發 技術", "模型 演算法 突破"),
+    "Software": ("軟體 開發 技術", "模型 演算法 突破"),
+    "通訊服務": ("5G 技術", "衛星 通訊 技術"),
+    "Communication Services": ("5G 技術", "衛星 通訊 技術"),
+    "醫療保健": ("新藥 研發 臨床試驗", "醫療 技術 突破"),
+    "Healthcare": ("新藥 研發 臨床試驗", "醫療 技術 突破"),
+    "金融": ("金融科技 技術", "區塊鏈 支付 技術"),
+    "金融服務": ("金融科技 技術", "區塊鏈 支付 技術"),
+    "Financial Services": ("金融科技 技術", "區塊鏈 支付 技術"),
+    "能源": ("儲能 技術", "太陽能 電池 技術"),
+    "Energy": ("儲能 技術", "太陽能 電池 技術"),
+    "工業": ("自動化 機器人 技術", "工業 製程 技術"),
+    "Industrials": ("自動化 機器人 技術", "工業 製程 技術"),
+    "必需消費": ("食品 加工 技術", "零售 供應鏈 技術"),
+    "Consumer Defensive": ("食品 加工 技術", "零售 供應鏈 技術"),
+    "非必需消費": ("消費 電子 新產品", "電商 技術"),
+    "Consumer Cyclical": ("消費 電子 新產品", "電商 技術"),
+    "公用事業": ("智慧電網 技術", "發電 效率 技術"),
+    "Utilities": ("智慧電網 技術", "發電 效率 技術"),
+    "房地產": ("建築 技術 創新", "不動產 科技 平台"),
+    "Real Estate": ("建築 技術 創新", "不動產 科技 平台"),
+    "原材料": ("材料 技術 突破", "化工 製程 技術"),
+    "原物料": ("材料 技術 突破", "化工 製程 技術"),
+    "Basic Materials": ("材料 技術 突破", "化工 製程 技術"),
+    "電動車": ("電池 技術 突破", "電動車 新車型"),
+    "人工智慧": ("AI 模型 新技術", "算力 技術突破"),
+}
+
+#: 市場代碼 → 會發布政策／統計公告的官方網域（只放 host，不含 ``https://``）。
+POLICY_SITES: dict[str, tuple[str, ...]] = {
+    MARKET_CN: (
+        "gov.cn",
+        "pbc.gov.cn",
+        "csrc.gov.cn",
+        "stats.gov.cn",
+        "miit.gov.cn",
+        "ndrc.gov.cn",
+    ),
+    MARKET_HK: (
+        "gov.hk",
+        "info.gov.hk",
+        "hkma.gov.hk",
+        "sfc.hk",
+        "censtatd.gov.hk",
+    ),
+    MARKET_US: (
+        "sec.gov",
+        "federalreserve.gov",
+        "whitehouse.gov",
+        "census.gov",
+        "bls.gov",
+    ),
+}
+
+#: 技術類原始來源網域（媒體／研究機構，非股評站）。
+TECH_SITES: tuple[str, ...] = (
+    "spectrum.ieee.org",
+    "technologyreview.com",
+    "arstechnica.com",
+    "nature.com",
+    "science.org",
+    "arxiv.org",
+    "semiengineering.com",
+    "eetimes.com",
+)
+
+
+def _sector_name(value: Any) -> str | None:
+    """接受 SectorMapping 或字串，取出可查表的產業名。"""
+    if isinstance(value, str):
+        return _clean_text(value)
+    return _clean_text(getattr(value, "sector", None))
+
+
+def policy_terms(value: SectorMapping | str) -> list[str]:
+    """該產業的政策類搜尋詞；查不到就用「{sector} 政策 監管」的後備。
+
+    ``value`` 可傳 :class:`SectorMapping`，也可直接傳產業名稱字串。
+    """
+    sector = _sector_name(value)
+    if sector is None:
+        return []
+    key = _sector_key(sector) or sector
+    terms = POLICY_QUERY_TERMS.get(key)
+    if terms is None:
+        terms = POLICY_QUERY_TERMS.get(key.lower())
+    if terms is None and key != sector:
+        terms = POLICY_QUERY_TERMS.get(sector)
+        if terms is None:
+            terms = POLICY_QUERY_TERMS.get(sector.lower())
+    if terms is not None:
+        return list(terms)[:2]
+    return [f"{sector} 政策 監管"]
+
+
+def tech_terms(value: SectorMapping | str) -> list[str]:
+    """該產業的技術類搜尋詞；查不到就用「{sector} 技術 研發」的後備。
+
+    ``value`` 可傳 :class:`SectorMapping`，也可直接傳產業名稱字串。
+    """
+    sector = _sector_name(value)
+    if sector is None:
+        return []
+    key = _sector_key(sector) or sector
+    terms = TECH_QUERY_TERMS.get(key)
+    if terms is None:
+        terms = TECH_QUERY_TERMS.get(key.lower())
+    if terms is None and key != sector:
+        terms = TECH_QUERY_TERMS.get(sector)
+        if terms is None:
+            terms = TECH_QUERY_TERMS.get(sector.lower())
+    if terms is not None:
+        return list(terms)[:2]
+    return [f"{sector} 技術 研發"]
+
+
+#: 產業 → 該產業的監管機關網域（只放 host）。這些會排在市場清單「前面」，
+#: 因為市場清單是泛用部會（SEC、Fed），對醫藥、半導體這類產業幾乎不會有可用報導。
+_SECTOR_POLICY_SITES: dict[str, tuple[str, ...]] = {
+    "healthcare": ("hhs.gov", "fda.gov", "cms.gov", "nih.gov"),
+    "health care": ("hhs.gov", "fda.gov", "cms.gov", "nih.gov"),
+    "醫療保健": ("mohw.gov.tw", "fda.gov", "hhs.gov"),
+    "醫藥": ("mohw.gov.tw", "fda.gov", "hhs.gov"),
+    "生物科技": ("fda.gov", "hhs.gov", "nih.gov"),
+    "semiconductors": ("commerce.gov", "bis.doc.gov", "nist.gov"),
+    "半導體": ("commerce.gov", "bis.doc.gov", "nist.gov"),
+    "technology": ("commerce.gov", "nist.gov", "ftc.gov"),
+    "資訊科技": ("ncc.gov.tw", "commerce.gov", "nist.gov"),
+    "energy": ("energy.gov", "eia.gov", "ferc.gov"),
+    "能源": ("energy.gov", "eia.gov", "ferc.gov"),
+    "financials": ("sec.gov", "federalreserve.gov", "occ.gov", "fdic.gov"),
+    "金融": ("sec.gov", "federalreserve.gov", "occ.gov"),
+    "industrials": ("commerce.gov", "dol.gov"),
+    "consumer defensive": ("ftc.gov", "usda.gov"),
+    "consumer cyclical": ("ftc.gov", "commerce.gov"),
+    "utilities": ("energy.gov", "ferc.gov"),
+    "real estate": ("hud.gov", "federalreserve.gov"),
+}
+
+#: 產業 → 該產業的技術／研究原始來源（媒體、期刊、研究機構），排在泛用清單前面。
+_SECTOR_TECH_SITES: dict[str, tuple[str, ...]] = {
+    "healthcare": ("statnews.com", "fiercebiotech.com", "nejm.org",
+                   "jamanetwork.com"),
+    "health care": ("statnews.com", "fiercebiotech.com", "nejm.org"),
+    "醫療保健": ("statnews.com", "fiercebiotech.com", "nejm.org"),
+    "醫藥": ("statnews.com", "fiercebiotech.com", "nejm.org"),
+    "生物科技": ("fiercebiotech.com", "nature.com", "nejm.org"),
+    "semiconductors": ("semiengineering.com", "eetimes.com", "anandtech.com"),
+    "半導體": ("semiengineering.com", "eetimes.com", "anandtech.com"),
+    "energy": ("pv-magazine.com", "utilitydive.com", "energy.gov"),
+    "能源": ("pv-magazine.com", "utilitydive.com", "energy.gov"),
+}
+
+
+def _sector_sites(table: dict[str, tuple[str, ...]],
+                  value: SectorMapping | str | None) -> tuple[str, ...]:
+    """由產業名（或 SectorMapping）取出對應網域；查不到回空 tuple。"""
+    if value is None:
+        return ()
+    sector = _sector_name(value)
+    if sector is None:
+        return ()
+    key = _sector_key(sector) or sector
+    for candidate in (key, key.lower(), sector, sector.lower()):
+        hits = table.get(candidate)
+        if hits:
+            return hits
+    return ()
+
+
+def _unique_hosts(*groups: tuple[str, ...] | list[str]) -> list[str]:
+    """把多組 host 攤平並去重，保留第一次出現的順序。"""
+    seen: set[str] = set()
+    out: list[str] = []
+    for group in groups:
+        for host in group:
+            if host and host not in seen:
+                seen.add(host)
+                out.append(host)
+    return out
+
+
+def policy_sites(market: str,
+                 sector: SectorMapping | str | None = None) -> list[str]:
+    """官方／監管網域清單：產業專屬部會優先，其次是該市場的泛用部會。
+
+    未知市場且未知產業時回傳空 list（不要硬套美股站）。
+    """
+    key = _clean_text(market)
+    market_sites = POLICY_SITES.get(key.lower(), ()) if key else ()
+    return _unique_hosts(_sector_sites(_SECTOR_POLICY_SITES, sector),
+                         market_sites)
+
+
+def tech_sites(sector: SectorMapping | str | None = None) -> list[str]:
+    """技術類來源網域清單：產業專屬期刊／媒體優先，其次是泛用清單。"""
+    return _unique_hosts(_sector_sites(_SECTOR_TECH_SITES, sector), TECH_SITES)
