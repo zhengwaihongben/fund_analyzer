@@ -3451,6 +3451,44 @@ class Repository:
             raise DatabaseError(f"刪除驗證研究失敗: {exc}") from exc
         return cursor.rowcount > 0
 
+    def _ensure_asset_row(self, asset_id: str) -> None:
+        """Create a minimal ``assets`` row when the asset is unknown.
+
+        Fund holdings imported from a CSV never pass through
+        ``save_snapshot``, so their ``asset_id`` may have no ``assets`` row
+        and ``asset_sectors.asset_id`` (a foreign key) would reject the
+        insert.  ``assets`` rows are shared and never deleted, so an
+        ``INSERT OR IGNORE`` stub is safe: an existing row keeps every value
+        it already has, and a new one gets the same ``asset_type='unknown'``
+        fallback ``_sync_head_holdings`` uses.
+        """
+        info = self._conn.execute("PRAGMA table_info(assets)").fetchall()
+        present = {row["name"] for row in info}
+        required = [
+            row["name"] for row in info
+            if row["notnull"] and row["dflt_value"] is None
+        ]
+        now = datetime.now().isoformat(timespec="seconds")
+        values = {
+            "asset_id": str(asset_id),
+            "asset_type": "unknown",
+            "created_at": now,
+            "updated_at": now,
+        }
+        columns = ["asset_id"]
+        params = [str(asset_id)]
+        for column in [*required, *("created_at", "updated_at")]:
+            if column == "asset_id" or column in columns or column not in present:
+                continue
+            columns.append(column)
+            params.append(values.get(column, ""))
+        placeholders = ", ".join("?" for _ in columns)
+        self._conn.execute(
+            f"INSERT OR IGNORE INTO assets ({', '.join(columns)}) "
+            f"VALUES ({placeholders})",
+            params,
+        )
+
     def save_asset_sector(self, asset_id: str, provider: str, *, sector: str | None,
                           industry: str | None = None, sector_source: str,
                           sector_confidence: float | None = None,
@@ -3458,6 +3496,7 @@ class Repository:
         """Upsert one asset's sector classification for one provider."""
         try:
             with self._conn:
+                self._ensure_asset_row(asset_id)
                 self._conn.execute(
                     """
                     INSERT INTO asset_sectors
