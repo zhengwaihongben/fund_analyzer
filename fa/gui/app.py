@@ -682,11 +682,25 @@ class FundAnalyzerGUI:
 
         self.open_all_btn.configure(state="normal")
         sector_count = len(report.get("sectors") or [])
-        self.status_var.set(f"板塊新聞完成 — {sector_count} 個板塊")
+        degraded = bool(report.get("sector_resolution_degraded"))
+        if degraded:
+            # 報告仍是成功產出，只是板塊改用持股名稱彙整；不彈視窗打斷使用者，
+            # 只在狀態列與日誌說清楚，避免被誤讀成正常的產業分類結果。
+            self.status_var.set(
+                f"板塊新聞完成 — 產業分類未解析，僅以持股名稱收集"
+                f"（{sector_count} 個板塊）")
+        else:
+            self.status_var.set(f"板塊新聞完成 — {sector_count} 個板塊")
         self._append_log(
             f"板塊新聞完成：{sector_count} 個板塊，"
             f"搜尋 {report.get('cost', {}).get('searches', 0)} 次、"
             f"摘要 {report.get('cost', {}).get('chat_calls', 0)} 次")
+        if degraded:
+            warnings = [str(w).strip() for w in (report.get("warnings") or [])
+                        if str(w).strip()]
+            self._append_log(
+                "  [降級] " + (warnings[0] if warnings
+                             else "產業分類未解析，板塊僅以持股名稱彙整。"))
 
     # --------------------------------------------------------
     # 事件處理

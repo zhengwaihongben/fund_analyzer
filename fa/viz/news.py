@@ -208,11 +208,17 @@ def _render_header(fund_code: str, report: dict) -> str:
     coverage_class = " value warn" if low else " value"
     status = str(report.get("status") or "")
     status_label = _STATUS_LABELS.get(status, status or "未知")
+    status_class = "status"
+    # 產業分類解析失敗時報告仍照常產出（status == "ok"），但板塊只是用持股
+    # 名稱拼出來的「未分類」；狀態標籤要說清楚，免得讀者以為分類正常。
+    if status == "ok" and report.get("sector_resolution_degraded"):
+        status_label = f"{status_label}（產業分類未解析）"
+        status_class = "status warn"
     return f"""
     <header class="header card">
       <div class="title-row">
         <h1>{_text(fund_code)} · 板塊新聞報告</h1>
-        <span class="status">{_text(status_label)}</span>
+        <span class="{status_class}">{_text(status_label)}</span>
       </div>
       <div class="meta">
         <div class="meta-item"><span class="label">持倉日期</span>
@@ -356,6 +362,123 @@ def _render_overall(report: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
+# 主題分布、宏觀與政策、引用檢查
+# ---------------------------------------------------------------------------
+#: 主題的固定顯示順序；上游若有其他鍵一律忽略，畫面不會忽多忽少。
+_TOPIC_LABELS = (
+    ("policy", "政策"),
+    ("technology", "技術"),
+    ("supply_chain", "供應鏈"),
+    ("company", "公司動態"),
+)
+
+
+def _topic_counts(raw: Any) -> dict[str, int]:
+    """把上游的 ``counts`` 收斂成四個已知主題、且都是非負整數。"""
+    source = raw if isinstance(raw, dict) else {}
+    counts: dict[str, int] = {}
+    for key, _label in _TOPIC_LABELS:
+        value = _int_or_none(source.get(key))
+        counts[key] = max(value or 0, 0)
+    return counts
+
+
+def _render_topics(report: dict) -> str:
+    """「本期主題分布」：四個固定類別的統計列；合計為 0 時整塊不輸出。"""
+    topics = report.get("topics")
+    if not isinstance(topics, dict):
+        return ""
+    counts = _topic_counts(topics.get("counts"))
+    total = sum(counts.values())
+    if total <= 0:
+        return ""
+    chips: list[str] = []
+    segments: list[str] = []
+    for key, label in _TOPIC_LABELS:
+        count = counts[key]
+        zero_class = " is-zero" if count == 0 else ""
+        chips.append(
+            f'<div class="topic-chip{zero_class}" data-topic="{key}">'
+            f'<span class="topic-dot"></span>'
+            f'<span class="topic-name">{label}</span>'
+            f'<span class="topic-count">{count}</span></div>')
+        if count:
+            # 用 flex-grow 畫比例條，不必自己算百分比，也不會有進位誤差。
+            segments.append(
+                f'<span class="topic-seg" data-topic="{key}" '
+                f'style="flex: {count} 1 0"></span>')
+    return f"""
+    <section class="card topics">
+      <div class="topics-head">
+        <h2>本期主題分布</h2>
+        <span class="topics-total">合計 {total} 則</span>
+      </div>
+      <div class="topic-row">{''.join(chips)}</div>
+      <div class="topic-bar" role="presentation">{''.join(segments)}</div>
+      <p class="note">依新聞標題與來源站點自動分類，僅供快速掌握本期題材。</p>
+    </section>"""
+
+
+def _render_macro(report: dict) -> str:
+    """「宏觀與政策」：摘要與新聞清單都空時整塊不輸出。"""
+    macro = report.get("macro")
+    if not isinstance(macro, dict):
+        return ""
+    summary_html = _render_markdown(macro.get("summary_markdown"))
+    items = [item for item in (macro.get("items") or [])
+             if isinstance(item, dict)]
+    items_html = "".join(_render_item(item) for item in items)
+    if not summary_html and not items_html:
+        return ""
+    summary_block = (f'<div class="ai-summary">{summary_html}</div>'
+                     if summary_html else "")
+    items_block = (f'<ul class="news-list">{items_html}</ul>'
+                   if items_html else "")
+    citations_html = _render_citations(list(macro.get("citations") or []))
+    return f"""
+    <section class="card macro">
+      <h2>宏觀與政策</h2>
+      {summary_block}
+      {items_block}
+      {citations_html}
+    </section>"""
+
+
+def _render_validation(report: dict) -> str:
+    """「引用與數字檢查」：只在真的有問題時出現，語氣是提醒而不是報錯。"""
+    validation = report.get("validation")
+    if not isinstance(validation, dict):
+        return ""
+    removed = _int_or_none(validation.get("unknown_links_removed")) or 0
+    raw_numbers = validation.get("unsupported_numbers")
+    if isinstance(raw_numbers, (list, tuple)):
+        numbers = [str(number).strip() for number in raw_numbers
+                   if number is not None and str(number).strip()]
+    else:
+        numbers = []
+    if removed <= 0 and not numbers:
+        return ""
+    bits: list[str] = []
+    if removed > 0:
+        bits.append(f"<li>為避免連到不相關的頁面，已移除 {removed} 個"
+                    "不在來源清單中的連結。</li>")
+    if numbers:
+        shown = numbers[:10]
+        chips = "".join(f'<code class="check-number">{_esc(number)}</code>'
+                        for number in shown)
+        rest = len(numbers) - len(shown)
+        more = f"（另有 {rest} 個未列出）" if rest > 0 else ""
+        bits.append("<li>下列數字沒有出現在本次取得的報導中，引用前請對照原始連結："
+                    f'<span class="check-numbers">{chips}</span>{more}</li>')
+    return f"""
+    <section class="card check-card">
+      <h2>引用與數字檢查</h2>
+      <p class="check-lead">報告已比對來源清單；以下幾點提出來，方便你順手核對。</p>
+      <ul class="check-list">{''.join(bits)}</ul>
+    </section>"""
+
+
+# ---------------------------------------------------------------------------
 # 本次調用 Prompt（逐字顯示實際送進模型的 messages）
 # ---------------------------------------------------------------------------
 def _esc(value: Any) -> str:
@@ -466,7 +589,11 @@ def _render_prompt_call(call: dict) -> str:
 
 
 def _render_prompt_queries(queries: Any) -> str:
-    groups: list[str] = []
+    # 同一個 sector 可能因為補送備援查詢而被記錄多次（例如「宏觀政策」主查詢
+    # 無日期報導時再補一次），渲染時合併成一個群組：查詢按原順序去重串接，
+    # 權重取第一個非空值，不同 sector 之間順序不變。
+    merged: list[list[Any]] = []
+    index: dict[str, int] = {}
     for entry in queries if isinstance(queries, (list, tuple)) else ():
         if not isinstance(entry, dict):
             continue
@@ -475,6 +602,22 @@ def _render_prompt_queries(queries: Any) -> str:
         if not isinstance(raw_names, (list, tuple)):
             raw_names = ()
         names = [str(query) for query in raw_names if str(query).strip()]
+        position = index.get(sector)
+        if position is None:
+            index[sector] = len(merged)
+            merged.append([sector, entry.get("weight"), names])
+            continue
+        bucket = merged[position]
+        weight = bucket[1]
+        if weight is None or not str(weight).strip():
+            bucket[1] = entry.get("weight")
+        existing = bucket[2]
+        for name in names:
+            if name not in existing:
+                existing.append(name)
+
+    groups: list[str] = []
+    for sector, weight, names in merged:
         if names:
             items = "".join(
                 f'<li><code class="query">{_esc(name)}</code></li>'
@@ -485,7 +628,7 @@ def _render_prompt_queries(queries: Any) -> str:
         groups.append(
             f'<div class="query-group">'
             f'<div class="query-head">{_esc(sector)}'
-            f'<span class="query-weight">權重 {_weight_text(entry.get("weight"))}'
+            f'<span class="query-weight">權重 {_weight_text(weight)}'
             f'</span></div>{list_html}</div>')
     if not groups:
         return ""
@@ -544,6 +687,11 @@ _CSS = """
       --line: #e3e8ee;
       --warn: #a33a2b;
       --warn-bg: #fff4e5;
+      /* 主題分布的四個類別：沿用頁面的低飽和色調，只做辨識用 */
+      --topic-policy: #2f6f8f;
+      --topic-tech: #3d7a63;
+      --topic-chain: #a06a2c;
+      --topic-company: #6a5a94;
     }
     * { box-sizing: border-box; }
     body {
@@ -577,6 +725,8 @@ _CSS = """
       background: #eaf2f7; border-radius: 999px; padding: 4px 12px;
       white-space: nowrap;
     }
+    /* 降級產出沿用既有警示色，只讓狀態標籤自己說明狀況 */
+    .status.warn { color: var(--warn); background: var(--warn-bg); }
     .meta {
       display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
       gap: 10px 20px; margin-top: 16px;
@@ -710,6 +860,72 @@ _CSS = """
       border: 1px solid var(--line); border-radius: 4px;
       padding: 1px 6px; word-break: break-word; overflow-wrap: anywhere;
     }
+    /* 主題分布：四個固定類別的統計列與比例條 */
+    [data-topic="policy"] { --chip: var(--topic-policy); }
+    [data-topic="technology"] { --chip: var(--topic-tech); }
+    [data-topic="supply_chain"] { --chip: var(--topic-chain); }
+    [data-topic="company"] { --chip: var(--topic-company); }
+    .topics-head {
+      display: flex; align-items: baseline; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap;
+    }
+    .topics-head h2 { margin: 0; }
+    .topics-total {
+      font-size: 12px; color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .topic-row {
+      display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px;
+    }
+    .topic-chip {
+      display: inline-flex; align-items: baseline; gap: 7px;
+      border: 1px solid var(--line); border-radius: 999px;
+      padding: 5px 13px; font-size: 13px; background: #fbfcfd;
+    }
+    .topic-dot {
+      width: 8px; height: 8px; border-radius: 50%; align-self: center;
+      flex: 0 0 auto; background: var(--chip, var(--muted));
+    }
+    .topic-name { color: var(--ink); }
+    .topic-count {
+      font-weight: 700; color: var(--chip, var(--ink));
+      font-variant-numeric: tabular-nums;
+    }
+    /* 數量為 0 仍保留位置，只是退到背景，讀者不會以為漏印 */
+    .topic-chip.is-zero { background: #fafbfc; }
+    .topic-chip.is-zero .topic-name { color: var(--muted); }
+    .topic-chip.is-zero .topic-count { color: var(--muted); font-weight: 600; }
+    .topic-chip.is-zero .topic-dot {
+      background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted);
+      opacity: 0.55;
+    }
+    .topic-bar {
+      display: flex; height: 6px; margin-top: 12px;
+      border-radius: 999px; overflow: hidden; background: #eef3f7;
+    }
+    .topic-seg { display: block; height: 100%; background: var(--chip); }
+    .topics .note { margin-top: 8px; }
+    /* 宏觀與政策：沿用板塊的卡片語言，左側用細線與板塊區隔 */
+    .macro { border-left: 5px solid var(--line); }
+    .macro .news-list { margin-top: 12px; }
+    .macro .ai-summary:first-of-type { margin-top: 0; }
+    /* 引用檢查：低調的提醒卡，不用警示色 */
+    .check-card {
+      background: #fafbfc; border: 1px solid var(--line);
+      box-shadow: none; padding: 16px 20px;
+    }
+    .check-card h2 { font-size: 15px; margin-bottom: 4px; }
+    .check-lead { font-size: 12px; color: var(--muted); margin: 0 0 8px; }
+    .check-list {
+      margin: 0; padding-left: 18px; font-size: 13px; color: #44505c;
+    }
+    .check-list li + li { margin-top: 5px; }
+    .check-number {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px; color: #44505c; background: #eef3f7;
+      border-radius: 4px; padding: 1px 6px; margin: 2px 4px 0 0;
+      display: inline-block;
+    }
     footer {
       max-width: 1080px; margin: 24px auto 0; color: var(--muted);
       font-size: 12px; text-align: center;
@@ -725,6 +941,10 @@ def _render_page(fund_code: str, report: dict) -> str:
     warnings = _render_banner(report)
     prompts = _render_prompts(report)
     overall = _render_overall(report)
+    # 三個新區塊都只依賴 report 的可選鍵，缺鍵就自動消失（回傳空字串）。
+    topics = _render_topics(report)
+    macro = _render_macro(report)
+    validation = _render_validation(report)
     title = f"{html.escape(str(fund_code or ''))} · 板塊新聞報告"
     return f"""<!DOCTYPE html>
 <html lang="zh-Hant">
@@ -740,7 +960,10 @@ def _render_page(fund_code: str, report: dict) -> str:
     {prompts}
     {warnings}
     {overall}
+    {topics}
+    {macro}
     {sectors_html}
+    {validation}
   </div>
   <footer>
     本報告只整理指定新聞視窗內的公開報導，不構成任何投資建議。<br>
