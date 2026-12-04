@@ -232,5 +232,71 @@ class SortableTableTests(unittest.TestCase):
         self.assertNotIn("function sortBy", html_text)
 
 
+class ChartInteractivityTests(unittest.TestCase):
+    """淨值走勢圖的互動設定：時間軸滑桿、拖曳平移、工具列與刻度密度。"""
+
+    def setUp(self):
+        self.html = render_event_review_html(_report())
+        # 只看圖表那一段，避開 CSS 與事件表裡同名的字串
+        self.chart = self.html[self.html.index('<section class="card chart-card"'):
+                               self.html.index('<div class="event-head"')]
+
+    def test_01_rangeslider_is_visible(self):
+        self.assertIn('"rangeslider": {"visible": true', self.html)
+        # 真的帶了粗細與邊框，才不會是看不見的預設值
+        self.assertIn('"thickness": 0.08', self.html)
+        self.assertIn('"bordercolor": "#e3e8ee"', self.html)
+
+    def test_02_dragmode_enables_panning(self):
+        self.assertIn('"dragmode": "pan"', self.html)
+        # 雙擊還原全區間，不讓使用者卡在縮小後的時間窗
+        self.assertIn('"doubleClick": "reset"', self.html)
+
+    def test_03_modebar_is_shown_on_hover(self):
+        self.assertNotIn('"displayModeBar": false', self.html)
+        self.assertIn('"displayModeBar": "hover"', self.html)
+        self.assertIn('"displaylogo": false', self.html)
+
+    def test_04_modebar_buttons_are_curated(self):
+        self.assertIn('"zoom2d"', self.html)
+        self.assertIn('"pan2d"', self.html)
+        self.assertIn('"resetScale2d"', self.html)
+        self.assertIn('"toImage"', self.html)
+        # 沒用到的預設鈕不要出現
+        for unwanted in ("lasso2d", "select2d", "hoverClosestCartesian",
+                         "toggleSpikelines"):
+            self.assertNotIn(unwanted, self.html)
+
+    def test_05_ticks_are_denser_and_numeric(self):
+        self.assertIn('"nticks": 13', self.html)
+        self.assertIn('"tickformatstops"', self.html)
+        # 週／月／年三種粒度，且都是數字格式
+        for fmt in ('"%Y-%m-%d"', '"%Y-%m"', '"%Y"'):
+            self.assertIn(fmt, self.html)
+        # 英文月份名（%b / %B）不得出現在刻度或 hover 格式裡
+        self.assertNotIn("%b", self.html)
+        self.assertNotIn("%B", self.html)
+        self.assertIn('"hoverformat": "%Y-%m-%d"', self.html)
+
+    def test_06_note_explains_dragging_and_reset(self):
+        self.assertIn("色帶標示事件區間；滑過色帶上的點可看事件說明。", self.html)
+        self.assertIn("拖動下方時間軸可縮放時間窗", self.html)
+        self.assertIn("拖曳圖面可平移", self.html)
+        self.assertIn("雙擊圖面或按工具列的還原鈕回到全區間", self.html)
+
+    def test_07_event_bands_and_tooltip_markers_survive(self):
+        self.assertIn('"type": "rect"', self.html)
+        self.assertIn('"fillcolor": "rgba(192, 57, 43, 0.10)"', self.html)
+        self.assertIn('"hovermode": "x unified"', self.html)
+        # 透明 marker 的 hover 文案仍在（"<extra>" 已被轉成 \u003c 逃脫）
+        self.assertIn('"%{hovertext}', self.html)
+
+    def test_08_chart_absent_without_points(self):
+        html_text = render_event_review_html(
+            _report(status="no_nav", series=[], events=[]))
+        self.assertNotIn("rangeslider", html_text)
+        self.assertNotIn("dragmode", html_text)
+
+
 if __name__ == "__main__":
     unittest.main()

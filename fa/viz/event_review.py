@@ -328,17 +328,46 @@ def _render_chart(report: dict) -> str:
         })
 
     layout = {
-        "height": 360,
-        "margin": {"l": 56, "r": 20, "t": 16, "b": 44},
+        # 範圍滑桿會吃掉下緣約 30px，高度補回來，走勢區不被壓扁；
+        # 上緣留給 hover 才出現的工具列，不壓到事件色帶。
+        "height": 400,
+        "margin": {"l": 56, "r": 20, "t": 32, "b": 48},
         "hovermode": "x unified",
         "template": "plotly_white",
         "showlegend": False,
+        # 預設拖曳就是平移：符合「拖時間軸」的直覺；要框選縮放時按工具列
+        # 的放大鏡鈕切回 zoom（切換後同一顆鈕可再切回平移）。
+        "dragmode": "pan",
+        "modebar": {
+            "bgcolor": "rgba(255, 255, 255, 0.92)",
+            "color": "#5b6b78",
+            "activecolor": "#2f6f8f",
+            "bordercolor": "#e3e8ee",
+            "borderwidth": 1,
+        },
         "xaxis": {
             "type": "date",
-            "rangeslider": {"visible": False},
+            "rangeslider": {
+                "visible": True,
+                "thickness": 0.08,
+                "bgcolor": "#f7f9fb",
+                "bordercolor": "#e3e8ee",
+                "borderwidth": 1,
+            },
             "showgrid": False,
             "linecolor": "#e3e8ee",
             "tickfont": {"size": 11},
+            # 初始 26 個月給 13 格（約兩個月一格），比原本半年一格密；
+            # 縮小時間窗後 Plotly 會自動換成週／日的刻度。
+            "nticks": 13,
+            # 一律用數字格式，避免繁中頁面冒出 Nov 2025 這種英文月份。
+            "tickformatstops": [
+                {"dtickrange": [None, 604800000], "value": "%Y-%m-%d"},
+                {"dtickrange": [604800000, "M1"], "value": "%Y-%m-%d"},
+                {"dtickrange": ["M1", "M12"], "value": "%Y-%m"},
+                {"dtickrange": ["M12", None], "value": "%Y"},
+            ],
+            "hoverformat": "%Y-%m-%d",
         },
         "yaxis": {
             "title": {"text": "單位淨值", "font": {"size": 12}},
@@ -348,8 +377,21 @@ def _render_chart(report: dict) -> str:
         },
         "shapes": shapes,
     }
+    config = {
+        "responsive": True,
+        "displayModeBar": "hover",
+        "displaylogo": False,
+        "doubleClick": "reset",
+        # 只留真的會用的：框選縮放／平移、放大縮小、自動縮放、還原、存圖。
+        "modeBarButtons": [
+            ["zoom2d", "pan2d"],
+            ["zoomIn2d", "zoomOut2d", "autoScale2d", "resetScale2d"],
+            ["toImage"],
+        ],
+    }
     data_json = _json_for_script(traces)
     layout_json = _json_for_script(layout)
+    config_json = _json_for_script(config)
     return f"""
     <section class="card chart-card">
       <div class="section-head">
@@ -362,7 +404,7 @@ def _render_chart(report: dict) -> str:
       <div id="nav-chart" class="chart" role="img"
            aria-label="基金淨值走勢與事件區間"></div>
       <noscript><p class="empty">此圖需要 JavaScript 才能顯示。</p></noscript>
-      <p class="note">色帶標示事件區間；滑過色帶上的點可看事件說明。</p>
+      <p class="note">色帶標示事件區間；滑過色帶上的點可看事件說明。拖動下方時間軸可縮放時間窗、拖曳圖面可平移；雙擊圖面或按工具列的還原鈕回到全區間。</p>
     </section>
     <script src="{PLOTLY_CDN}"></script>
     <script>
@@ -371,8 +413,7 @@ def _render_chart(report: dict) -> str:
       if (!node || typeof Plotly === "undefined") {{ return; }}
       var data = {data_json};
       var layout = {layout_json};
-      Plotly.newPlot(node, data, layout,
-                     {{responsive: true, displayModeBar: false}});
+      Plotly.newPlot(node, data, layout, {config_json});
     }})();
     </script>"""
 
