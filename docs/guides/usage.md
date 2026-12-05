@@ -31,6 +31,51 @@ python fund_analyzer_gui.py
 
 The other tabs are described in [GUI overview](../../README.md#gui-overview).
 
+### 結束日期
+
+「分析參數」區的「起始日期」右側是「結束日期」，留空表示追蹤到資料最後一天。
+格式以 `YYYY-MM-DD` 為主，也接受 `YYYY/MM/DD`、`YYYY.MM.DD`、`YYYYMMDD`；格式
+無法辨識、或結束日期早於起始日期時，分析會被擋下並提示。結束日期晚於資料最後
+一天時會自動截到該日，日誌寫「結束日期 X 晚於資料最後一天 Y，已截到 Y」。
+
+**已知限制**：帶結束日期分析時，`output/<code>/<code>_daily_nav.csv` 寫的是
+**截斷後**的區間。之後「大事回顧」、QDII 估算、技術圖若直接讀這份 CSV，看到的
+就是截斷資料；要恢復全量，請清掉該檔，或跑一次不帶結束日期的分析（會重抓並
+覆寫）。
+
+### 輸出目錄
+
+「輸出根目錄」留空時等同 `output`。輸入滿 6 位基金代碼後，欄位會自動填成
+`output/<代碼>`（實際寫入仍是 `output/<代碼>/`，不會再多一層）；手動編輯過該欄位
+之後，換代碼或清空代碼都不會再覆蓋你填的路徑。
+
+### 趨勢標注
+
+目前 GUI 未提供按鈕入口；以下說明 `fa/gui/trend_label.py` 既有的標注流程，需自行
+呼叫並傳入 workspace 與 python 路徑。它把分析用的淨值
+交給 `trends_recogniser` 專案的人手標注器：
+
+1. 全量重抓淨值（不受分析頁日期區間限制），複製到
+   `<workspace>/data/non_labelled/<code>_daily_nav.csv`；
+2. 若 `<workspace>/data/candidates/<code>.csv` 不存在，執行
+   `scripts/make_candidates.py --funds <code>`（逾時 300 秒）；
+3. 執行 `tools/labeler.py --fund <code>`，**同步等待**你關閉標注器；
+4. 執行 `scripts/validate_labels.py` 驗證 `data/labelled/<code>.csv`，視窗顯示
+   段數／error／warning 摘要；成功後可「開啟已標注資料夾」。
+
+資料契約：`data/non_labelled/` 是本程式唯一會寫入的新資料；`data/candidates/`
+由候選產生器寫入（8 欄）；`data/labelled/` 是 7 欄
+（`fund,start_date,end_date,label,scale,source,note`、UTF-8 BOM）的人手標注，
+**只讀，本程式絕不寫入或刪除**。
+
+路徑與解譯器由 `trend_label_workspace`、`trend_label_python` 決定，優先序是
+「GUI 設定對話框（`設定` → 趨勢標注）> 環境變數 `FA_TREND_LABEL_WORKSPACE`、
+`FA_TREND_LABEL_PYTHON` > 內建預設值（預設見
+[README 的環境變數表](../../README.md#environment-variables)）」。設定對話框的
+兩個欄位留空即回復預設值，填了會存在使用者設定檔，下一輪標注立刻生效。路徑
+不存在時視窗會顯示可讀提示，不會崩潰。標注用 Python 需要 numpy／scipy／
+matplotlib。
+
 ## Command line
 
 ```bash
@@ -44,6 +89,7 @@ python fund_analyzer.py <fund_code> [options]
 | `--benchmark-market` | `auto` | `auto` / `us` / `cn` / `hk` |
 | `--risk-free RATE` | `0.02` | Annual risk-free rate |
 | `--start-date DATE` | — | Tracking start date (`YYYY-MM-DD`) |
+| `--end-date DATE` | — | Tracking end date (`YYYY-MM-DD`); blank = last available day. A later date is clamped to the last day |
 | `--fund-type TYPE` | `auto` | `auto`, `standard` or `qdii` (force the estimate) |
 | `--qdii-as-of TIME` | now | Base time for the QDII estimate (`YYYY-MM-DD[THH:MM]`) |
 | `--qdii-strict-pit` | off | Only use holdings whose disclosure date is verified (`verified-safe`) |
@@ -55,9 +101,33 @@ python fund_analyzer.py <fund_code> [options]
 ```bash
 python fund_analyzer.py 017436 --risk-free 0.02 --benchmark .NDX --show
 python fund_analyzer.py 017436 --start-date 2023-01-01 --show
+python fund_analyzer.py 017436 --start-date 2023-01-01 --end-date 2024-06-30 --show
 python fund_analyzer.py 000369 --fund-type qdii
 python fund_analyzer.py 000369 --qdii-backtest
 ```
+
+### 批量抓取淨值（`batch-nav`）
+
+只下載淨值 CSV，不產生圖表或報告：
+
+```bash
+python fund_analyzer.py batch-nav --codes 000369,004877,012553
+python fund_analyzer.py batch-nav --codes 000369,004877 --out output --workspace-out D:\tmp\nav
+python fund_analyzer.py batch-nav --codes 000369 --force
+```
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `--codes CODES` | required | Comma-separated fund codes; blanks and duplicates are dropped |
+| `--out DIR` | `output` | Analysis output root; each fund goes to `<out>/<code>/` |
+| `--workspace-out DIR` | `<trend_label_workspace>/data/non_labelled` | Where each CSV is mirrored for trend labelling |
+| `--force` | — | Overwrite even when the destination already has at least as many rows |
+
+- 每一檔先寫 `<out>/<code>/<code>_daily_nav.csv`，再複製到 `--workspace-out`。
+- 一律**全量**抓取（不帶 start／end date），因此不會有 `--end-date` 的截斷問題。
+- 單檔失敗不中斷整批；結尾印出「成功／失敗／跳過」三行。目的檔已存在且資料行
+  （不含表頭）不少於新抓的結果時跳過，`--force` 強制覆寫。
+- 有任一檔失敗時結束碼為 1；`--codes` 沒有可用代碼時結束碼為 2。
 
 Strategy backtests, stored-report rendering and data maintenance have their own
 scripts — see [Strategy backtesting](../../README.md#strategy-backtesting).

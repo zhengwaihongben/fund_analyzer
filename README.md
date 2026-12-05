@@ -309,7 +309,7 @@ four areas:
 
 | Area | What it does |
 | :--- | :--- |
-| **基金分析** (Fund analysis) | Fund code, benchmark, risk-free rate, start date, output directory; runs the analysis and lists the produced files. Buttons: 開始分析, 盘后监控(实时预估), QDII 淨值估算, 打开综合报告, 打開輸出目錄. |
+| **基金分析** (Fund analysis) | Fund code, benchmark, risk-free rate, start date, end date, output directory; runs the analysis and lists the produced files. Buttons: 開始分析, 收集板塊新聞, 大事回顧, 盘后监控(实时预估), QDII 淨值估算, 打开综合报告, 打開輸出目錄, 設定. |
 | **QDII 估算** (QDII estimation) | Live estimation (through the application service, read-back persisted), stored estimation by `run_id`, and the history list with a fund filter. |
 | **策略回測** (Strategy backtest) | Opens the backtest window: a `StrategySpec`-shaped form with units and live conversions, a read-only runtime panel, 資料預檢, 執行前檢查 and 參數說明 tabs, and result tabs for summary, metrics, performance and rolling windows, cost source, equity curve/chart, trades, rebalance/order events, data quality, anomalies and failure reasons. |
 | **報告與歷史** (Reports & history) | Opens the history window: estimation and backtest lists, filters, a read-only preview and Markdown export, and 回測比較 (select exactly two runs) with a Markdown export of the comparison. |
@@ -378,6 +378,18 @@ Start the GUI with `python fund_analyzer_gui.py` (or `launch.vbs`); the CLI is
 the full CLI option table, the estimation-scoring flow and the read-only
 `--freshness-report [--freshness-output DIR]` report are in
 [`docs/guides/usage.md`](docs/guides/usage.md).
+
+```bash
+python fund_analyzer.py 017436 --start-date 2023-01-01 --end-date 2024-06-30 --show
+python fund_analyzer.py batch-nav --codes 000369,004877,012553 --workspace-out D:\tmp\nav
+```
+
+`--end-date` mirrors `--start-date`: leave it out to track to the last available
+day, and a later date is clamped to that day. Note that the written
+`output/<code>/<code>_daily_nav.csv` then holds only the truncated window; delete
+it or rerun without `--end-date` to restore the full series. `batch-nav` downloads
+NAV only (no charts or reports), always in full, and mirrors each CSV into the
+trend-labeling workspace.
 
 ## Fund analysis
 

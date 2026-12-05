@@ -20,6 +20,12 @@
 | [monitor_usage.md](monitor_usage.md) | Monitor-M1／M2／M3／M5：盤後監控、盤中報價、匯率貢獻、快照與事後評估 |
 | [troubleshooting.md](troubleshooting.md) | 常見錯誤、資料來源限制、環境問題、日誌檔位置 |
 
+## 變更紀錄
+
+| 文件 | 內容 |
+|---|---|
+| [../CHANGELOG.md](../CHANGELOG.md) | 使用者可見的功能變更，依日期分節：新增欄位、CLI 參數、行為改變與已知限制 |
+
 ## 專案入口（根目錄）
 
 | 文件 | 內容 |

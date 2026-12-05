@@ -19,6 +19,9 @@ button after entering your own key.
 - Risk metrics: annualised return and volatility, Sharpe, Sortino, Calmar,
   information ratio, tracking error, max drawdown, AUM.
 - One combined HTML report per fund.
+- Optional `--start-date` / `--end-date` tracking window (a later end date is
+  clamped to the last available day), and a `batch-nav` subcommand that downloads
+  NAV only — no charts or reports — for several funds at once.
 
 ### 2. QDII NAV estimation
 QDII funds publish their NAV with a one-day lag. The estimator fills that gap
@@ -124,8 +127,8 @@ from the CLI when you prefer scripts.
 
 The button row holds `收集板塊新聞` (build a sector news report) and `大事回顧`
 (scan the NAV history for sharp moves and explain them) next to `設定` (enter or
-clear your DeepSeek API key). Nothing in the analysis flow depends on these
-buttons.
+clear your DeepSeek API key). The news and event buttons need nothing from the
+analysis. Nothing in the analysis flow depends on these buttons.
 
 ## Quick start
 
