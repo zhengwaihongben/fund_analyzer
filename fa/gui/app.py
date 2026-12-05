@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import re
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -209,6 +210,52 @@ def _count_news_attributed(report, events):
     )
 
 
+DEFAULT_OUTPUT_DIR = "output"
+_FUND_CODE_RE = re.compile(r"^\d{6}$")
+
+
+def _output_dir_for_code(code: str) -> str:
+    """自動填入的輸出目錄：``output/<代碼>``（以 ``/`` 分隔，跨平台穩定）。"""
+    return (Path(DEFAULT_OUTPUT_DIR) / code.strip()).as_posix()
+
+
+def _base_output_for(output_dir: Path | str, fund_code: str) -> Path:
+    """剝掉結尾的 ``/<代碼>``，避免 pipeline 再疊一層。
+
+    ``pipeline.analyze_fund`` 內部是 ``save_dir = base_output / fund_code``，
+    而欄位現在可能已經是 ``output/012553``；此時 base 應為 ``output``。
+    尾層與代碼不符（例如使用者填 ``output/自訂``）時原樣回傳。
+    """
+    raw = str(output_dir or "").strip()
+    path = Path(raw) if raw else Path(DEFAULT_OUTPUT_DIR)
+    code = (fund_code or "").strip()
+    if code and path.name.lower() == code.lower():
+        parent = path.parent
+        if str(parent) not in ("", "."):
+            return parent
+    return path
+
+
+def _next_output_dir(current: str, fund_code: str,
+                     autofilled: bool) -> tuple[str, bool]:
+    """決定代碼變更後輸出目錄欄位的新值，以及它是否為自動填入。
+
+    - 有效 6 位代碼：欄位仍是預設值或上次的自動值時填入 ``output/<代碼>``；
+      使用者手動改過的路徑一律保留。
+    - 代碼不合法／清空：只有自動填入的值才回復成 ``output``；
+      使用者親手打的路徑（含刻意清空）不動。
+    """
+    code = (fund_code or "").strip()
+    value = (current or "").strip()
+    if _FUND_CODE_RE.match(code):
+        if autofilled or value in ("", DEFAULT_OUTPUT_DIR):
+            return _output_dir_for_code(code), True
+        return value, False
+    if autofilled:
+        return DEFAULT_OUTPUT_DIR, False
+    return value, False
+
+
 class FundAnalyzerGUI:
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -221,6 +268,9 @@ class FundAnalyzerGUI:
         self.is_running = False
         self.result_files = {}       # {filename: Path}
         self._output_dir = None
+        # 輸出目錄欄位：記錄目前值是否由代碼自動填入（False = 使用者手動編輯）
+        self._output_autofilled = False
+        self._output_autofilling = False
         self._master_report_path = None
         self._post_market_window = None
         self._qdii_window = None
@@ -319,24 +369,34 @@ class FundAnalyzerGUI:
         ttk.Entry(param, textvariable=self.start_date_var, width=14).grid(
             row=2, column=1, sticky="w", padx=(0, 16), pady=4)
 
+        ttk.Label(param, text="結束日期:").grid(row=2, column=2, sticky="w", padx=(0, 4), pady=4)
+        self.end_date_var = tk.StringVar()     # 留空 = 追蹤到資料最後一天
+        ttk.Entry(param, textvariable=self.end_date_var, width=14).grid(
+            row=2, column=3, sticky="w", pady=4)
+
         ttk.Label(param,
                   text="格式 YYYY-MM-DD，留空 = 從基金成立日追蹤",
                   style="Faint.TLabel").grid(
-            row=2, column=2, columnspan=4, sticky="w", padx=(0, 0), pady=4)
+            row=3, column=0, columnspan=3, sticky="w", padx=(0, 12), pady=4)
 
-        ttk.Label(param, text="基準市場:").grid(row=3, column=0, sticky="w", padx=(0, 4), pady=4)
+        ttk.Label(param,
+                  text="留空 = 追蹤到資料最後一天；晚於最後一天會自動截到該日",
+                  style="Faint.TLabel").grid(
+            row=3, column=3, columnspan=3, sticky="w", pady=4)
+
+        ttk.Label(param, text="基準市場:").grid(row=4, column=0, sticky="w", padx=(0, 4), pady=4)
         self.bench_market_var = tk.StringVar(value="auto")
         market_combo = ttk.Combobox(
             param, textvariable=self.bench_market_var,
             values=["auto", "us", "cn", "hk"],
             state="readonly", width=8,
         )
-        market_combo.grid(row=3, column=1, sticky="w", padx=(0, 16), pady=4)
+        market_combo.grid(row=4, column=1, sticky="w", padx=(0, 16), pady=4)
 
         ttk.Label(param,
                   text="auto=自動判斷（.NDX=美股，sh000300=A股，HSI=港股）",
                   style="Faint.TLabel").grid(
-            row=3, column=2, columnspan=4, sticky="w", padx=(0, 0), pady=4)
+            row=4, column=2, columnspan=4, sticky="w", padx=(0, 0), pady=4)
 
         param.columnconfigure(3, weight=1)
 
@@ -400,8 +460,10 @@ class FundAnalyzerGUI:
         self.result_listbox.bind("<Double-Button-1>", self._on_result_double_click)
         self.result_listbox.bind("<Return>", self._on_result_double_click)
 
-        # 基金代碼一改變就同步「收集板塊新聞」的可用狀態。
+        # 基金代碼一改變就同步「收集板塊新聞」的可用狀態，並自動填入輸出目錄。
         self.code_var.trace_add("write", self._on_code_changed)
+        # 使用者親手改過輸出目錄就標記為手動，之後代碼變化不再覆蓋。
+        self.output_var.trace_add("write", self._on_output_dir_changed)
 
     def _build_shared_log_panel(self, parent: ttk.Frame):
         log_frame = ttk.LabelFrame(parent, text=" 運行日誌 ", style="Compact.TLabelframe")
@@ -519,7 +581,8 @@ class FundAnalyzerGUI:
             return
 
         benchmark = self.bench_var.get().strip() or None
-        output_dir = Path(self.output_var.get().strip() or "output")
+        # 欄位可能已是 output/<代碼>；剝掉尾層，pipeline 才不會多疊一層。
+        output_dir = _base_output_for(self.output_var.get(), fund_code)
 
         start_date_raw = self.start_date_var.get().strip()
         start_date = None
@@ -534,11 +597,30 @@ class FundAnalyzerGUI:
                 )
                 return
 
+        end_date_raw = self.end_date_var.get().strip()
+        end_date = None
+        if end_date_raw:
+            end_date = self._parse_date(end_date_raw)
+            if end_date is None:
+                messagebox.showerror(
+                    "錯誤",
+                    f"結束日期格式無法識別：{end_date_raw}\n\n"
+                    f"請使用 YYYY-MM-DD，例如 2024-06-30。\n"
+                    f"留空則追蹤到資料最後一天。"
+                )
+                return
+
+        range_error = self._validate_range(start_date, end_date)
+        if range_error:
+            messagebox.showerror("錯誤", range_error)
+            return
+
         cfg = {
             "risk_free": rf,
             "benchmark": benchmark,
             "benchmark_market": self.bench_market_var.get() or "auto",
             "start_date": start_date,
+            "end_date": end_date,
         }
 
         self.result_listbox.delete(0, "end")
@@ -589,6 +671,19 @@ class FundAnalyzerGUI:
                 return datetime.strptime(s, fmt).strftime("%Y-%m-%d")
             except ValueError:
                 continue
+        return None
+
+    @staticmethod
+    def _validate_range(start: str | None, end: str | None) -> str | None:
+        """日期區間檢查：只比較 ``_parse_date`` 產生的 ISO 字串。
+
+        兩者都有值且結束早於起始時回傳使用者可讀的錯誤訊息，否則回 None。
+        ISO ``YYYY-MM-DD`` 的字串排序與日期排序一致，不需要再解析一次。
+        """
+        if not start or not end:
+            return None
+        if end < start:
+            return f"結束日期（{end}）不能早於起始日期（{start}）。"
         return None
 
     def _on_analysis_done(self, summary, error):
@@ -654,13 +749,36 @@ class FundAnalyzerGUI:
             f"分析完成 — {len(self.result_files)} 個文件（{n_html} 個 HTML 報告）"
         )
 
+        if summary.get("end_date_clamped"):
+            requested = summary.get("end_date") or self.end_date_var.get().strip()
+            last = summary.get("data_last_date") or "資料最後一天"
+            self._append_log(
+                f"結束日期 {requested} 晚於資料最後一天 {last}，已截到 {last}"
+            )
+
     def _on_code_changed(self, *_args):
-        """基金代碼改變時同步「收集板塊新聞」按鈕的可用狀態。"""
+        """基金代碼改變時同步按鈕狀態，並把輸出目錄自動填成 ``output/<代碼>``。"""
         if self.is_running:
             return
+        current = self.output_var.get()
+        new_value, autofilled = _next_output_dir(
+            current, self.code_var.get(), self._output_autofilled)
+        if new_value != current:
+            self._output_autofilling = True
+            try:
+                self.output_var.set(new_value)
+            finally:
+                self._output_autofilling = False
+        self._output_autofilled = autofilled
         ready = bool(self.code_var.get().strip()) and self._output_dir is not None
         self.news_btn.configure(state="normal" if ready else "disabled")
         self.event_review_btn.configure(state="normal" if ready else "disabled")
+
+    def _on_output_dir_changed(self, *_args):
+        """輸出目錄被改動：不是程式自己寫的就視為使用者手動輸入。"""
+        if self._output_autofilling:
+            return
+        self._output_autofilled = False
 
     # --------------------------------------------------------
     # 板塊新聞

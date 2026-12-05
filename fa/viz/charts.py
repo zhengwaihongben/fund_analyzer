@@ -130,16 +130,17 @@ def plot_holdings(holdings: pd.DataFrame, fund_code: str, save_dir: Path):
     return out
 
 
-def plot_technical(df: pd.DataFrame, cfg: dict,
-                   fund_code: str, save_dir: Path) -> Path:
-    log.info(f"[{fund_code}] 生成 SMA/BOLL/RSI/MACD/KDJ(proxy)/NAV_VOL/NAV_DX 交互图 ...")
+def _technical_figure(df: pd.DataFrame, cfg: dict, fund_code: str) -> go.Figure:
+    """組出 5 列技術指標圖（只回傳 Figure，寫檔由 plot_technical 負責）。"""
     windows = cfg["sma_windows"]
 
     # 建立 5 個子圖
+    # vertical_spacing 放大到 0.055：每一列都要有自己的日期刻度列，
+    # 間距若維持 0.03（約 33px）日期標籤會和下一列的 subplot 標題黏在一起。
     fig = make_subplots(
         rows=5, cols=1, 
         shared_xaxes=True, 
-        vertical_spacing=0.03,
+        vertical_spacing=0.055,
         row_heights=[0.4, 0.15, 0.15, 0.15, 0.15], # 主圖 40%，其他各 15%
         subplot_titles=(
             f"{fund_code} · NAV / SMA / BOLL",
@@ -213,10 +214,10 @@ def plot_technical(df: pd.DataFrame, cfg: dict,
             ],
         )],
         title=dict(text=f"{fund_code} · 綜合技術指標", font=dict(size=17)),
-        height=1300, # 因為子圖變多，高度增加到 1300
+        height=1420, # 5 列各自帶日期刻度列，高度比原本 1300 再放寬一點
         hovermode="x unified",
         template="plotly_white",
-        margin=dict(l=76, r=40, t=130, b=60),
+        margin=dict(l=76, r=40, t=130, b=64),
     )
 
     # 每個子圖各自一個右上角 legend（原本的全域水平 legend 已移除，
@@ -234,12 +235,27 @@ def plot_technical(df: pd.DataFrame, cfg: dict,
         fig.update_layout({_key: dict(_legend_style, y=round(_top - 0.004, 4))})
 
     
-    # 配置 X 軸（只有最下面的 5 號圖顯示滑塊和日期）
+    # 配置 X 軸
+    # 根因：make_subplots(shared_xaxes=True) 會把 rows 1-4 的 x 軸
+    # showticklabels 預設成 False（只留最底列），看起來就像「只有最後一列有日期」。
+    # 縮放連動要保留，所以 shared_xaxes 不動，改成逐列把刻度標籤打開。
+    _compact_tick_stops = [
+        dict(dtickrange=[None, 604800000], value="%m-%d"),
+        dict(dtickrange=[604800000, "M1"], value="%m-%d"),
+        dict(dtickrange=["M1", "M12"],     value="%Y-%m"),
+        dict(dtickrange=["M12", None],     value="%Y"),
+    ]
     for i in range(1, 5):
-        fig.update_xaxes(rangeslider=dict(visible=False), type="date", row=i, col=1)
+        # 上方四列高度有限：短格式 + 限制刻度數，避免標籤互相重疊。
+        fig.update_xaxes(
+            rangeslider=dict(visible=False), type="date", row=i, col=1,
+            showticklabels=True, nticks=6, tickfont=dict(size=10),
+            tickformatstops=_compact_tick_stops, hoverformat="%Y-%m-%d",
+        )
     
     fig.update_xaxes(
         rangeslider=dict(visible=True, thickness=0.05), type="date", row=5, col=1,
+        showticklabels=True, tickfont=dict(size=10),
         tickformatstops=[
             dict(dtickrange=[None, 604800000], value="%Y-%m-%d"),
             dict(dtickrange=[604800000, "M1"], value="%Y-%m-%d"),
@@ -256,6 +272,13 @@ def plot_technical(df: pd.DataFrame, cfg: dict,
     fig.update_yaxes(title_text="方向強度", range=[0, 100], row=4, col=1)
     fig.update_yaxes(title_text="波動度", row=5, col=1)
 
+    return fig
+
+
+def plot_technical(df: pd.DataFrame, cfg: dict,
+                   fund_code: str, save_dir: Path) -> Path:
+    log.info(f"[{fund_code}] 生成 SMA/BOLL/RSI/MACD/KDJ(proxy)/NAV_VOL/NAV_DX 交互图 ...")
+    fig = _technical_figure(df, cfg, fund_code)
     out = save_dir / f"{fund_code}_nav_sma_boll.html"
     fig.write_html(out, include_plotlyjs="cdn")
     log.info(f"[{fund_code}] 綜合技術指標圖 → {out.name}")
