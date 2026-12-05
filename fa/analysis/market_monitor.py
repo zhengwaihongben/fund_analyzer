@@ -50,7 +50,12 @@ from fa.data.holdings_service import (
     HoldingsView,
     load_holdings_view,
 )
-from fa.data.intraday_provider import IntradayRequest, get_intraday_provider
+from fa.data.intraday_provider import (
+    UNAVAILABLE_SESSION_PREFIX,
+    IntradayFetch,
+    IntradayRequest,
+    get_intraday_provider,
+)
 from fa.data.providers import KIND_INTRADAY, market_support
 from fa.data.ticker_mapping import TickerMapping, resolve_tickers
 from fa.market.multi_market import (
@@ -288,6 +293,10 @@ def _empty_payload(fund_code: str, session: MarketSession, now: datetime, *,
         "mapping": {"mapped": 0, "unmapped": [], "fallbacks": []},
         "overall_quality": "missing",
         "messages": [],
+        # 23/5: False when the intraday provider does not declare the current
+        # session (the overnight book) — the empty quotes are expected there,
+        # not a provider failure.
+        "session_quotes_supported": True,
         "yesterday_official_return": yesterday,
         "estimate_return": None,
         "covered_average_return": None,
@@ -361,6 +370,20 @@ def _fetch_fx(view: HoldingsView, reference_time: datetime,
         return FxQuoteFetch(provider="", ok=False, fetched_at=now,
                             missing=(), error=f"{type(exc).__name__}: {exc}",
                             unavailable=True, error_kind="provider-error")
+
+
+#: 23/5: session states whose quotes are only requested when the provider's
+#: declared capability covers them.  Everything else (closed, holiday, pause)
+#: keeps the legacy unconditional fetch.
+_GATED_SESSION_STATES = frozenset({"OVERNIGHT"})
+
+
+def _declares_session_quotes(session_state: str, capability) -> bool:
+    """Whether the intraday provider declares support for ``session_state``."""
+    if session_state not in _GATED_SESSION_STATES:
+        return True
+    declared = getattr(capability, "session_states", ()) or ()
+    return session_state in frozenset(declared)
 
 
 def build_market_monitor(
@@ -448,13 +471,40 @@ def build_market_monitor(
     # are never sent under a US session (that would relabel their bars).
     intraday_tickers = tuple(
         ticker for ticker in tickers if market_for_symbol(ticker) == "US")
-    intraday = provider.fetch(
-        IntradayRequest(
-            tickers=intraday_tickers,
-            session_state=session.session_state.value,
-            as_of=now,
+    session_state = session.session_state.value
+    # 23/5: the declared capability may not reach the overnight session.  Ask the
+    # provider only when it says it covers this state; otherwise degrade loudly
+    # instead of reporting an unsupported state's empty result as a failure.
+    supported = _declares_session_quotes(session_state, capability)
+    result["session_quotes_supported"] = supported
+    if supported:
+        intraday = provider.fetch(
+            IntradayRequest(
+                tickers=intraday_tickers,
+                session_state=session_state,
+                as_of=now,
+            )
         )
-    )
+    else:
+        declared_states = frozenset(
+            getattr(capability, "session_states", ()) or ())
+        intraday = IntradayFetch(
+            provider=getattr(provider, "name", PROVIDER_NAME),
+            ok=False,
+            unavailable=True,
+            unavailable_reason=f"{UNAVAILABLE_SESSION_PREFIX}{session_state}",
+            fetched_at=now,
+            error_kind="session-not-supported",
+        )
+        result["messages"].append(
+            f"{session_state} 時段：盤中報價 provider 未宣告支援"
+            f"（宣告：{', '.join(sorted(declared_states)) or '無'}）；"
+            "本輪沒有盤中報價，覆蓋率 0 屬預期，NAV 錨點仍是 16:00 收盤競價"
+        )
+        log.warning(
+            "intraday provider %s does not declare session %s; serving a "
+            "degraded snapshot (no intraday quotes)",
+            getattr(provider, "name", "?"), session_state)
     bars = intraday.bars
 
     last_bar: dict[str, object] = {}

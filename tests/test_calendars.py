@@ -79,6 +79,49 @@ class USCalendarTests(unittest.TestCase):
             timedelta(hours=-5),
         )
 
+    def test_2027_is_a_verified_year(self) -> None:
+        self.assertEqual(
+            sorted(self.cal.supported_years), [2023, 2024, 2025, 2026, 2027]
+        )
+
+    def test_2027_holidays(self) -> None:
+        holidays = (
+            date(2027, 1, 1),    # New Year's Day (a Friday)
+            date(2027, 1, 18),   # Martin Luther King Jr. Day
+            date(2027, 2, 15),   # Presidents' Day
+            date(2027, 3, 26),   # Good Friday
+            date(2027, 5, 31),   # Memorial Day
+            date(2027, 6, 18),   # Juneteenth observed (19 June was a Saturday)
+            date(2027, 7, 5),    # Independence Day observed (4 July was a Sunday)
+            date(2027, 9, 6),    # Labor Day
+            date(2027, 11, 25),  # Thanksgiving
+            date(2027, 12, 24),  # Christmas observed (25 December was a Saturday)
+        )
+        for day in holidays:
+            with self.subTest(day=day):
+                self.assertFalse(self.cal.is_trading_day(day))
+        self.assertTrue(self.cal.is_trading_day(date(2027, 3, 29)))   # Monday after Easter
+        self.assertTrue(self.cal.is_trading_day(date(2027, 12, 27)))  # Monday after Christmas
+
+    def test_2027_dst_boundaries(self) -> None:
+        # EDT 2027: 2nd Sunday of March = 03-14; 1st Sunday of November = 11-07.
+        self.assertEqual(
+            self.cal.market_close_datetime(date(2027, 3, 12)).utcoffset(),
+            timedelta(hours=-5),
+        )
+        self.assertEqual(
+            self.cal.market_close_datetime(date(2027, 3, 15)).utcoffset(),
+            timedelta(hours=-4),
+        )
+        self.assertEqual(
+            self.cal.market_close_datetime(date(2027, 11, 5)).utcoffset(),
+            timedelta(hours=-4),
+        )
+        self.assertEqual(
+            self.cal.market_close_datetime(date(2027, 11, 8)).utcoffset(),
+            timedelta(hours=-5),
+        )
+
 
 class HongKongCalendarTests(unittest.TestCase):
     def setUp(self) -> None:

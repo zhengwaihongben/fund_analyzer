@@ -123,6 +123,16 @@ PRICE_OVERLAP_CALENDAR_DAYS = int(os.environ.get("FA_PRICE_OVERLAP_CALENDAR_DAYS
 PRICE_DEFAULT_YEARS = int(os.environ.get("FA_PRICE_DEFAULT_YEARS", "2"))
 
 
+# --- Nasdaq 23/5 隔夜交易（2026-12-06 起） ------------------------------------
+# 生效瞬間（ET 壁鐘）：2026-12-06 21:00 ET，也就是第一個隔夜 session。早於此
+# 瞬間的 instant 一律走 M1 舊邏輯，因為 PIT 回測/歷史監控必須可重現。
+# 格式接受 ISO-8601 完整時間（naive 視為 ET 壁鐘）或純日期（等於該日 21:00 ET）。
+US_OVERNIGHT_FROM = os.environ.get("FA_US_OVERNIGHT_FROM", "2026-12-06T21:00:00")
+# 關掉就整體回到 M1 行為（不認得隔夜 session）。FA_US_OVERNIGHT_ENABLED=0
+US_OVERNIGHT_ENABLED = os.environ.get(
+    "FA_US_OVERNIGHT_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
 # --- V2.3.2 Stage D 回測執行參數 ---------------------------------------------
 # runner.py 在每次回測開始時讀取一次並往下傳；engine.py 不讀環境變數。
 BACKTEST_COMMISSION_BPS = float(os.environ.get("FA_BACKTEST_COMMISSION_BPS", "5.0"))

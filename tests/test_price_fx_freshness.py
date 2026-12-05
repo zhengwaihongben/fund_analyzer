@@ -50,8 +50,8 @@ class FreshnessTests(unittest.TestCase):
 
     def test_a_year_outside_the_calendar_is_unknown_not_fresh(self) -> None:
         rows = series_freshness(
-            [{"ticker": "AAA", "last_date": date(2027, 1, 4)}],
-            scope="price", as_of=date(2027, 1, 4), calendar_for=_calendar_for)
+            [{"ticker": "AAA", "last_date": date(2028, 1, 4)}],
+            scope="price", as_of=date(2028, 1, 4), calendar_for=_calendar_for)
         self.assertEqual(rows[0].status, "unknown")
         self.assertEqual(rows[0].reason, STALE_UNKNOWN)
         self.assertIn("stale-unknown", {STALE_UNKNOWN, STALE_PRICE, STALE_FX})

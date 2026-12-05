@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
 """US (NYSE / NASDAQ) calendar with a simple DST rule.
 
-Holiday coverage is **2023–2026**.  A new year must be added deliberately (and
+Holiday coverage is **2023–2027**.  A new year must be added deliberately (and
 checked against the exchange calendar), because a missing year would otherwise
 turn exchange holidays into trading days.  A Momentum warm-up that starts in
-2024 reaches back into December 2023, so 2023 is not optional.
+2024 reaches back into December 2023, so 2023 is not optional.  2027 is required
+by the 23/5 session model: without it every 2027 instant resolves to ``UNKNOWN``
+and the overnight window never opens (see ``docs/development/23_5_session.md``
+for the derivation of the 2027 dates).
 """
 from __future__ import annotations
 
@@ -65,6 +68,19 @@ HOLIDAYS_US: dict[int, frozenset[date]] = {
         (9, 7),
         (11, 26),
         (12, 25),
+    ),
+    2027: _days(
+        2027,
+        (1, 1),    # New Year's Day (a Friday)
+        (1, 18),   # Martin Luther King Jr. Day
+        (2, 15),   # Presidents' Day
+        (3, 26),   # Good Friday (Easter 2027-03-28)
+        (5, 31),   # Memorial Day
+        (6, 18),   # Juneteenth observed (19 June was a Saturday)
+        (7, 5),    # Independence Day observed (4 July was a Sunday)
+        (9, 6),    # Labor Day
+        (11, 25),  # Thanksgiving
+        (12, 24),  # Christmas observed (25 December was a Saturday)
     ),
 }
 

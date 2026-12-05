@@ -50,7 +50,7 @@ from fa.utils.calendars import calendar_coverage, get_calendar
 FX_REFERENCE_SKEW_WARNING_SECONDS = 6 * 3600
 
 ACTIVE_PHASES = frozenset({"PRE_MARKET", "REGULAR_SESSION", "EARLY_CLOSE",
-                           "POST_MARKET"})
+                           "POST_MARKET", "OVERNIGHT"})
 
 
 class MarketPhase(str, Enum):
@@ -61,6 +61,10 @@ class MarketPhase(str, Enum):
     EARLY_CLOSE = "EARLY_CLOSE"
     LUNCH_BREAK = "LUNCH_BREAK"
     POST_MARKET = "POST_MARKET"
+    # 23/5: the US venues add a 21:00-04:00 overnight session and a 20:00-21:00
+    # industry pause.  Both are phases of an ordinary trading day, not CLOSED.
+    OVERNIGHT = "OVERNIGHT"
+    PAUSE = "PAUSE"
     CLOSED = "CLOSED"
     HOLIDAY = "HOLIDAY"
     UNKNOWN = "UNKNOWN"
@@ -72,6 +76,8 @@ _PHASE_TO_STATE = {
     MarketPhase.EARLY_CLOSE: SessionState.EARLY_CLOSE,
     MarketPhase.LUNCH_BREAK: SessionState.CLOSED,
     MarketPhase.POST_MARKET: SessionState.POST_MARKET,
+    MarketPhase.OVERNIGHT: SessionState.OVERNIGHT,
+    MarketPhase.PAUSE: SessionState.PAUSE,
     MarketPhase.CLOSED: SessionState.CLOSED,
     MarketPhase.HOLIDAY: SessionState.HOLIDAY,
     MarketPhase.UNKNOWN: SessionState.UNKNOWN,
@@ -160,6 +166,9 @@ class MultiMarketSession:
     refresh_interval_seconds: int
     windows_utc: tuple[tuple[datetime, datetime], ...] = ()
     status: str = "live"
+    #: 23/5: the trade date a quote in this phase belongs to (US only).  The
+    #: 21:00-24:00 overnight book belongs to the *next* trade date.
+    trade_date: date | None = None
 
     @property
     def is_active(self) -> bool:
@@ -173,6 +182,9 @@ class MultiMarketSession:
             "market": self.market,
             "exchange_timezone": self.exchange_timezone,
             "session_date": self.session_date.isoformat(),
+            "trade_date": (
+                self.trade_date.isoformat() if self.trade_date is not None else None
+            ),
             "session_state": self.session_state.value,
             "phase": self.phase.value,
             "session_open_at": _iso(self.session_open_at),
@@ -220,6 +232,7 @@ def _us_session(base: MarketSession, profile: MarketProfile) -> MultiMarketSessi
         calendar_source=base.calendar_source,
         calendar_verified="unsupported-year:" not in base.calendar_source,
         refresh_interval_seconds=base.refresh_interval_seconds,
+        trade_date=base.trade_date,
         status=profile.status,
     )
 
@@ -450,6 +463,33 @@ def reference_price_for(
     day = session.session_date
     phase = session.phase
 
+    if phase is MarketPhase.PAUSE:
+        # 20:00-21:00 on a trading day: today's regular close has printed.
+        return ReferencePrice(
+            session_date=day,
+            price_date=day,
+            reference_type="today_regular_close",
+            is_last_known=False,
+        )
+    if phase is MarketPhase.OVERNIGHT:
+        # 23/5: the 21:00-24:00 book belongs to the next trade date and its
+        # reference is the close that has just printed; the after-midnight tail
+        # still measures against the previous close.
+        trade_date = session.trade_date
+        if (trade_date is not None and trade_date > day
+                and calendar.is_trading_day(day)):
+            return ReferencePrice(
+                session_date=day,
+                price_date=day,
+                reference_type="today_regular_close",
+                is_last_known=False,
+            )
+        return ReferencePrice(
+            session_date=day,
+            price_date=calendar.previous_trading_day(day),
+            reference_type="previous_regular_close",
+            is_last_known=False,
+        )
     if phase in (MarketPhase.PRE_MARKET, MarketPhase.REGULAR_SESSION,
                  MarketPhase.LUNCH_BREAK):
         return ReferencePrice(

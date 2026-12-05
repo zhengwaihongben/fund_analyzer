@@ -552,8 +552,11 @@ def compare_pre_market(records: Any,
 
 # --- time buckets ---------------------------------------------------------
 TIME_BUCKETS = ("pre-early", "pre-mid", "pre-late", "regular", "post-early",
-                "post-late", "idle", "unknown")
+                "post-late", "overnight", "pause", "idle", "unknown")
 _IDLE_STATES = frozenset({"CLOSED", "HOLIDAY", "UNKNOWN"})
+#: 23/5: the overnight book is a live session and the 20:00-21:00 pause is a
+#: distinct no-trading window, so neither may fall through to ``idle``.
+_OVERNIGHT_STATES = frozenset({"OVERNIGHT", "PAUSE"})
 
 
 def _exchange_window(record: Mapping) -> tuple[datetime | None, datetime | None]:
@@ -584,6 +587,8 @@ def time_bucket(record: Mapping) -> str:
     state = _market_state_of(record)
     if state in _IDLE_STATES:
         return "idle"
+    if state in _OVERNIGHT_STATES:
+        return "overnight" if state == "OVERNIGHT" else "pause"
     moment = _parse_instant(record.get("snapshot_at"))
     if moment is None:
         return "unknown"

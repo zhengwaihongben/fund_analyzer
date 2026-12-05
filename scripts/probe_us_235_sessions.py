@@ -66,7 +66,7 @@ def main() -> int:
         instant = et_instant(day, wall)
         want_state, want_trade = expected(instant)
         session = resolve_session(instant)
-        got_state, got_trade = session.session_state.value, session.session_date
+        got_state, got_trade = session.session_state.value, session.trade_date
         ok = got_state == want_state and got_trade == want_trade
         bad += 0 if ok else 1
         flag = "  " if ok else "!!"

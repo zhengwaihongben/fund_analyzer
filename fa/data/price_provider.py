@@ -17,13 +17,33 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
 
 from fa.config import REQUEST_TIMEOUT
 from fa.data.qdii_market import candidate_symbols, normalise_currency
+from fa.market.session import EXCHANGE_TIMEZONE, trade_date_for
 from fa.utils.calendars import normalise_exchange
+
+#: Vendor timezone names that mean "the US equity session clock".  Nasdaq's 23/5
+#: trade-date rule follows that clock, so every alias resolves to it *before* a
+#: zone object is built: ``US/Eastern`` is Yahoo's legacy alias for the same
+#: clock, ``America/Detroit`` is Eastern time at the exchange level, and the
+#: fixed-offset legacy names ``EST``/``EDT`` appear verbatim in
+#: ``meta.exchangeTimezoneName`` for some US listings.  Mapping them to the New
+#: York clock is a deliberate decision in the *vendor-metadata* context: those
+#: strings identify the venue and its session calendar, not a fixed offset — and
+#: ``EDT`` is not even a loadable IANA zone (``ZoneInfo("EDT")`` raises, which
+#: used to fall back to UTC silently).  Without this map ``ZoneInfo("EST")``
+#: loads as a fixed -05:00 zone and silently skips the 23/5 rule.
+_US_SESSION_ALIASES = {
+    EXCHANGE_TIMEZONE: EXCHANGE_TIMEZONE,
+    "US/Eastern": EXCHANGE_TIMEZONE,
+    "EST": EXCHANGE_TIMEZONE,
+    "EDT": EXCHANGE_TIMEZONE,
+    "America/Detroit": EXCHANGE_TIMEZONE,
+}
 
 log = logging.getLogger(__name__)
 
@@ -73,21 +93,54 @@ class PriceFetch:
 
 
 def bar_trading_date(stamp: datetime, exchange_timezone: str | None = None) -> date:
-    """Exchange-local date of a bar stamp.
+    """Trade date that a bar stamp belongs to.
 
-    Yahoo stamps a US daily bar at the opening bell (``14:30Z`` in EST, ``13:30Z``
-    in EDT), so the UTC date and the session date happen to agree for US venues;
-    they need not for a venue east of UTC.  The exchange timezone from ``meta`` is
-    therefore authoritative, with UTC only as a last resort.
+    Before 23/5 this is the exchange-local calendar date.  Yahoo stamps a US
+    daily bar at the opening bell (``14:30Z`` in EST, ``13:30Z`` in EDT), so the
+    UTC date and the session date happen to agree for US venues; they need not
+    for a venue east of UTC.  The exchange timezone from ``meta`` is therefore
+    authoritative, with UTC only as a last resort.
+
+    Under Nasdaq 23/5 the session that opens at 21:00 ET belongs to the *next*
+    trade date, so a US stamp is no longer always on its own exchange day.  US
+    venues are resolved through :func:`fa.market.session.trade_date_for` — the
+    single source of that rule — which is gated per instant: every stamp taken
+    before the 2026-12-06 21:00 ET effective point keeps exactly the value it
+    always had, and the 00:00-04:00 overnight tail keeps its own date because it
+    already trades on the date it is stamped with.
+
+    Timezone resolution order:
+
+    1. A name in :data:`_US_SESSION_ALIASES` (``America/New_York``,
+       ``US/Eastern``, ``America/Detroit``, ``EST``, ``EDT``) is the US session
+       clock, so the stamp goes through :func:`trade_date_for`.  ``EST``/``EDT``
+       are mapped on purpose: as vendor metadata they name the venue, and
+       ``EST`` alone would otherwise load as a fixed -05:00 zone that silently
+       misses the 23/5 rule.
+    2. Any other loadable IANA zone keeps the exchange-local calendar date (the
+       pre-23/5 behaviour, unchanged for non-US venues).
+    3. A missing or unloadable name (``ZoneInfoNotFoundError`` included) falls
+       back to the UTC date *and logs a warning*: that value can be wrong for a
+       venue east of UTC, so the degradation must be visible instead of silent.
+       An absent ``exchange_timezone`` argument is the documented
+       "no metadata at all" case and keeps returning the UTC date.
     """
     if stamp.tzinfo is None:
         raise ValueError("price bar stamp 必須帶時區")
     if not exchange_timezone:
         return stamp.astimezone(timezone.utc).date()
+    if str(exchange_timezone).strip() in _US_SESSION_ALIASES:
+        return trade_date_for(stamp)
     try:
         zone = ZoneInfo(exchange_timezone)
-    except Exception:  # noqa: BLE001 - 缺 tzdata 時退回 UTC，但不假裝精確
-        log.debug("未知時區 %s，改用 UTC 判定交易日", exchange_timezone)
+    except ZoneInfoNotFoundError:
+        log.warning(
+            "未知交易所時區 %r：ZoneInfo 查無此 zone，改用 UTC 判定交易日（23/5 規則不套用）",
+            exchange_timezone,
+        )
+        return stamp.astimezone(timezone.utc).date()
+    except Exception as exc:  # noqa: BLE001 - 缺 tzdata 等環境問題，但不假裝精確
+        log.warning("交易所時區 %r 無法載入（%s），改用 UTC 判定交易日", exchange_timezone, exc)
         return stamp.astimezone(timezone.utc).date()
     return stamp.astimezone(zone).date()
 

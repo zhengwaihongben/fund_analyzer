@@ -32,6 +32,7 @@ desktop.ini
 
 # 日誌
 *.log
+*.log.*
 
 # DeepSeek API key（本機私密檔，絕不入版控；fa/data/deepseek.py 會讀它）
 api_key.txt

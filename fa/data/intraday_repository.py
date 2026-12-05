@@ -15,8 +15,10 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Iterable, Sequence
+from zoneinfo import ZoneInfo
 
 from fa.market.quotes import MarketQuote, QUALITY_STATUSES, QUOTE_TYPES
+from fa.market.session import EXCHANGE_TIMEZONE, trade_date_for
 from fa.utils.logging_setup import get_logger
 
 log = get_logger(__name__)
@@ -75,7 +77,21 @@ def _iso(value: datetime | None) -> str | None:
 
 
 def _session_date(quote: MarketQuote) -> str:
-    return quote.market_timestamp.astimezone(timezone.utc).date().isoformat()
+    """Cache key for ``quote``: the trade date it belongs to.
+
+    This is a cache key, not PIT history.  Under Nasdaq 23/5 a quote stamped
+    21:00-24:00 ET belongs to the next trade date (Friday night → Monday), so
+    that leg asks :func:`fa.market.session.trade_date_for`.  Every other stamp
+    keeps the historical UTC-date key bit-for-bit — a quote written before the
+    2026-12-06 21:00 ET gate is never silently re-dated by a later read, and the
+    00:00-04:00 overnight tail already shares its UTC day with its trade date.
+    """
+    stamp = quote.market_timestamp
+    trade = trade_date_for(stamp)
+    exchange_day = stamp.astimezone(ZoneInfo(EXCHANGE_TIMEZONE)).date()
+    if trade != exchange_day:
+        return trade.isoformat()
+    return stamp.astimezone(timezone.utc).date().isoformat()
 
 
 def _connect(path: Path) -> sqlite3.Connection:

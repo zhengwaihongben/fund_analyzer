@@ -445,6 +445,12 @@ class PostMarketWindow(tk.Toplevel):
             line += f"｜日曆只到 {years}，未收錄此年份（最後已知資料，非即時）"
         elif state in ("CLOSED", "HOLIDAY"):
             line += "｜休市（最後已知資料，非即時）"
+        elif state == "OVERNIGHT":
+            trade_date = (session.get("trade_date")
+                          or session.get("session_date") or "--")
+            line += f"｜隔夜交易中（21:00–04:00，本筆歸屬交易日 {trade_date}）"
+        elif state == "PAUSE":
+            line += "｜維護空窗（20:00–21:00 無交易，下一場 21:00 開）"
         elif state == "EARLY_CLOSE":
             line += "｜早收後（13:00 收市）"
         return line

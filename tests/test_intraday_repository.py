@@ -16,6 +16,7 @@ from fa.data.intraday_repository import (
     save_quotes,
 )
 from fa.market.quotes import MarketQuote
+from fa.market.session import resolve_session, trade_date_for
 
 UTC = dt.timezone.utc
 STAMP = dt.datetime(2026, 11, 27, 14, 30, tzinfo=UTC)
@@ -69,6 +70,35 @@ class IntradayRepositoryTests(unittest.TestCase):
         self.assertEqual(len(only), 1)
         self.assertEqual(only[0].market_timestamp, STAMP)
 
+    def test_235_friday_overnight_quote_is_keyed_by_trade_date(self) -> None:
+        """Friday 2026-12-11 22:00 ET (Saturday 03:00Z) is CLOSED, not a session.
+
+        23/5 has no Friday overnight session — the next one opens Sunday 21:00 —
+        so this instant cannot carry a live quote.  Kept as a defensive
+        assertion: a stray stamp keeps the historical UTC cache key, must NOT
+        roll into the following Monday, and both trade-date authorities must
+        agree even on that garbage input.
+        """
+        path = self._path()
+        stamp = dt.datetime(2026, 12, 12, 3, 0, tzinfo=UTC)
+        session = resolve_session(stamp)
+        self.assertEqual(session.session_state.value, "CLOSED")
+        self.assertEqual(trade_date_for(stamp), session.trade_date)
+        self.assertEqual(trade_date_for(stamp), dt.date(2026, 12, 11))
+        save_quotes(path, (_quote(ts=stamp, session="CLOSED"),), fetched_at=stamp)
+        self.assertEqual(len(load_quotes(path, session_date=dt.date(2026, 12, 12))), 1)
+        self.assertEqual(len(load_quotes(path, session_date=dt.date(2026, 12, 11))), 0)
+        self.assertEqual(len(load_quotes(path, session_date=dt.date(2026, 12, 14))), 0)
+
+    def test_235_gate_keeps_the_historical_utc_cache_key(self) -> None:
+        """Before the gate the key stays the UTC date, so stored rows are not re-dated."""
+        path = self._path()
+        # 2026-11-14T01:30Z is 2026-11-13 20:30 ET: UTC day ≠ exchange day.
+        stamp = dt.datetime(2026, 11, 14, 1, 30, tzinfo=UTC)
+        save_quotes(path, (_quote(ts=stamp),), fetched_at=stamp)
+        self.assertEqual(len(load_quotes(path, session_date=dt.date(2026, 11, 14))), 1)
+        self.assertEqual(len(load_quotes(path, session_date=dt.date(2026, 11, 13))), 0)
+
     def test_the_default_path_is_not_the_research_database(self) -> None:
         text = str(database_path()).replace("\\", "/")
         self.assertNotIn("data/database/fund_analyzer.db", text)
@@ -115,6 +145,9 @@ class IntradayRepositoryTests(unittest.TestCase):
     def test_saving_intraday_quotes_does_not_touch_market_prices(self) -> None:
         db = self.dir / "fund.db"
         repo = Repository(db)
+        # 未關閉的 Repository 會鎖住 fund.db，Windows 上會讓 TemporaryDirectory
+        # 清理時炸 PermissionError（base commit 起就紅，與 23/5 無關）。
+        self.addCleanup(repo.close)
         repo.save_prices("AAPL", [("2026-11-27", 100.0)])
         before = self._price_rows(db)
         self.assertEqual(len(before), 1)

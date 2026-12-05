@@ -120,15 +120,15 @@ class SessionStateTests(unittest.TestCase):
         self.assertTrue(session.is_early_close)
 
     def test_a_year_outside_the_verified_calendar_is_unknown(self):
-        session = resolve_session(utc(2027, 1, 4, 15, 0))
+        session = resolve_session(utc(2028, 1, 4, 15, 0))
         self.assertIs(session.session_state, SessionState.UNKNOWN)
-        self.assertIn("unsupported-year:2027", session.calendar_source)
+        self.assertIn("unsupported-year:2028", session.calendar_source)
         self.assertEqual(session.refresh_interval_seconds, IDLE_REFRESH_SECONDS)
 
     def test_the_calendar_source_names_the_verified_range(self):
         session = resolve_session(utc(2026, 11, 27, 15, 0))
-        self.assertIn("USCalendar(2023-2026)", session.calendar_source)
-        self.assertIn("us_early_closes(2023-2026)", session.calendar_source)
+        self.assertIn("USCalendar(2023-2027)", session.calendar_source)
+        self.assertIn("us_early_closes(2023-2027)", session.calendar_source)
 
 
 class SessionBoundaryTests(unittest.TestCase):
@@ -336,10 +336,10 @@ class CalendarCoverageTests(unittest.TestCase):
         coverage = calendar_coverage_for(dt.date(2026, 11, 27))
         self.assertTrue(coverage.covered)
 
-    def test_a_2027_day_is_not_covered(self):
-        coverage = calendar_coverage_for(dt.date(2027, 1, 4))
+    def test_a_2028_day_is_not_covered(self):
+        coverage = calendar_coverage_for(dt.date(2028, 1, 4))
         self.assertFalse(coverage.covered)
-        self.assertIn(2027, coverage.unsupported_years)
+        self.assertIn(2028, coverage.unsupported_years)
 
 
 class MarketSessionShapeTests(unittest.TestCase):
@@ -371,13 +371,13 @@ class EarlyCloseTableTests(unittest.TestCase):
         self.assertTrue(us_early_closes)
         for day, close_at in us_early_closes.items():
             self.assertEqual(close_at, dt.time(13, 0), day)
-            self.assertIn(day.year, (2023, 2024, 2025, 2026), day)
+            self.assertIn(day.year, (2023, 2024, 2025, 2026, 2027), day)
             self.assertTrue(get_calendar("US").is_trading_day(day), day)
 
-    def test_the_four_years_are_all_present(self):
+    def test_the_verified_years_are_all_present(self):
         years = {day.year for day in us_early_closes}
-        self.assertEqual(years, {2023, 2024, 2025, 2026})
-        self.assertEqual(len(us_early_closes), 11)
+        self.assertEqual(years, {2023, 2024, 2025, 2026, 2027})
+        self.assertEqual(len(us_early_closes), 13)
 
 
 if __name__ == "__main__":  # pragma: no cover - manual runs

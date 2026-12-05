@@ -27,7 +27,11 @@ from datetime import date, time
 from types import MappingProxyType
 from typing import Mapping
 
-from fa.market.session import us_early_closes
+from fa.market.session import (
+    OVERNIGHT_START,
+    PRE_MARKET_START,
+    us_early_closes,
+)
 
 PROFILE_VERSION = "M6"
 
@@ -47,6 +51,10 @@ class MarketProfile:
     session_windows: tuple[tuple[time, time], ...]
     pre_market: tuple[time, time] | None = None
     post_market: tuple[time, time] | None = None
+    #: 23/5 隔夜 session 的壁鐘區間（跨午夜：21:00 -> 04:00）。None = 該市場沒有隔夜交易。
+    overnight: tuple[time, time] | None = None
+    #: 隔夜 session 的生效日（含當日 21:00 ET 開的第一個 session）。
+    overnight_from: date | None = None
     early_closes: Mapping[date, time] = field(default_factory=dict)
     status: str = STATUS_LIVE
     provider_markets: tuple[str, ...] = ()
@@ -56,6 +64,11 @@ class MarketProfile:
     def has_lunch_break(self) -> bool:
         """True when the trading day is split into two regular windows."""
         return len(self.session_windows) > 1
+
+    @property
+    def has_overnight(self) -> bool:
+        """True when the market trades an overnight session (23/5)."""
+        return self.overnight is not None
 
     @property
     def regular_open(self) -> time:
@@ -82,10 +95,12 @@ MARKET_PROFILES: dict[str, MarketProfile] = {
         session_windows=((time(9, 30), time(16, 0)),),
         pre_market=(time(4, 0), time(9, 30)),
         post_market=(time(16, 0), time(20, 0)),
+        overnight=(OVERNIGHT_START, PRE_MARKET_START),
+        overnight_from=date(2026, 12, 6),
         early_closes=MappingProxyType(dict(us_early_closes)),
         status=STATUS_LIVE,
         provider_markets=("US",),
-        note="M1 行為基準；早收日 13:00（us_early_closes）",
+        note="M1 行為基準；早收日 13:00（us_early_closes）；2026-12-06 起 23/5 隔夜 21:00-04:00，20:00-21:00 維護空窗",
     ),
     "HK": MarketProfile(
         market="HK",

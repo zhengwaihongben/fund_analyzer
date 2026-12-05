@@ -23,6 +23,11 @@ FRESHNESS_THRESHOLDS: dict[str, int] = {
     "REGULAR_SESSION": 120,
     "EARLY_CLOSE": 300,
     "POST_MARKET": 300,
+    # 23/5: the overnight session trades continuously, so a quote ages on the
+    # same fifteen-minute scale as the pre-market.  The 20:00-21:00 industry
+    # pause trades nothing and is as cold as a closed market.
+    "OVERNIGHT": 900,
+    "PAUSE": 86400,
     "CLOSED": 86400,
     "HOLIDAY": 86400,
     "UNKNOWN": 900,
@@ -30,8 +35,10 @@ FRESHNESS_THRESHOLDS: dict[str, int] = {
 #: Warn when the snapshot spans more than fifteen minutes of quotes.
 QUOTE_SPREAD_WARNING_SECONDS = 900
 
-#: Session states whose quotes are never "live" (D3/D7).
-LAST_KNOWN_STATES = frozenset({"CLOSED", "HOLIDAY", "UNKNOWN"})
+#: Session states whose quotes are never "live" (D3/D7).  The overnight session
+#: is deliberately absent (its book is live); the maintenance pause is a real
+#: no-trading window, so its quotes stay "last known" like a closed market.
+LAST_KNOWN_STATES = frozenset({"CLOSED", "HOLIDAY", "UNKNOWN", "PAUSE"})
 
 #: Monitor-M3 (M3-03, ruling M3-Q3): FX freshness is independent of the equity
 #: session.  A 5-minute FX bar is fresh for 15 minutes and stale after 2 hours;
@@ -220,6 +227,33 @@ def reference_price(session: MarketSession, *, calendar=None) -> ReferencePrice:
     if state in (SessionState.EARLY_CLOSE, SessionState.POST_MARKET):
         # A1: after 13:00 on a half day the reference is that same day's
         # regular close (13:00), just like the 16:00 close on a normal day.
+        return ReferencePrice(
+            session_date=day,
+            price_date=day,
+            reference_type="today_regular_close",
+            is_last_known=False,
+        )
+    if state is SessionState.OVERNIGHT:
+        # 23/5: the 21:00-24:00 book is labelled with the *next* trade date and
+        # its reference is the 16:00 close that has just printed.  The
+        # after-midnight tail still measures against the previous close, and a
+        # Sunday/holiday evening has no same-day close to use.
+        if session.trade_date > day and calendar.is_trading_day(day):
+            return ReferencePrice(
+                session_date=day,
+                price_date=day,
+                reference_type="today_regular_close",
+                is_last_known=False,
+            )
+        return ReferencePrice(
+            session_date=day,
+            price_date=calendar.previous_trading_day(day),
+            reference_type="previous_regular_close",
+            is_last_known=False,
+        )
+    if state is SessionState.PAUSE:
+        # 20:00-21:00 on a trading day: the 16:00 close has printed and is the
+        # last authoritative price; nothing trades until 21:00.
         return ReferencePrice(
             session_date=day,
             price_date=day,

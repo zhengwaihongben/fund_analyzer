@@ -176,6 +176,33 @@ class PriceProviderTests(unittest.TestCase):
         stamp = datetime(2026, 11, 16, 23, 30, tzinfo=UTC)
         self.assertEqual(bar_trading_date(stamp, "Not/AZone"), date(2026, 11, 16))
 
+    def test_235_overnight_stamp_belongs_to_the_next_trade_date(self) -> None:
+        # 2026-12-07T02:00Z is the first 23/5 overnight open: 2026-12-06 21:00 ET.
+        stamp = datetime(2026, 12, 7, 2, 0, tzinfo=UTC)
+        self.assertEqual(bar_trading_date(stamp, "America/New_York"), date(2026, 12, 7))
+
+    def test_235_friday_overnight_stamp_does_not_roll_to_monday(self) -> None:
+        # Friday 2026-12-11 21:00 ET = Saturday 02:00Z.  Under 23/5 the venue is
+        # CLOSED there (the next session opens Sunday 21:00), so a stray stamp
+        # keeps its own exchange day instead of rolling into next week.
+        stamp = datetime(2026, 12, 12, 2, 0, tzinfo=UTC)
+        self.assertEqual(bar_trading_date(stamp, "America/New_York"), date(2026, 12, 11))
+
+    def test_235_rule_is_gated_so_history_keeps_its_date(self) -> None:
+        # Thursday 2026-12-03 21:00 ET — same wall clock, before the gate.
+        stamp = datetime(2026, 12, 4, 2, 0, tzinfo=UTC)
+        self.assertEqual(bar_trading_date(stamp, "America/New_York"), date(2026, 12, 3))
+
+    def test_235_overnight_tail_keeps_its_own_date(self) -> None:
+        # 2026-12-08 00:00 ET is the tail of the session opened on 12-07 at 21:00.
+        stamp = datetime(2026, 12, 8, 5, 0, tzinfo=UTC)
+        self.assertEqual(bar_trading_date(stamp, "America/New_York"), date(2026, 12, 8))
+
+    def test_235_rule_does_not_apply_to_a_venue_east_of_utc(self) -> None:
+        # Tokyo keeps its own calendar day even inside a US overnight instant.
+        stamp = datetime(2026, 12, 12, 2, 0, tzinfo=UTC)
+        self.assertEqual(bar_trading_date(stamp, "Asia/Tokyo"), date(2026, 12, 12))
+
     def test_parse_bars_keeps_stamps_filters_window_and_counts_drops(self) -> None:
         payload = {
             "meta": {
@@ -870,6 +897,60 @@ class PriceProviderAttributionTests(PriceTestCase):
         self.assertEqual(outcome.providers, {"LLY": "yahoo"})
         self.assertEqual(outcome.fallback,
                          {"LLY": "symbol-fallback:LLY->LLY.US"})
+
+
+class UsTimezoneAliasTests(unittest.TestCase):
+    """Vendor timezone aliases must not bypass the 23/5 trade-date rule.
+
+    ``EST``/``EDT`` are mapped to ``America/New_York`` on purpose.  In the Yahoo
+    ``meta.exchangeTimezoneName`` context those strings name the US venue and its
+    session calendar, not a fixed offset: ``ZoneInfo("EST")`` would otherwise
+    load as a constant -05:00 zone (so 21:00 ET silently stayed on the same
+    calendar day) and ``ZoneInfo("EDT")`` would raise and fall back to UTC.
+    """
+
+    #: 2026-12-07T02:00Z is the first 23/5 overnight open: 2026-12-06 21:00 ET.
+    OVERNIGHT_STAMP = datetime(2026, 12, 7, 2, 0, tzinfo=UTC)
+
+    #: Same wall clock the day before the gate: 2026-12-03 21:00 ET.
+    PRE_GATE_STAMP = datetime(2026, 12, 4, 2, 0, tzinfo=UTC)
+
+    def test_every_us_alias_applies_the_235_rule_identically(self) -> None:
+        for zone_name in ("America/New_York", "US/Eastern", "EST", "EDT", "America/Detroit"):
+            with self.subTest(zone=zone_name):
+                self.assertEqual(
+                    bar_trading_date(self.OVERNIGHT_STAMP, zone_name),
+                    date(2026, 12, 7),
+                )
+
+    def test_est_alias_is_not_left_as_a_fixed_minus_five_offset(self) -> None:
+        # A raw ZoneInfo("EST") would answer 2026-12-06 here; the alias must not.
+        self.assertEqual(bar_trading_date(self.OVERNIGHT_STAMP, "EST"), date(2026, 12, 7))
+
+    def test_edt_alias_keeps_pre_gate_history_bit_identical(self) -> None:
+        # Before the gate the answer is the ET calendar day (12-03), not the UTC
+        # date (12-04) that the old ZoneInfoNotFoundError fallback produced.
+        self.assertEqual(bar_trading_date(self.PRE_GATE_STAMP, "EDT"), date(2026, 12, 3))
+
+    def test_us_aliases_do_not_emit_a_degradation_warning(self) -> None:
+        with self.assertNoLogs("fa.data.price_provider", level="WARNING"):
+            bar_trading_date(self.OVERNIGHT_STAMP, "EDT")
+
+    def test_unknown_timezone_falls_back_to_utc_and_warns(self) -> None:
+        stamp = datetime(2026, 11, 16, 23, 30, tzinfo=UTC)
+        with self.assertLogs("fa.data.price_provider", level="WARNING") as captured:
+            resolved = bar_trading_date(stamp, "Not/AZone")
+        self.assertEqual(resolved, date(2026, 11, 16))
+        self.assertTrue(any("未知交易所時區" in line for line in captured.output))
+
+    def test_non_us_venues_keep_their_local_calendar_date(self) -> None:
+        stamp = datetime(2026, 11, 16, 23, 30, tzinfo=UTC)
+        self.assertEqual(bar_trading_date(stamp, "Europe/London"), date(2026, 11, 16))
+        self.assertEqual(bar_trading_date(stamp, "Asia/Shanghai"), date(2026, 11, 17))
+        # Even inside a US overnight instant a non-US venue keeps its own day.
+        late = datetime(2026, 12, 12, 2, 0, tzinfo=UTC)
+        self.assertEqual(bar_trading_date(late, "Europe/London"), date(2026, 12, 12))
+        self.assertEqual(bar_trading_date(late, "Asia/Shanghai"), date(2026, 12, 12))
 
 
 if __name__ == "__main__":

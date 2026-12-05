@@ -235,8 +235,8 @@ class PayloadTests(_MonitorCase):
         self.assertEqual(data["holdings"][0]["reference_date"], dt.date(2026, 11, 27))
 
     def test_a_calendar_year_outside_the_table_is_flagged(self):
-        now = utc(2027, 1, 4, 15, 0)
-        self.bars = [_bar("NVDA", end=utc(2027, 1, 4, 14, 59), close=110.0)]
+        now = utc(2028, 1, 4, 15, 0)
+        self.bars = [_bar("NVDA", end=utc(2028, 1, 4, 14, 59), close=110.0)]
         self.closes = {"NVDA": (dt.date(2026, 12, 31), 100.0)}
         data = self.build(now)
         self.assertEqual(data["session"]["session_state"], "UNKNOWN")

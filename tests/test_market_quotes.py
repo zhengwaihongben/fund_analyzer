@@ -129,11 +129,11 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(result.quality_status, "last_known")
 
     def test_an_unknown_calendar_year_is_last_known(self):
-        session = self._session(2027, 1, 4, 15, 0)
+        session = self._session(2028, 1, 4, 15, 0)
         result = classify_quote(
-            quote(market_timestamp=utc(2027, 1, 4, 14, 59)),
+            quote(market_timestamp=utc(2028, 1, 4, 14, 59)),
             session=session,
-            now=utc(2027, 1, 4, 15, 0),
+            now=utc(2028, 1, 4, 15, 0),
         )
         self.assertEqual(result.quality_status, "last_known")
 
@@ -222,7 +222,7 @@ class ReferencePriceTests(unittest.TestCase):
         self.assertTrue(reference.is_last_known)
 
     def test_an_unknown_calendar_year_degrades_to_last_completed_close(self):
-        reference = reference_price(resolve_session(utc(2027, 1, 4, 15, 0)))
+        reference = reference_price(resolve_session(utc(2028, 1, 4, 15, 0)))
         self.assertEqual(reference.reference_type, "last_completed_close")
         self.assertTrue(reference.is_last_known)
 
