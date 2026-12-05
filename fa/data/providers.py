@@ -18,6 +18,12 @@ KIND_FX = "fx"
 KIND_INTRADAY = "intraday"
 KINDS = (KIND_PRICE, KIND_FX, KIND_INTRADAY)
 
+#: 23/5: sessions the intraday feed explicitly cannot serve.  Declared here as a
+#: named gap (not merely left out of ``session_states``) so callers and the GUI
+#: can tell "the provider cannot deliver this session" apart from "no quotes
+#: happened to arrive".
+INTRADAY_UNSUPPORTED_SESSIONS: frozenset[str] = frozenset({"OVERNIGHT"})
+
 
 class UnsupportedProvider(RuntimeError):
     """Raised when a caller asks for a capability no provider declares."""
@@ -110,7 +116,8 @@ PROVIDER_CAPABILITIES: tuple[ProviderCapability, ...] = (
         has_timestamp=True,
         has_bid_ask=False,
         rate_limit_per_minute=60,
-        notes="yfinance 1m 含盤前盤後（prepost=True），僅近 5 個交易日",
+        notes="yfinance 1m 含盤前盤後（prepost=True），僅近 5 個交易日；"
+              "23/5 隔夜段（21:00–04:00 ET）未支援（見 INTRADAY_UNSUPPORTED_SESSIONS）",
     ),
 )
 
@@ -210,9 +217,24 @@ def market_support(market: str, *, provider: str = "yahoo",
     return payload
 
 
+def unsupported_sessions(provider: str, kind: str) -> frozenset[str]:
+    """Sessions ``provider`` explicitly cannot deliver for ``kind``.
+
+    Distinct from "not declared": an unsupported session is a *known gap*.
+    Callers report it as such instead of asking the vendor and presenting the
+    empty answer as a normal empty result.
+    """
+    if capabilities(provider, kind) is None:
+        return frozenset()
+    if kind != KIND_INTRADAY:
+        return frozenset()
+    return INTRADAY_UNSUPPORTED_SESSIONS
+
+
 __all__ = [
+    "INTRADAY_UNSUPPORTED_SESSIONS",
     "KIND_FX", "KIND_INTRADAY", "KIND_PRICE", "KINDS",
     "PROVIDER_CAPABILITIES", "ProviderCapability", "UnsupportedProvider",
     "capabilities", "market_support", "price_asset_types", "providers_for",
-    "require_capability", "source_priority",
+    "require_capability", "source_priority", "unsupported_sessions",
 ]

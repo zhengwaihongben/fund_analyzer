@@ -48,7 +48,11 @@ from fa.data.fx import fetch_fx_rates, fx_series_map
 from fa.data.fx_pipeline import FxRequest, update_fx
 from fa.data.nav import fetch_nav, load_nav_csv
 from fa.data.qdii_holdings import fetch_qdii_holdings, select_point_in_time
-from fa.data.qdii_market import fetch_holding_prices
+from fa.data.qdii_market import (
+    fetch_holding_prices,
+    us_bar_final_at,
+    us_bar_is_final,
+)
 from fa.data.provider_health import provider_health
 from fa.models.asset import AssetType
 from fa.models.asset_policy import policy_for
@@ -65,7 +69,11 @@ from fa.models.estimation import (
 )
 from fa.models.market_data import FxSeries
 from fa.utils.calendar import to_date
-from fa.utils.calendars import calendar_for, calendar_is_fallback
+from fa.utils.calendars import (
+    calendar_for,
+    calendar_is_fallback,
+    normalise_exchange,
+)
 from fa.utils.data_quality import assess_quality  # 舊呼叫端相容層；估算路徑已改走 assess_qdii_quality（D3-05）
 from fa.utils.logging_setup import get_logger
 
@@ -280,6 +288,7 @@ def estimate_qdii_nav(fund_code: str, save_dir: Path, cfg: dict | None = None,
             log.warning("無法解析估算時間 %r，改用現在時間", as_of)
             as_of = None
     computed_at = (as_of or datetime.now()).isoformat(timespec="seconds")
+    moment = _pit_moment(as_of)
 
     nav_df = load_nav_frame(fund_code, save_dir)
     if nav_df.empty:
@@ -355,8 +364,26 @@ def estimate_qdii_nav(fund_code: str, save_dir: Path, cfg: dict | None = None,
     refresh_report: dict = {}
     price_series, price_hits = _market_data(
         tickers, look_start, target_date, repository,
-        refresh=refresh, report=refresh_report,
+        now=moment, refresh=refresh, report=refresh_report,
     )
+
+    # 決策 A（23/5）：目標交易日還沒收盤，就沒有「收盤價」可用。隔夜價是信號層
+    # 的數字，不進入淨值計算；此時直接返回 awaiting-close，estimation_runs /
+    # estimation_results 零寫入（write 只發生在本函式末端）。
+    if _us_session_exposed(price_series) and not us_bar_is_final(target_date,
+                                                                 now=moment):
+        final_at = us_bar_final_at(target_date)
+        return _empty_record(
+            fund_code, computed_at, "awaiting-close",
+            f"美股 {target_date} 尚未定稿（{final_at.isoformat()} 之後才有收盤價），"
+            "暫不估算：隔夜價屬信號層，不進入淨值計算",
+            **{k: dates.get(k) for k in ("trade_date", "target_nav_date",
+                                         "base_nav_date", "timezone", "cutoff",
+                                         "as_of_beijing")},
+            base_nav=base_nav,
+            bar_final_at=final_at.isoformat(),
+            nav_lag_days=dates.get("nav_lag_days"),
+        )
 
     assets = build_assets(holdings, price_hits)
 
@@ -636,6 +663,7 @@ def _market_data(tickers: list[str], start: date, end: date, repository=None, *,
     series_map: dict = {}
     hits: dict = {}
     missing: list[str] = []
+    legacy_untimed: list[str] = []
     triggers: list = []
     sessions: dict[str, date | None] = {}
     for ticker in tickers:
@@ -651,10 +679,15 @@ def _market_data(tickers: list[str], start: date, end: date, repository=None, *,
         }
         series_map[ticker] = cached
         if not _has_timestamps(cached):
-            # Legacy rows carry no publication evidence; refreshing them would
-            # invent an availability instant (spec §7.2, ruling H3-03 step 2).
+            # Legacy rows carry no publication evidence (written before H3).
+            # They used to be skipped outright, so the dirty row survived every
+            # later estimate and could never be repaired.  A live estimate now
+            # re-fetches it, and the saved series gets a ``fetched_at`` stamp
+            # (:func:`_stamp_fetched_at`) so the gate can judge it next time.
             hits[ticker] = dict(base_hit, source="database", status="untimed",
                                 reason="no-availability-evidence")
+            if enabled:
+                legacy_untimed.append(ticker)
             continue
         if not enabled:
             hits[ticker] = dict(base_hit, source="database", status="database")
@@ -707,8 +740,11 @@ def _market_data(tickers: list[str], start: date, end: date, repository=None, *,
         series_map[ticker] = reread
         hits[ticker].update({"status": "refreshed", "source": "refreshed"})
 
+    missing.extend(legacy_untimed)
+    report["untimed_refetched"] = list(legacy_untimed)
     if missing:
-        fetched = fetch_holding_prices(missing, start=start, end=end) or {}
+        fetched = fetch_holding_prices(missing, start=start, end=end,
+                                       now=moment) or {}
         for ticker, hit in fetched.items():
             frame = (hit or {}).get("prices")
             if frame is None or getattr(frame, "empty", True):
@@ -720,6 +756,10 @@ def _market_data(tickers: list[str], start: date, end: date, repository=None, *,
                 currency=normalise_currency((hit or {}).get("currency")),
                 source="yahoo",
             )
+            _trim_series(series, end)
+            if not series.points:
+                continue
+            _stamp_fetched_at(series, moment)
             series_map[ticker] = series
             hits[ticker] = {
                 "market": series.market,
@@ -757,6 +797,53 @@ def _has_timestamps(series) -> bool:
         getattr(last, name, None) is not None
         for name in ("market_timestamp", "available_at", "fetched_at")
     )
+
+
+def _trim_series(series, end: date) -> None:
+    """Drop bars beyond the window the caller asked for.
+
+    Yahoo's ``period2`` is exclusive, but we still filter locally: a provider
+    that ignores the request window must never get a future bar persisted (a
+    bar dated after the estimate target is by definition not published yet).
+    """
+    points = getattr(series, "points", None) or []
+    kept = [point for point in points if point.price_date <= end]
+    dropped = len(points) - len(kept)
+    if dropped:
+        log.info("[prices] 丟棄 %d 筆超出估值窗口（> %s）的行情", dropped, end)
+        series.points[:] = kept
+
+
+def _stamp_fetched_at(series, moment: datetime) -> None:
+    """Record when the bars were learned.
+
+    A series stored without any publication evidence is "untimed": the gate
+    cannot judge its freshness, so it used to be skipped forever.  ``fetched_at``
+    is evidence we genuinely have (we just downloaded it), so it is stamped and
+    persisted together with the series.
+    """
+    for point in getattr(series, "points", None) or []:
+        if point.fetched_at is None:
+            point.fetched_at = moment
+
+
+def _us_session_exposed(price_series) -> bool:
+    """True when any holding is quoted on a US venue.
+
+    A venue we cannot classify defaults to US: QDII holdings are overwhelmingly
+    US-listed, and waiting for the US cross is the conservative failure -- an
+    unsettled bar must never be used, while a settled one merely arrives later.
+    """
+    for series in (price_series or {}).values():
+        market = normalise_exchange(getattr(series, "market", ""))
+        if market:
+            if market == "US":
+                return True
+            continue
+        ticker = str(getattr(series, "ticker", "") or "")
+        if ticker and "." not in ticker and not ticker.isdigit():
+            return True
+    return False
 
 
 def _assess_series(ticker: str, series, moment: datetime):

@@ -18,16 +18,75 @@ other callers.
 """
 from __future__ import annotations
 
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Iterable
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
 
-from fa.config import REQUEST_TIMEOUT
+from fa.config import PRICE_AVAILABILITY_LAG_MINUTES, REQUEST_TIMEOUT
+from fa.market.session import (
+    OVERNIGHT_EFFECTIVE_FROM,
+    REGULAR_CLOSE,
+    trade_date_for,
+    us_early_closes,
+)
+from fa.utils.calendar import to_date
 from fa.utils.logging_setup import get_logger
 
 
 log = get_logger(__name__)
+
+#: The official US close really is a *moment*: the 16:00 ET Closing Cross sets
+#: the price the fund's NAV is struck on.  A daily bar is therefore only final
+#: ``PRICE_AVAILABILITY_LAG_MINUTES`` after that moment -- 23/5 adds an overnight
+#: session on top, it does not move the cross.
+_US_CLOSE_TIMEZONE = ZoneInfo("America/New_York")
+
+#: Fallback alias set, used only when :mod:`fa.data.price_provider` cannot be
+#: imported (it imports this module, so the shared table must be read lazily).
+_US_SESSION_ZONES_FALLBACK = frozenset({
+    "america/new_york", "us/eastern", "america/detroit", "est", "edt",
+})
+
+
+def us_bar_final_at(trade_date) -> datetime:
+    """Instant (UTC) at which a US session's daily bar stops changing."""
+    day = to_date(trade_date)
+    wall = us_early_closes.get(day, REGULAR_CLOSE)
+    close_at = datetime.combine(day, wall, tzinfo=_US_CLOSE_TIMEZONE)
+    return close_at.astimezone(timezone.utc) + timedelta(
+        minutes=PRICE_AVAILABILITY_LAG_MINUTES)
+
+
+def us_bar_is_final(trade_date, *, now: datetime | None = None) -> bool:
+    """True when ``trade_date``'s US daily bar is settled as of ``now``.
+
+    Before the cross (and during the overnight session that belongs to the next
+    trade date) the bar is a *live* number, so it may be shown as a signal but
+    must never be used as a closing price.
+    """
+    moment = now if now is not None else datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment >= us_bar_final_at(trade_date)
+
+
+def is_us_session_zone(exchange_timezone: str | None) -> bool:
+    """True when a Yahoo ``exchangeTimezoneName`` names a US session clock.
+
+    The alias table is the one :func:`fa.data.price_provider.bar_trading_date`
+    uses, read lazily because that module imports this one.
+    """
+    key = str(exchange_timezone or "").strip()
+    if not key:
+        return False
+    try:  # pragma: no cover - the import path is exercised, the fallback is not
+        from fa.data.price_provider import _US_SESSION_ALIASES
+    except Exception:  # noqa: BLE001 - 循環匯入時退回本模組的副本
+        return key.lower() in _US_SESSION_ZONES_FALLBACK
+    return key in _US_SESSION_ALIASES
 
 CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
 
@@ -94,8 +153,21 @@ def candidate_symbols(code: str) -> list[str]:
     return out
 
 
-def _frame_from_chart(result: dict) -> pd.DataFrame | None:
-    """Turn one ``chart.result[0]`` payload into a Date/Close/AdjClose frame."""
+def _frame_from_chart(result: dict, *, exchange_timezone: str | None = None,
+                      end=None, now: datetime | None = None) -> pd.DataFrame | None:
+    """Turn one ``chart.result[0]`` payload into a Date/Close/AdjClose frame.
+
+    ``Date`` is the **trade date**, never the vendor's UTC calendar date: the
+    21:00-24:00 ET window belongs to the next US session, and
+    :func:`fa.market.session.trade_date_for` is the only authority for that
+    mapping.  Two consequences are deliberate:
+
+    * a bar for a US session that has not closed yet is dropped -- an overnight
+      quote is a signal, not a settled close;
+    * ``end`` trims what the vendor sent back (the request pads by one day so a
+      late-timestamped bar is not silently cut off), so a caller can never
+      persist a ``price_date`` beyond the window it asked for.
+    """
     timestamps = result.get("timestamp") or []
     if not timestamps:
         return None
@@ -103,13 +175,35 @@ def _frame_from_chart(result: dict) -> pd.DataFrame | None:
     closes = quote.get("close") or []
     adj = (result.get("indicators", {}).get("adjclose") or [{}])[0].get("adjclose")
 
-    frame = pd.DataFrame({
-        "Date": pd.DatetimeIndex(pd.to_datetime(timestamps, unit="s", utc=True))
-                  .tz_convert("UTC").tz_localize(None).normalize(),
-        "Close": closes if len(closes) == len(timestamps) else [None] * len(timestamps),
-        "AdjClose": adj if adj is not None and len(adj) == len(timestamps)
-        else [None] * len(timestamps),
-    })
+    us_session = is_us_session_zone(exchange_timezone)
+    moment = now if now is not None else datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    end_day = to_date(end) if end is not None else None
+
+    rows: list[dict] = []
+    for index, seconds in enumerate(timestamps):
+        if seconds is None:
+            continue
+        stamp = datetime.fromtimestamp(int(seconds), tz=timezone.utc)
+        if us_session and stamp >= OVERNIGHT_EFFECTIVE_FROM:
+            day = trade_date_for(stamp)
+        else:
+            # 23/5 之前（以及非美股市場）維持原本的 UTC 日曆日，逐位元不變。
+            day = stamp.date()
+        if end_day is not None and day > end_day:
+            continue
+        if us_session and not us_bar_is_final(day, now=moment):
+            continue
+        rows.append({
+            "Date": pd.Timestamp(day),
+            "Close": closes[index] if index < len(closes) else None,
+            "AdjClose": adj[index] if adj is not None and index < len(adj) else None,
+        })
+
+    frame = pd.DataFrame(rows, columns=["Date", "Close", "AdjClose"])
+    if frame.empty:
+        return None
     frame["Close"] = pd.to_numeric(frame["Close"], errors="coerce")
     frame["AdjClose"] = pd.to_numeric(frame["AdjClose"], errors="coerce")
     frame["Price"] = frame["AdjClose"].fillna(frame["Close"])
@@ -120,7 +214,8 @@ def _frame_from_chart(result: dict) -> pd.DataFrame | None:
 
 
 def fetch_yahoo_chart(symbol: str, range_: str = "1mo",
-                      interval: str = "1d", start=None, end=None) -> dict | None:
+                      interval: str = "1d", start=None, end=None,
+                      now: datetime | None = None) -> dict | None:
     """Download one symbol's daily history; ``None`` when unavailable.
 
     ``start``/``end`` (dates) fetch an explicit window instead of a trailing
@@ -158,23 +253,26 @@ def fetch_yahoo_chart(symbol: str, range_: str = "1mo",
         return None
 
     result = results[0]
-    frame = _frame_from_chart(result)
+    meta = result.get("meta") or {}
+    exchange_timezone = meta.get("exchangeTimezoneName")
+    frame = _frame_from_chart(result, exchange_timezone=exchange_timezone,
+                              end=end, now=now)
     if frame is None:
         return None
 
-    meta = result.get("meta") or {}
     currency_raw = meta.get("currency")
     return {
         "symbol": meta.get("symbol") or symbol,
         "currency_raw": currency_raw,
         "currency": normalise_currency(currency_raw, meta.get("symbol") or symbol),
         "exchange": meta.get("exchangeName"),
+        "exchange_timezone": exchange_timezone,
         "prices": frame,
     }
 
 
 def fetch_holding_price(code: str, range_: str = "1mo", start=None,
-                        end=None) -> dict:
+                        end=None, now: datetime | None = None) -> dict:
     """Resolve and download one holding's price history.
 
     Returns ``{"status": "ok"|"missing", "symbol", "currency", "prices",
@@ -184,7 +282,8 @@ def fetch_holding_price(code: str, range_: str = "1mo", start=None,
     tried: list[str] = []
     for symbol in candidate_symbols(code):
         tried.append(symbol)
-        hit = fetch_yahoo_chart(symbol, range_=range_, start=start, end=end)
+        hit = fetch_yahoo_chart(symbol, range_=range_, start=start, end=end,
+                                now=now)
         if hit is not None:
             return {"status": "ok", **hit, "tried": tried, "error": None}
     return {
@@ -200,12 +299,13 @@ def fetch_holding_price(code: str, range_: str = "1mo", start=None,
 
 
 def fetch_holding_prices(codes: Iterable[str], range_: str = "1mo", start=None,
-                         end=None) -> dict:
+                         end=None, now: datetime | None = None) -> dict:
     """Download several holdings; keys are the original holding codes."""
     out: dict[str, dict] = {}
     for code in codes:
         key = str(code or "").strip()
         if not key or key in out:
             continue
-        out[key] = fetch_holding_price(key, range_=range_, start=start, end=end)
+        out[key] = fetch_holding_price(key, range_=range_, start=start, end=end,
+                                       now=now)
     return out

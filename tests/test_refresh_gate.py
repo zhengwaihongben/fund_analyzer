@@ -155,5 +155,29 @@ class ExpectedSessionTests(unittest.TestCase):
             gate.expected_session_for("US", "daily_price", now=dt.datetime(2026, 12, 1, 2, 0))
 
 
+class OvernightExpectedSessionTests(unittest.TestCase):
+    """23/5：隔夜/維護段不得把正在跑的交易日當成已公布。"""
+
+    def test_running_overnight_session_keeps_the_previous_one(self):
+        pause = dt.datetime(2026, 12, 8, 1, 0, tzinfo=dt.timezone.utc)       # ET 20:00
+        overnight = dt.datetime(2026, 12, 8, 2, 0, tzinfo=dt.timezone.utc)   # ET 21:00
+        for now in (pause, overnight):
+            self.assertEqual(
+                gate.expected_session_for("US", "daily_price", now=now),
+                dt.date(2026, 12, 7))
+        # 12-08 21:15Z(16:00 ET + 15 分延遲)之後才輪到 12-08
+        after_close = dt.datetime(2026, 12, 8, 21, 15, tzinfo=dt.timezone.utc)
+        self.assertEqual(
+            gate.expected_session_for("US", "daily_price", now=after_close),
+            dt.date(2026, 12, 8))
+
+    def test_before_the_gate_the_answer_is_unchanged(self):
+        # 2026-12-04（週五）21:00 ET = 12-05 02:00Z：閘門未生效，仍取 12-04
+        now = dt.datetime(2026, 12, 5, 2, 0, tzinfo=dt.timezone.utc)
+        self.assertEqual(
+            gate.expected_session_for("US", "daily_price", now=now),
+            dt.date(2026, 12, 4))
+
+
 if __name__ == "__main__":
     unittest.main()

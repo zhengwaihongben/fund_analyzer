@@ -34,6 +34,7 @@ from fa.data.extended_hours_provider import (
     fetch_daily_closes,
     provider_status,
 )
+from fa.data.providers import KIND_INTRADAY, unsupported_sessions
 from fa.data.fx_quote import (
     FX_MISSING_STATUSES,
     FX_STATUS_OK,
@@ -297,6 +298,9 @@ def _empty_payload(fund_code: str, session: MarketSession, now: datetime, *,
         # session (the overnight book) — the empty quotes are expected there,
         # not a provider failure.
         "session_quotes_supported": True,
+        # 23/5: named capability gaps for this session (see fa.data.providers);
+        # empty when the provider declares the session.
+        "session_quotes_gap": [],
         "yesterday_official_return": yesterday,
         "estimate_return": None,
         "covered_average_return": None,
@@ -488,6 +492,8 @@ def build_market_monitor(
     else:
         declared_states = frozenset(
             getattr(capability, "session_states", ()) or ())
+        gap = sorted(unsupported_sessions(
+            getattr(provider, "name", PROVIDER_NAME), KIND_INTRADAY))
         intraday = IntradayFetch(
             provider=getattr(provider, "name", PROVIDER_NAME),
             ok=False,
@@ -496,9 +502,11 @@ def build_market_monitor(
             fetched_at=now,
             error_kind="session-not-supported",
         )
+        result["session_quotes_gap"] = gap
         result["messages"].append(
             f"{session_state} 時段：盤中報價 provider 未宣告支援"
-            f"（宣告：{', '.join(sorted(declared_states)) or '無'}）；"
+            f"（宣告：{', '.join(sorted(declared_states)) or '無'}；"
+            f"明確缺項：{', '.join(gap) or '無'}）；"
             "本輪沒有盤中報價，覆蓋率 0 屬預期，NAV 錨點仍是 16:00 收盤競價"
         )
         log.warning(

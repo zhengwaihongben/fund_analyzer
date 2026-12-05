@@ -128,6 +128,16 @@ class PostMarketWindowM1Tests(unittest.TestCase):
         self.assertIn("provider", text)
         self.assertIn("日曆：2023–2026", text)
 
+    def test_an_overnight_session_without_provider_support_says_so(self):
+        payload = _payload(state="OVERNIGHT")
+        payload["session"]["trade_date"] = "2026-12-07"
+        payload["session_quotes_supported"] = False
+        self.window._update_ui(payload)
+        text = self.window.lbl_session.cget("text")
+        self.assertIn("隔夜交易中（21:00–04:00", text)
+        self.assertIn("行情來源不提供隔夜資料", text)
+        self.assertIn("NAV 錨點仍是 16:00 收盤競價", text)
+
     def test_a_closed_session_is_labelled_last_known(self):
         self.window._update_ui(_payload(state="CLOSED", refresh=300))
         text = self.window.lbl_session.cget("text")

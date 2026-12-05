@@ -371,5 +371,47 @@ class PayloadTests(_MonitorCase):
             self.assertIn(key, data, "M5 must not shrink the M1-M4 payload")
 
 
+class OvernightCapabilityGateTests(_MonitorCase):
+    """23/5: the overnight book is a declared provider gap, not an empty result."""
+
+    def test_the_overnight_session_is_never_fetched_and_says_so(self):
+        now = utc(2026, 12, 7, 2, 0)  # 2026-12-06 21:00 ET: overnight opens
+        calls = []
+
+        class _RecordingProvider(_FakeProvider):
+            def fetch(self, request):
+                calls.append(request.session_state)
+                return super().fetch(request)
+
+        with mock.patch.object(market_monitor, "get_intraday_provider",
+                               side_effect=lambda: _RecordingProvider([])):
+            data = self.build(now)
+        self.assertEqual(data["session"]["session_state"], "OVERNIGHT")
+        self.assertIs(data["session_quotes_supported"], False)
+        self.assertEqual(data["session_quotes_gap"], ["OVERNIGHT"])
+        self.assertEqual(calls, [])
+        self.assertIs(data["provider"]["unavailable"], True)
+        self.assertEqual(data["provider"]["unavailable_reason"],
+                         "session-not-supported:OVERNIGHT")
+        self.assertTrue(any("OVERNIGHT" in message for message in data["messages"]))
+
+    def test_the_gate_does_not_exist_before_2026_12_06(self):
+        now = utc(2025, 6, 10, 1, 30)  # 2025-06-09 21:30 ET: still CLOSED then
+        calls = []
+
+        class _RecordingProvider(_FakeProvider):
+            def fetch(self, request):
+                calls.append(request.session_state)
+                return super().fetch(request)
+
+        with mock.patch.object(market_monitor, "get_intraday_provider",
+                               side_effect=lambda: _RecordingProvider([])):
+            data = self.build(now)
+        self.assertEqual(data["session"]["session_state"], "CLOSED")
+        self.assertTrue(data["session_quotes_supported"])
+        self.assertEqual(data["session_quotes_gap"], [])
+        self.assertEqual(calls, ["CLOSED"])  # legacy unconditional fetch
+
+
 if __name__ == "__main__":  # pragma: no cover - manual runs
     unittest.main()

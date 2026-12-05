@@ -7,6 +7,7 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 
 from fa.data import freshness
+from fa.market.session import SessionState
 from fa.data.freshness import (
     DATA_TYPES,
     FRESHNESS_STATES,
@@ -281,6 +282,76 @@ class VocabularyIsolationTests(unittest.TestCase):
                       "import fa.market.quotes", "from fa.utils.data_quality",
                       "import fa.utils.data_quality"):
             self.assertNotIn(token, source)
+
+
+class OvernightSessionFreshnessTests(unittest.TestCase):
+    """23/5：隔夜段(21:00-04:00 ET)與維護段(20:00-21:00 ET)的判據。
+
+    北京 09:00(01:00Z) = ET 20:00 PAUSE；北京 10:00(02:00Z) = ET 21:00
+    OVERNIGHT。兩者都已把 2026-12-08 當成「正在跑的交易日」，但它的 16:00 ET
+    Closing Cross 還沒發生。
+    """
+
+    PAUSE_NOW = at(2026, 12, 8, 1, 0)
+    OVERNIGHT_NOW = at(2026, 12, 8, 2, 0)
+
+    def test_live_state_is_pause_then_overnight(self):
+        self.assertIs(
+            freshness.live_session_state("US", now=self.PAUSE_NOW), SessionState.PAUSE)
+        self.assertIs(
+            freshness.live_session_state("US", now=self.OVERNIGHT_NOW), SessionState.OVERNIGHT)
+        self.assertIsNone(freshness.live_session_state("HK", now=self.OVERNIGHT_NOW))
+
+    def test_running_session_is_not_published_yet(self):
+        for now in (self.PAUSE_NOW, self.OVERNIGHT_NOW):
+            self.assertIsNone(
+                expected_available_at("US", date(2026, 12, 8), "daily_price", now=now),
+                "正在跑的 12-08 收盤不可能已公布")
+            self.assertEqual(
+                expected_available_at("US", date(2026, 12, 7), "daily_price", now=now),
+                at(2026, 12, 7, 21, 15),
+                "已收盤的 12-07 仍照常是 21:15Z")
+
+    def test_bar_trade_date_follows_the_overnight_roll(self):
+        self.assertEqual(
+            freshness.bar_trade_date(at(2026, 12, 8, 2, 0), "US"), date(2026, 12, 8))
+        self.assertEqual(
+            freshness.bar_trade_date(at(2026, 12, 7, 21, 0), "US"), date(2026, 12, 7))
+        self.assertEqual(
+            freshness.bar_trade_date(at(2026, 12, 8, 2, 0), "HK"), date(2026, 12, 8))
+
+    def test_previous_close_still_covers_the_previous_session(self):
+        got = assess(
+            "AAPL", "daily_price", "US", now=self.OVERNIGHT_NOW,
+            latest_market_timestamp=at(2026, 12, 7, 21, 0),
+            latest_available_at=at(2026, 12, 7, 21, 15))
+        self.assertEqual(got.state, FreshnessState.FRESH)
+        self.assertEqual(got.expected_available_at, at(2026, 12, 7, 21, 15))
+
+    def test_overnight_bar_does_not_cover_the_unfinished_session(self):
+        # 12-08 02:00Z 的 bar 是 12-07 21:00 ET 的隔夜列印，trade date 12-08，
+        # 既不是 12-07 的收盤，也不是 12-08 的收盤。
+        got = assess(
+            "AAPL", "daily_price", "US", now=self.OVERNIGHT_NOW,
+            latest_market_timestamp=self.OVERNIGHT_NOW)
+        self.assertEqual(got.state, FreshnessState.STALE)
+        self.assertEqual(got.reason_code, "stale:missed-update")
+
+    def test_sunday_overnight_is_not_reported_as_not_expected(self):
+        # 2026-12-06（週日）21:00 ET = 12-07 02:00Z：唯一開在非交易日上的 session
+        got = assess("AAPL", "daily_price", "US", now=at(2026, 12, 7, 2, 0))
+        self.assertEqual(got.state, FreshnessState.MISSING)
+        self.assertEqual(got.reason_code, "missing:no-data")
+
+    def test_before_the_gate_the_model_is_unchanged(self):
+        # 2026-12-04（週五）21:00 ET = 12-05 02:00Z，閘門未生效 → CLOSED
+        self.assertIs(
+            freshness.live_session_state("US", now=at(2026, 12, 5, 2, 0)),
+            SessionState.CLOSED)
+        self.assertEqual(
+            expected_available_at("US", date(2026, 12, 8), "daily_price",
+                                  now=at(2026, 12, 5, 2, 0)),
+            at(2026, 12, 8, 21, 15))
 
 
 if __name__ == "__main__":

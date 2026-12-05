@@ -449,6 +449,9 @@ class PostMarketWindow(tk.Toplevel):
             trade_date = (session.get("trade_date")
                           or session.get("session_date") or "--")
             line += f"｜隔夜交易中（21:00–04:00，本筆歸屬交易日 {trade_date}）"
+            if data.get("session_quotes_supported") is False:
+                line += ("｜行情來源不提供隔夜資料（provider 未宣告 OVERNIGHT），"
+                         "本段不提供報價；NAV 錨點仍是 16:00 收盤競價")
         elif state == "PAUSE":
             line += "｜維護空窗（20:00–21:00 無交易，下一場 21:00 開）"
         elif state == "EARLY_CLOSE":

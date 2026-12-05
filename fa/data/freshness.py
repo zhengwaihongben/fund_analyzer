@@ -31,6 +31,12 @@ from zoneinfo import ZoneInfo
 
 from fa.data.providers import KIND_PRICE, PROVIDER_CAPABILITIES
 from fa.market.profiles import get_market_profile
+from fa.market.session import (
+    MARKET_US,
+    SessionState,
+    resolve_session,
+    trade_date_for,
+)
 from fa.utils.calendars import HolidayCalendar, calendar_for, calendar_is_fallback
 
 POLICY_VERSION = "1.0"
@@ -197,6 +203,44 @@ def _market_tz(profile) -> ZoneInfo:
     return ZoneInfo(profile.exchange_timezone)
 
 
+#: Venue zone names that resolve to the US session model (23/5 aware).
+_US_SESSION_ZONES = frozenset({"America/New_York", "US/Eastern"})
+
+
+def _is_us_venue(profile) -> bool:
+    return str(getattr(profile, "exchange_timezone", "")).strip() in _US_SESSION_ZONES
+
+
+def live_session_state(market: str, *, now: datetime) -> SessionState | None:
+    """US session state at ``now``; ``None`` for venues without a session model.
+
+    23/5 的權威實作在 :mod:`fa.market.session`（含 OVERNIGHT/PAUSE 與
+    2026-12-06 21:00 ET 的 per-instant 閘門）。這裡只轉呼叫，不複製規則。
+    """
+    profile = get_market_profile(market)
+    if profile is None or not _is_us_venue(profile):
+        return None
+    try:
+        return resolve_session(now, market=MARKET_US).session_state
+    except Exception:  # noqa: BLE001 - session 模型缺失不該讓新鮮度整體失敗
+        return None
+
+
+def bar_trade_date(moment: datetime, market: str) -> date:
+    """Trade date a venue daily bar stamped ``moment`` belongs to.
+
+    US 走 23/5 的 :func:`fa.market.session.trade_date_for`（閘門前＝ET 曆日，
+    逐位元不變；21:00 ET 之後歸下一交易日）。其他市場沒有隔夜段，維持
+    交易所當地曆日。
+    """
+    profile = get_market_profile(market)
+    if profile is None:
+        return moment.astimezone(timezone.utc).date()
+    if _is_us_venue(profile):
+        return trade_date_for(moment)
+    return moment.astimezone(_market_tz(profile)).date()
+
+
 def expected_available_at(
     market: str,
     trading_date: date,
@@ -205,11 +249,18 @@ def expected_available_at(
     provider: str = "yahoo",
     policy: FreshnessPolicy | None = None,
     calendar: HolidayCalendar | None = None,
+    now: datetime | None = None,
 ) -> datetime | None:
     """Earliest UTC instant at which ``data_type`` should be available.
 
     ``expected = close_utc + provider_delay_minutes``; **grace is not added**
     (ruling H-B).  Non-trading days and unknown markets return ``None``.
+
+    ``now`` 是可選的 23/5 閘門（``None`` 時行為與過去完全相同）：當 ``now``
+    落在 OVERNIGHT(21:00-04:00) 或 PAUSE(20:00-21:00)、且 ``trading_date``
+    正是「正在跑的那個交易日」時，回 ``None``——那場 session 還沒經過 16:00 ET
+    Closing Cross，它的收盤價此刻不可能已公布，不能把「今天 16:00 那場」當成
+    最新已公布會話（決策 A：未定稿不可用）。
     """
     if policy is None:
         policy_for(data_type, market)  # validates the data type
@@ -219,6 +270,11 @@ def expected_available_at(
     cal = calendar if calendar is not None else calendar_for(market=market)
     if not cal.is_trading_day(trading_date):
         return None
+    if now is not None and _is_us_venue(profile):
+        live = live_session_state(profile.market, now=now)
+        if (live in (SessionState.OVERNIGHT, SessionState.PAUSE)
+                and trade_date_for(now) == trading_date):
+            return None
     close_local = profile.early_closes.get(trading_date, profile.regular_close)
     close_utc = datetime.combine(
         trading_date, close_local, tzinfo=_market_tz(profile)).astimezone(timezone.utc)
@@ -290,11 +346,37 @@ def _last_expected_session(
     for _ in range(400):
         if calendar.is_trading_day(cursor):
             expected = expected_available_at(
-                market, cursor, data_type, policy=policy, calendar=calendar)
+                market, cursor, data_type, policy=policy, calendar=calendar, now=now)
             if expected is not None and expected <= now:
                 return cursor, expected
         cursor = calendar.previous_trading_day(cursor)
     raise ValueError(f"{market}: 找不到 {today} 之前已到期的交易日")
+
+
+def _bar_covers_session(
+    profile,
+    data_type: str,
+    bar_timestamp: datetime,
+    session: date,
+    *,
+    now: datetime,
+    calendar: HolidayCalendar,
+    policy: FreshnessPolicy,
+) -> bool:
+    """Is ``bar_timestamp`` evidence for the *close* of ``session``?
+
+    23/5 之後同一根日線 bar 可能屬於比 ``session`` 更晚的交易日（21:00 ET
+    D → trade date D+1），而 D+1 的 16:00 ET 收盤還沒發生：那種列印既不是
+    D 的收盤價，也不是 D+1 的收盤價，因此不得讓 ``session`` 看起來已覆蓋。
+    """
+    bar_day = bar_trade_date(bar_timestamp, profile.market)
+    if bar_day < session:
+        return False
+    if bar_day == session:
+        return True
+    expected = expected_available_at(
+        profile.market, bar_day, data_type, policy=policy, calendar=calendar)
+    return expected is not None and expected <= now
 
 
 def assess(
@@ -347,7 +429,10 @@ def assess(
 
     today = now.astimezone(_market_tz(profile)).date()
     if not cal.is_trading_day(today):
-        return verdict(FreshnessState.NOT_EXPECTED, "not_expected:no-session")
+        # 23/5 唯一「開在非交易日上」的 session：週日 21:00 ET 起的隔夜段，
+        # 服務週一。此時仍有一個 session 在跑，不能報 NOT_EXPECTED。
+        if live_session_state(profile.market, now=now) is not SessionState.OVERNIGHT:
+            return verdict(FreshnessState.NOT_EXPECTED, "not_expected:no-session")
 
     if (latest_market_timestamp is None and latest_available_at is None
             and latest_fetched_at is None):
@@ -362,7 +447,9 @@ def assess(
 
     covered = (
         latest_market_timestamp is not None
-        and latest_market_timestamp.astimezone(_market_tz(profile)).date() >= session
+        and _bar_covers_session(
+            profile, data_type, latest_market_timestamp, session,
+            now=now, calendar=cal, policy=resolved)
     )
     if covered:
         return verdict(
@@ -382,7 +469,11 @@ def assess(
             expected=expected,
             staleness=None,
         )
-    latest_session = latest_market_timestamp.astimezone(_market_tz(profile)).date()
+    latest_session = (
+        bar_trade_date(latest_market_timestamp, profile.market)
+        if latest_market_timestamp is not None
+        else None
+    )
     return verdict(
         FreshnessState.STALE,
         "stale:missed-update",
@@ -411,8 +502,10 @@ __all__ = [
     "STRICTNESSES",
     "USABLE_STATES",
     "assess",
+    "bar_trade_date",
     "expected_available_at",
     "freshness_summary",
+    "live_session_state",
     "policy_for",
     "provider_delay_minutes",
 ]

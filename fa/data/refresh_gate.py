@@ -115,6 +115,11 @@ def expected_session_for(market: str, data_type: str, *, now: datetime) -> date 
 
     ``None`` means "cannot tell" (unknown market, missing calendar, no trading
     day inside the lookback window); callers must not read it as "today".
+
+    23/5：``now`` 在隔夜/維護段時，「下一個交易日」已經在跑但還沒經過 16:00 ET
+    Closing Cross，其收盤資料不算已公布；判定交給
+    :func:`fa.data.freshness.expected_available_at` 的 ``now`` 閘門，這裡只負責
+    把 ``now`` 傳下去（不得自行複製 session 規則）。
     """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now 必須是 tz-aware 的 datetime")
@@ -128,7 +133,8 @@ def expected_session_for(market: str, data_type: str, *, now: datetime) -> date 
             if not calendar.is_trading_day(cursor):
                 cursor -= timedelta(days=1)
                 continue
-            expected = expected_available_at(market, cursor, data_type, calendar=calendar)
+            expected = expected_available_at(
+                market, cursor, data_type, calendar=calendar, now=now)
         except Exception:  # noqa: BLE001 - 同上
             return None
         if expected is not None and expected <= now:
