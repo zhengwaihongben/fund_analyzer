@@ -79,3 +79,6 @@ data/cache/intraday_quotes.db
 # Monitor-M5：監控快照快取（獨立 sqlite，不進產品庫；毀損檔另存 *.corrupt-*，
 # 由 data/cache/* 一併忽略）
 data/cache/monitor_snapshots.db
+
+# 本地工具設定（cc-safety-net）
+.cc-safety-net/
