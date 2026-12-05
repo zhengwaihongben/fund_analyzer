@@ -1,3 +1,7 @@
+<div align="right">
+  <strong>English</strong> · <a href="README.zh-TW.md">繁體中文</a>
+</div>
+
 # Fund Analyzer
 
 A desktop research tool for Chinese public funds (公募基金): fund and holdings

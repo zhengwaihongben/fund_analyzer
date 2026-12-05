@@ -1,3 +1,7 @@
+<div align="right">
+  <strong>English</strong> · <a href="README_SIMPLE.zh-TW.md">繁體中文</a>
+</div>
+
 # Fund Analyzer — a short overview
 
 A local desktop tool for Chinese public funds (公募基金). It reads data from
