@@ -550,13 +550,63 @@ def compare_pre_market(records: Any,
     }
 
 
+# --- scoring eligibility (23/5) -------------------------------------------
+#: Single source of truth for *which session enters the score*.
+#:
+#: 23/5 (Nasdaq overnight book 21:00-04:00 ET + the 20:00-21:00 pause) adds two
+#: session states that are a **signal layer**: an overnight print is not a
+#: valuation input, so letting it into ``sample_n`` / ``mean_abs_error`` would
+#: silently move every historical score the moment an overnight provider
+#: (Alpaca) starts returning quotes.  Those snapshots are still recorded, still
+#: bucketed for audit/charts, and explicitly marked ``scoring_eligible=False``.
+#:
+#: ``CLOSED`` / ``HOLIDAY`` / ``UNKNOWN`` stay scored on purpose: they existed
+#: before 23/5 and excluding them now would change historical numbers, which the
+#: bit-for-bit rule forbids.
+SCORING_SESSION_STATES = frozenset({
+    "PRE_MARKET", "REGULAR_SESSION", "EARLY_CLOSE", "POST_MARKET",
+    "CLOSED", "HOLIDAY", "UNKNOWN",
+})
+#: Known-but-excluded.  Recognised, recorded, never scored.
+NON_SCORING_SESSION_STATES = frozenset({"OVERNIGHT", "PAUSE"})
+#: Historical name kept as an alias: it no longer drives scoring, it only
+#: *expresses* that these states are known and deliberately excluded.
+_OVERNIGHT_STATES = NON_SCORING_SESSION_STATES
+
+
+def scoring_eligibility(record: Mapping) -> dict:
+    """Return the readable scoring verdict for one snapshot record."""
+    state = _market_state_of(record) if isinstance(record, Mapping) else "UNKNOWN"
+    eligible = state in SCORING_SESSION_STATES
+    return {
+        "scoring_eligible": eligible,
+        "session_state": state,
+        "reason": None if eligible else "non-scoring-session",
+    }
+
+
+def scoring_eligible(record: Mapping) -> bool:
+    """True when the snapshot belongs to a session that may enter the score."""
+    return scoring_eligibility(record)["scoring_eligible"]
+
+
+def _excluded_entry(record: Mapping) -> dict:
+    """Audit row for a recorded-but-unscored snapshot (never silently dropped)."""
+    verdict = scoring_eligibility(record)
+    day = _session_date_of(record)
+    return {
+        "snapshot_at": record.get("snapshot_at"),
+        "session_date": day.isoformat() if day is not None else None,
+        "session_state": verdict["session_state"],
+        "scoring_eligible": verdict["scoring_eligible"],
+        "reason": verdict["reason"],
+    }
+
+
 # --- time buckets ---------------------------------------------------------
 TIME_BUCKETS = ("pre-early", "pre-mid", "pre-late", "regular", "post-early",
                 "post-late", "overnight", "pause", "idle", "unknown")
 _IDLE_STATES = frozenset({"CLOSED", "HOLIDAY", "UNKNOWN"})
-#: 23/5: the overnight book is a live session and the 20:00-21:00 pause is a
-#: distinct no-trading window, so neither may fall through to ``idle``.
-_OVERNIGHT_STATES = frozenset({"OVERNIGHT", "PAUSE"})
 
 
 def _exchange_window(record: Mapping) -> tuple[datetime | None, datetime | None]:
@@ -587,7 +637,7 @@ def time_bucket(record: Mapping) -> str:
     state = _market_state_of(record)
     if state in _IDLE_STATES:
         return "idle"
-    if state in _OVERNIGHT_STATES:
+    if state in NON_SCORING_SESSION_STATES:
         return "overnight" if state == "OVERNIGHT" else "pause"
     moment = _parse_instant(record.get("snapshot_at"))
     if moment is None:
@@ -656,6 +706,20 @@ def _latest_record(records: Sequence[Mapping], state: str) -> Mapping | None:
     return max(candidates, key=sort_key)
 
 
+def _count_by_state(records: Iterable[Mapping]) -> dict[str, int]:
+    counts: dict[str, int] = defaultdict(int)
+    for record in records:
+        counts[_market_state_of(record)] += 1
+    return dict(sorted(counts.items()))
+
+
+def _count_by_bucket(records: Iterable[Mapping]) -> dict[str, int]:
+    counts: dict[str, int] = defaultdict(int)
+    for record in records:
+        counts[time_bucket(record)] += 1
+    return dict(sorted(counts.items()))
+
+
 def evaluate_snapshots(records: Iterable[Mapping],
                        nav_points: Sequence[NavPoint], *,
                        min_samples: int = MIN_SAMPLES_TO_CLAIM,
@@ -666,6 +730,16 @@ def evaluate_snapshots(records: Iterable[Mapping],
     navs = sorted(nav_points or (), key=lambda point: point.nav_date)
     threshold = int(min_samples if min_samples is not None
                     else MIN_SAMPLES_TO_CLAIM)
+
+    # Only scoring sessions feed the aggregates; anything else is recorded in
+    # ``excluded_snapshots`` so a recorded snapshot is never silently dropped.
+    scored: list[Mapping] = []
+    excluded: list[Mapping] = []
+    for record in items:
+        if scoring_eligible(record):
+            scored.append(record)
+        else:
+            excluded.append(record)
 
     bucket_errors: dict[str, list[float]] = defaultdict(list)
     bucket_missing: dict[str, int] = defaultdict(int)
@@ -678,7 +752,7 @@ def evaluate_snapshots(records: Iterable[Mapping],
     all_errors: list[float] = []
     invalid_n = 0
 
-    for record in items:
+    for record in scored:
         if not _record_valid(record):
             invalid_n += 1
             continue
@@ -722,6 +796,13 @@ def evaluate_snapshots(records: Iterable[Mapping],
         "sample_n": sample_n,
         "missing_n": sum(missing_by_reason.values()),
         "invalid_n": invalid_n,
+        "scored_n": len(scored),
+        "excluded_n": len(excluded),
+        "scoring_session_states": sorted(SCORING_SESSION_STATES),
+        "non_scoring_session_states": sorted(NON_SCORING_SESSION_STATES),
+        "excluded_snapshots": [_excluded_entry(record) for record in excluded],
+        "excluded_by_session": _count_by_state(excluded),
+        "excluded_by_time_bucket": _count_by_bucket(excluded),
         "mean_abs_error": (sum(abs(value) for value in all_errors) / sample_n
                            if sample_n else None),
         "mean_error": sum(all_errors) / sample_n if sample_n else None,
@@ -755,6 +836,10 @@ def evaluate_snapshots(records: Iterable[Mapping],
         warnings.append(
             "有效樣本數 {} 低於門檻 {}：不得宣稱模型具備預測能力。".format(
                 sample_n, threshold))
+    if excluded:
+        warnings.append(
+            "{} 筆隔夜／暫停快照僅記錄、不計分（OVERNIGHT/PAUSE 屬信號層，"
+            "不是估值輸入）。".format(len(excluded)))
     return report
 
 
@@ -901,7 +986,9 @@ __all__ = [
     "MIN_SAMPLES_TO_CLAIM",
     "NavMove",
     "NavPoint",
+    "NON_SCORING_SESSION_STATES",
     "REPORT_VERSION",
+    "SCORING_SESSION_STATES",
     "TIME_BUCKETS",
     "compare_post_market",
     "compare_pre_market",
@@ -911,5 +998,7 @@ __all__ = [
     "make_price_lookup",
     "official_nav_move",
     "render_markdown",
+    "scoring_eligibility",
+    "scoring_eligible",
     "time_bucket",
 ]

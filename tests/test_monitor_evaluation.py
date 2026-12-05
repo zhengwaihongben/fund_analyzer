@@ -18,7 +18,9 @@ from pathlib import Path
 from fa.analysis.monitor_evaluation import (
     DISCLAIMER,
     MIN_SAMPLES_TO_CLAIM,
+    NON_SCORING_SESSION_STATES,
     REPORT_VERSION,
+    SCORING_SESSION_STATES,
     NavPoint,
     compare_post_market,
     compare_pre_market,
@@ -28,6 +30,8 @@ from fa.analysis.monitor_evaluation import (
     make_price_lookup,
     official_nav_move,
     render_markdown,
+    scoring_eligibility,
+    scoring_eligible,
     time_bucket,
 )
 from fa.data.database.connection import DEFAULT_DB_PATH
@@ -311,6 +315,102 @@ class EvaluateSnapshotsTest(unittest.TestCase):
         self.assertIsNone(report["mean_abs_error"])
         self.assertFalse(report["predictive_claim_allowed"])
         self.assertTrue(report["warnings"])
+
+
+class ScoringEligibilityTest(unittest.TestCase):
+    """23/5: overnight and pause snapshots are recorded but never scored.
+
+    Alpaca can start returning overnight quotes at any time; if those snapshots
+    slipped into ``sample_n`` the historical score would move without a single
+    code change.  The eligibility list is therefore explicit, and the exclusion
+    itself is reported (``scoring_eligible=False``), never a silent drop.
+    """
+
+    def test_scoring_states_are_the_single_source_of_truth(self):
+        self.assertEqual(SCORING_SESSION_STATES, frozenset({
+            "PRE_MARKET", "REGULAR_SESSION", "EARLY_CLOSE", "POST_MARKET",
+            "CLOSED", "HOLIDAY", "UNKNOWN"}))
+        self.assertEqual(NON_SCORING_SESSION_STATES,
+                         frozenset({"OVERNIGHT", "PAUSE"}))
+        self.assertFalse(SCORING_SESSION_STATES & NON_SCORING_SESSION_STATES)
+        # Lazy import: the evaluation module itself must stay network/session
+        # free, the test is allowed to know the enum.
+        from fa.market.session import SessionState
+        covered = SCORING_SESSION_STATES | NON_SCORING_SESSION_STATES
+        for state in SessionState:
+            self.assertIn(state.value, covered,
+                          "session state {!r} is unclassified".format(state.value))
+
+    def test_every_record_reports_a_readable_verdict(self):
+        verdict = scoring_eligibility(record(market_state="OVERNIGHT"))
+        self.assertFalse(verdict["scoring_eligible"])
+        self.assertEqual(verdict["session_state"], "OVERNIGHT")
+        self.assertEqual(verdict["reason"], "non-scoring-session")
+        self.assertTrue(scoring_eligible(record(market_state="POST_MARKET")))
+        self.assertTrue(scoring_eligible(record(market_state="REGULAR_SESSION")))
+
+    def test_overnight_snapshot_is_recorded_but_not_scored(self):
+        baseline = evaluation_records()
+        with_overnight = baseline + [
+            record(session_date="2026-11-26", market_state="OVERNIGHT",
+                   snapshot_at="2026-11-27T02:30:00+00:00", known=9.0)]
+        before = evaluate_snapshots(baseline, navs_sample())
+        after = evaluate_snapshots(with_overnight, navs_sample())
+        # If the overnight row had been scored, mean_abs_error would jump from
+        # 0.35 to 3.23; these are the keys that must not move.
+        for key in ("sample_n", "missing_n", "invalid_n", "mean_abs_error",
+                    "mean_error", "by_coverage_bucket", "by_session",
+                    "by_time_bucket", "nav_alignment",
+                    "predictive_claim_allowed"):
+            self.assertEqual(before[key], after[key], key)
+        self.assertAlmostEqual(after["mean_abs_error"], 0.35)
+        # ... but it is still recorded and clearly labelled as unscored.
+        self.assertEqual(after["snapshot_n"], 6)
+        self.assertEqual(after["scored_n"], 5)
+        self.assertEqual(after["excluded_n"], 1)
+        entry = after["excluded_snapshots"][0]
+        self.assertEqual(entry["session_state"], "OVERNIGHT")
+        self.assertFalse(entry["scoring_eligible"])
+        self.assertEqual(entry["session_date"], "2026-11-26")
+        self.assertEqual(entry["reason"], "non-scoring-session")
+        self.assertEqual(after["excluded_by_session"], {"OVERNIGHT": 1})
+        self.assertEqual(after["excluded_by_time_bucket"], {"overnight": 1})
+        self.assertTrue(any("不計分" in text for text in after["warnings"]))
+
+    def test_pause_snapshot_is_recorded_but_not_scored(self):
+        baseline = evaluation_records()
+        with_pause = baseline + [
+            record(session_date="2026-11-27", market_state="PAUSE",
+                   snapshot_at="2026-11-28T01:30:00+00:00", known=9.0)]
+        before = evaluate_snapshots(baseline, navs_sample())
+        after = evaluate_snapshots(with_pause, navs_sample())
+        for key in ("sample_n", "mean_abs_error", "mean_error", "by_session",
+                    "by_time_bucket", "predictive_claim_allowed"):
+            self.assertEqual(before[key], after[key], key)
+        self.assertEqual(after["excluded_n"], 1)
+        self.assertFalse(after["excluded_snapshots"][0]["scoring_eligible"])
+        self.assertEqual(after["excluded_by_time_bucket"], {"pause": 1})
+
+    def test_regular_and_post_market_scores_are_still_locked(self):
+        records = [
+            record(market_state="POST_MARKET",
+                   snapshot_at="2026-11-27T21:30:00+00:00", known=0.5),
+            record(session_date="2026-11-25", market_state="REGULAR_SESSION",
+                   snapshot_at="2026-11-25T18:00:00+00:00", known=0.2),
+        ]
+        report = evaluate_snapshots(records, navs_sample())
+        self.assertEqual(report["scored_n"], 2)
+        self.assertEqual(report["excluded_n"], 0)
+        self.assertEqual(report["sample_n"], 2)
+        self.assertAlmostEqual(report["mean_abs_error"], 0.35)
+        self.assertAlmostEqual(report["mean_error"], -0.15)
+        self.assertEqual(report["by_session"]["REGULAR_SESSION"]["sample_n"], 1)
+        self.assertEqual(report["by_session"]["POST_MARKET"]["sample_n"], 1)
+
+    def test_overnight_and_pause_keep_their_audit_bucket(self):
+        self.assertEqual(time_bucket(record(market_state="OVERNIGHT")),
+                         "overnight")
+        self.assertEqual(time_bucket(record(market_state="PAUSE")), "pause")
 
 
 class RenderAndCliTest(unittest.TestCase):

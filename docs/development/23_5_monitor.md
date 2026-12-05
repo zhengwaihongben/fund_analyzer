@@ -120,6 +120,69 @@ P7 把它接進監控的 provider 選擇。
   日期歸屬需等於 `fa.market.session.trade_date_for(stamp)`」測試。
 - 若 **沒有出現**：維持現狀，本文件結論升級為「確定不支援」，記下重測日期。
 
+## 隔夜快照不進評分（t29）
+
+**決策**：`OVERNIGHT` 與 `PAUSE` 的快照**照樣記錄**（audit、圖表、事後研究都要用），
+但**永遠不進評分**——不進 `sample_n`、不進 `mean_abs_error` / `mean_error`、不進
+`by_session` / `by_time_bucket` 的統計，也不改變 `predictive_claim_allowed`。
+
+**為什麼要先修**：`fa/analysis/monitor_evaluation.py` 原本用 `_OVERNIGHT_STATES`
+把隔夜與暫停放進 `overnight` / `pause` 分桶，但評分流程是「所有有效快照都算」，
+所以那個分桶只是分類、不是排除。迄今沒有 provider 在隔夜時段回過報價，因此它**休眠**；
+一旦 Alpaca 憑證設定完成、`select_session_provider()` 在隔夜換手成功，隔夜快照就會
+靜默進入評分集合，讓同一天的分數在沒有任何程式碼變更的情況下改變——歷史評分不再可比。
+這是定時炸彈，所以改在啟用之前。
+
+**怎麼修**：評分資格變成模組級單一真相來源。
+
+- `SCORING_SESSION_STATES = {PRE_MARKET, REGULAR_SESSION, EARLY_CLOSE, POST_MARKET,
+  CLOSED, HOLIDAY, UNKNOWN}`：`CLOSED`/`HOLIDAY`/`UNKNOWN` 是 23/5 之前就存在的
+  狀態，**刻意保留在評分集合內**，否則會改動歷史數字（違反逐位元不變）。
+- `NON_SCORING_SESSION_STATES = {OVERNIGHT, PAUSE}`：已知、有分桶、永不評分。
+  `_OVERNIGHT_STATES` 保留為它的別名，只表達「已知但排除」，不再驅動任何評分。
+- `scoring_eligibility(record)` / `scoring_eligible(record)`：可讀的判定結果
+  （`scoring_eligible`、`session_state`、`reason="non-scoring-session"`）。
+- `evaluate_snapshots` 先分流：`scored` 進統計，`excluded` 進
+  `excluded_snapshots`（含 `snapshot_at`、`session_date`、`session_state`、
+  `scoring_eligible=False`、`reason`）、`excluded_n`、`excluded_by_session`、
+  `excluded_by_time_bucket`，並在 `warnings` 明講「僅記錄、不計分」。
+  被排除的快照因此**看得見**，不是被靜默丟掉。
+- `TIME_BUCKETS` 與 `time_bucket()` 不變：隔夜仍分到 `overnight`、暫停仍分到
+  `pause`，只是這兩個桶不再產生評分樣本。
+
+**逐位元不變的證明**（base `5f678a5` 的 `git archive` 樹，解到
+`output/probe/base_5f678a5`，未動工作樹 git）：同一組 fixture（9 個 session 狀態
+× 2 個交易日，加缺 known、缺 NAV、invalid 三種壞資料）在兩棵樹各跑
+`evaluate_snapshots`，把新增的 7 個鍵剔除後正規化 JSON 比對：
+
+| 比較 | base 5f678a5 | 工作樹 |
+| --- | --- | --- |
+| 全部 fixture 的舊鍵 sha256 | `ccc528d3…` | `f6d8d3b1…`（只因隔夜/暫停被排除） |
+| **只含 23/5 之前狀態的舊鍵 sha256** | `42ea9f72…` | `42ea9f72…` ✅ 相同 |
+| 只含 23/5 之前狀態的 `sample_n` / MAE / ME | 14 / 0.4000000000000004 / -0.10000000000000044 | 同 | 
+| 全部 fixture 的 `by_session` 鍵 | 含 OVERNIGHT、PAUSE | 不含（預期差異） |
+
+也就是說：**只要資料裡沒有 OVERNIGHT/PAUSE，輸出逐位元相同**；差異只出現在那兩個
+狀態被記錄時，而它們本來就不該計分。
+
+**驗證命令**：`C:\Users\user\anaconda3\envs\quant-finance\python.exe -m pytest
+tests/test_monitor_evaluation.py tests/test_monitor_snapshot.py
+tests/test_market_monitor.py -q` → 工作樹 **86 passed**；同一條命令在 base 樹是
+78 passed / 1 failed（`tests/test_market_monitor.py::PayloadTests::test_missing_holdings_data_is_an_explicit_error`，
+logging `TypeError`，是 base 就有的問題、與本卡無關）。
+
+**未來若真的要做隔夜評分**，需要的不是打開開關，而是至少這四項：
+
+1. **可驗證的隔夜成交價**：目前只有 Alpaca `boats` 的 1 分鐘 bar；要先確認
+   official NAV 的估值日（16:00 ET Closing Cross）與隔夜段沒有重疊，否則會重複計算。
+2. **成交量與價差**：沒有成交量/買賣價差就無法判斷一筆隔夜價是不是「可成交價」，
+   用它評分只會量到噪聲。
+3. **樣本量**：隔夜段每次只有少數幾筆，`MIN_SAMPLES_TO_CLAIM=20` 的門檻要用在
+   獨立樣本上，不能把同一晚的多筆快照當成 20 個樣本。
+4. **與 RTH 分數分開算、不可混算**：隔夜要另立一份報告（例如
+   `by_time_bucket["overnight"]` 自己的樣本數與誤差），不得回寫主分數，否則
+   「模型在盤後多準」這句話會變成不可比的混合量。
+
 ## 已知限制
 
 - 隔夜時段（冬令時北京 10:00–17:00）目前**沒有**盤中報價；覆蓋率 0、品質
