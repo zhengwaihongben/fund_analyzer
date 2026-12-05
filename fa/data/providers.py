@@ -125,11 +125,42 @@ PROVIDER_CAPABILITIES: tuple[ProviderCapability, ...] = (
 )
 
 
+def _alpaca_capability() -> ProviderCapability | None:
+    """Alpaca 的隔夜 capability —— 只有設定好 APCA key 時才算數（P6）。
+
+    opt-in 的判定刻意放在這裡：沒有 key 時 ``capabilities("alpaca", ...)`` 回
+    ``None``，於是 ``session_is_supported()`` 自然說「沒有隔夜報價」，監控與
+    GUI 沿用既有的誠實降級路徑，不需要任何額外開關。
+
+    延遲 import 是為了兩件事：``providers.py`` 必須能在沒有 ``requests`` 的
+    環境下 import（見 ``tests/test_providers.py`` 的
+    ``test_registry_still_imports_without_third_party_modules``），以及避免
+    ``alpaca_provider`` ↔ ``providers`` 的循環。
+    """
+    try:
+        from fa.config.user_config import resolve_alpaca_credentials
+    except Exception:  # noqa: BLE001 - 設定層壞掉不能讓 registry 失效
+        return None
+    try:
+        key_id, secret, _source = resolve_alpaca_credentials()
+    except Exception:  # noqa: BLE001 - 同上
+        return None
+    if not (key_id and secret):
+        return None
+    try:
+        from fa.data.alpaca_provider import alpaca_capability
+    except Exception:  # noqa: BLE001 - 例如 requests 缺失
+        return None
+    return alpaca_capability()
+
+
 def capabilities(provider: str, kind: str) -> ProviderCapability | None:
     """Return the declared capability or ``None`` (never raises)."""
     for item in PROVIDER_CAPABILITIES:
         if item.provider == provider and item.kind == kind:
             return item
+    if provider == "alpaca" and kind == KIND_INTRADAY:
+        return _alpaca_capability()
     return None
 
 

@@ -161,6 +161,17 @@ DATA_AUTO_UPDATE = os.environ.get(
     "FA_DATA_AUTO_UPDATE", "0").strip().lower() in ("1", "true", "yes", "on")
 
 
+# --- Alpaca（Blue Ocean ATS 隔夜 bar，opt-in，P6） -----------------------------
+# 只有設定了 APCA key 才會被 provider registry 視為可用；沒有 key 時整個功能
+# 安靜地不存在（not-configured），yahoo 仍是唯一預設 provider。
+ALPACA_DATA_URL = os.environ.get(
+    "FA_ALPACA_DATA_URL", "https://data.alpaca.markets")
+# 單次 bar 請求的逾時（秒）。
+ALPACA_TIMEOUT_SECONDS = float(os.environ.get("FA_ALPACA_TIMEOUT", "30"))
+# /bars 的 limit 上限；超過會被供應商拒收。
+ALPACA_MAX_LIMIT = int(os.environ.get("FA_ALPACA_MAX_LIMIT", "10000"))
+
+
 def merge_config(cfg: dict | None = None) -> dict:
     """Return ``DEFAULT_CONFIG`` overlaid with every key present in ``cfg``.
 

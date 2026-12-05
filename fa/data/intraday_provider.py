@@ -253,14 +253,25 @@ def session_is_supported(provider, session_state: str) -> bool:
 
 
 _PROVIDERS: dict[str, IntradayProvider] = {}
+PROVIDER_ALPACA = "alpaca"
 
 
 def get_intraday_provider(name: str = PROVIDER_YAHOO) -> IntradayProvider:
-    """Return the shared provider (keeps the rate limiter state)."""
+    """Return the shared provider (keeps the rate limiter state).
+
+    ``alpaca`` 是 opt-in 的隔夜 provider（P6）：沒有 APCA key 時它仍可被建立，
+    但 ``fetch()`` 會回 ``not-configured``，不會連網、也不會改變 yahoo 的預設
+    地位。
+    """
     key = str(name or PROVIDER_YAHOO)
     if key not in _PROVIDERS:
+        if key == PROVIDER_ALPACA:
+            from fa.data.alpaca_provider import AlpacaIntradayProvider
+
+            _PROVIDERS[key] = AlpacaIntradayProvider()
+            return _PROVIDERS[key]
         if key != PROVIDER_YAHOO:
-            raise ValueError(f"M2 只支援 yahoo intraday provider（收到 {key}）")
+            raise ValueError(f"未支援的 intraday provider（收到 {key}）")
         _PROVIDERS[key] = YahooIntradayProvider(
             rate_limiter=RateLimiter(60))
     return _PROVIDERS[key]
@@ -276,6 +287,7 @@ __all__ = [
     "IntradayFetch",
     "IntradayProvider",
     "IntradayRequest",
+    "PROVIDER_ALPACA",
     "PROVIDER_YAHOO",
     "RateLimiter",
     "RetryPolicy",

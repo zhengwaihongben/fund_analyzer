@@ -415,6 +415,99 @@ def resolve_trend_label_paths() -> dict:
     return resolved
 
 
+# ---------------------------------------------------------------- Alpaca -----
+# 隔夜報價 provider（P6）的 APCA key。使用者設定檔形狀：
+#   {"alpaca": {"key_id": "PK...", "secret": "..."}}
+# 環境變數優先序：FA_ALPACA_KEY_ID / FA_ALPACA_SECRET，其次才是設定檔。
+# 沒有 key 是合法狀態（opt-in）：resolve 回 ("", "", "none")，呼叫端回
+# not-configured，不連網也不報錯。
+
+_ALPACA_SECTION = "alpaca"
+_ALPACA_KEY_ID = "key_id"
+_ALPACA_SECRET = "secret"
+ALPACA_ENV_KEY_ID = "FA_ALPACA_KEY_ID"
+ALPACA_ENV_SECRET = "FA_ALPACA_SECRET"
+_ALPACA_MIN_CHARS = 10
+_ALPACA_MAX_CHARS = 200
+
+
+def validate_alpaca_value(raw: str, *, label: str = "Alpaca key") -> str | None:
+    """檢查單一 Alpaca 憑證字串；合格回 ``None``，否則回繁體中文訊息。
+
+    Alpaca 的 key 不是 ``sk-`` 開頭（paper 帳號常見 ``PK...``），所以這裡不套
+    DeepSeek 的前綴規則；只攔「明顯貼錯」：空值、太短/太長、含空白。
+    """
+    value = normalise_api_key(raw)
+    if not value:
+        return f"{label} 是空的。"
+    if len(value) < _ALPACA_MIN_CHARS:
+        return f"{label} 只有 {len(value)} 字元，短於 {_ALPACA_MIN_CHARS}，請確認沒有漏貼。"
+    if len(value) > _ALPACA_MAX_CHARS:
+        return f"{label} 有 {len(value)} 字元，超過上限 {_ALPACA_MAX_CHARS}。"
+    if any(char.isspace() for char in value):
+        return f"{label} 中間不能有空白或換行。"
+    return None
+
+
+def _alpaca_from_config(cfg: dict) -> tuple[str, str]:
+    section = cfg.get(_ALPACA_SECTION)
+    if not isinstance(section, dict):
+        return "", ""
+    return (normalise_api_key(section.get(_ALPACA_KEY_ID)),
+            normalise_api_key(section.get(_ALPACA_SECRET)))
+
+
+def get_alpaca_credentials() -> tuple[str, str]:
+    """只從使用者設定檔取 ``(key_id, secret)``；沒設定回 ``("", "")``。"""
+    return _alpaca_from_config(load())
+
+
+def set_alpaca_credentials(key_id: str, secret: str) -> Path:
+    """驗證後寫入 ``alpaca`` 段（其他段落原樣保留），回傳設定檔路徑。
+
+    兩個值都必須合格；任何一個不合格就拋 :class:`ValueError` 且不寫檔。
+    """
+    key_id_value = normalise_api_key(key_id)
+    secret_value = normalise_api_key(secret)
+    for value, label in ((key_id_value, "Alpaca Key ID"), (secret_value, "Alpaca Secret")):
+        problem = validate_alpaca_value(value, label=label)
+        if problem:
+            raise ValueError(problem)
+
+    cfg = load()
+    section = cfg.get(_ALPACA_SECTION)
+    if not isinstance(section, dict):
+        section = {}
+    section[_ALPACA_KEY_ID] = key_id_value
+    section[_ALPACA_SECRET] = secret_value
+    cfg[_ALPACA_SECTION] = section
+    return save(cfg)
+
+
+def clear_alpaca_credentials() -> Path:
+    """刪掉 ``alpaca`` 段（其他段落與其他鍵原樣保留）。"""
+    cfg = load()
+    cfg.pop(_ALPACA_SECTION, None)
+    return save(cfg)
+
+
+def resolve_alpaca_credentials() -> tuple[str, str, str]:
+    """實際要用的 ``(key_id, secret, source)``，source 為 ``"env"``/``"config"``/``"none"``。
+
+    環境變數優先（兩個都要有值才算），其次使用者設定檔。兩者都沒有回
+    ``("", "", "none")``——這是 opt-in 的正常狀態，不是錯誤。
+    """
+    env_key = normalise_api_key(os.environ.get(ALPACA_ENV_KEY_ID) or "")
+    env_secret = normalise_api_key(os.environ.get(ALPACA_ENV_SECRET) or "")
+    if env_key and env_secret:
+        return env_key, env_secret, "env"
+
+    config_key, config_secret = _alpaca_from_config(load())
+    if config_key and config_secret:
+        return config_key, config_secret, "config"
+    return "", "", "none"
+
+
 # ---------------------------------------------------------------- 顯示 -----
 
 def masked_key(key: str | None) -> str:
@@ -456,22 +549,29 @@ def legacy_key_hint() -> str | None:
 
 
 __all__ = [
+    "ALPACA_ENV_KEY_ID",
+    "ALPACA_ENV_SECRET",
     "CONFIG_VERSION",
     "ENV_KEYS",
+    "clear_alpaca_credentials",
     "clear_api_key",
     "config_dir",
     "config_path",
+    "get_alpaca_credentials",
     "get_api_key",
     "get_trend_label_paths",
     "legacy_key_hint",
     "load",
     "masked_key",
     "normalise_api_key",
+    "resolve_alpaca_credentials",
     "resolve_api_key",
     "resolve_trend_label_paths",
     "save",
+    "set_alpaca_credentials",
     "set_api_key",
     "set_trend_label_paths",
     "source_label",
+    "validate_alpaca_value",
     "validate_api_key",
 ]
