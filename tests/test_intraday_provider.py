@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import datetime as dt
 import unittest
+from unittest import mock
 
+from fa.data import providers
 from fa.data.intraday_provider import (
     IntradayFetch,
     IntradayRequest,
@@ -14,7 +16,10 @@ from fa.data.intraday_provider import (
     UNAVAILABLE_SESSION_PREFIX,
     YahooIntradayProvider,
     get_intraday_provider,
+    select_session_provider,
+    supporting_intraday_providers,
 )
+from fa.data.providers import KIND_INTRADAY, ProviderCapability
 from fa.market.quotes import IntradayBar
 
 UTC = dt.timezone.utc
@@ -129,6 +134,123 @@ class SessionSupportPredicateTests(unittest.TestCase):
 
         self.assertTrue(session_is_supported(_CapabilityOnly(), "OVERNIGHT"))
         self.assertFalse(session_is_supported(_CapabilityOnly(), "PAUSE"))
+
+
+class _StubProvider:
+    """Minimal ``IntradayProvider`` for selection tests (no network)."""
+
+    def __init__(self, name: str, states, bars=()):
+        self.name = name
+        self.capability = ProviderCapability(
+            provider=name, kind=KIND_INTRADAY,
+            session_states=frozenset(states))
+        self._bars = tuple(bars)
+        self.sessions_seen: list[str] = []
+
+    def supports_session(self, session_state: str) -> bool:
+        return session_state in self.capability.session_states
+
+    def fetch(self, request):
+        self.sessions_seen.append(request.session_state)
+        return IntradayFetch(provider=self.name, bars=self._bars, ok=True,
+                             fetched_at=request.as_of, attempts=1)
+
+
+def _stub_registry(monkeypatch, mapping):
+    """Register ``name -> capability`` and build providers from the same map."""
+    def _capabilities(name, kind):
+        if kind != KIND_INTRADAY:
+            return None
+        return mapping.get(name)
+
+    def _available():
+        return tuple(mapping)
+
+    monkeypatch.setattr(providers, "available_intraday_providers", _available)
+    monkeypatch.setattr(providers, "capabilities", _capabilities)
+
+
+def _stub_registry(monkeypatch, mapping):
+    """Register ``name -> capability`` and build providers from the same map."""
+    def _capabilities(name, kind):
+        if kind != KIND_INTRADAY:
+            return None
+        return mapping.get(name)
+
+    def _available():
+        return tuple(mapping)
+
+    monkeypatch.setattr(providers, "available_intraday_providers", _available)
+    monkeypatch.setattr(providers, "capabilities", _capabilities)
+
+
+class SelectSessionProviderTests(unittest.TestCase):
+    """P7: provider choice is derived from capability + session support."""
+
+    def test_the_default_wins_when_it_declares_the_session(self):
+        default = _StubProvider("yahoo", {"REGULAR_SESSION"})
+        alt = _StubProvider("beta-feed", {"REGULAR_SESSION", "OVERNIGHT"})
+        built = []
+
+        def factory(name):
+            built.append(name)
+            return alt
+
+        chosen, switched = select_session_provider(
+            "REGULAR_SESSION", default=default, factory=factory)
+        self.assertIs(chosen, default)
+        self.assertFalse(switched)
+        self.assertEqual(built, [])  # nothing else was even constructed
+
+    def test_a_configured_alternative_serves_the_unsupported_session(self):
+        default = _StubProvider("yahoo", {"REGULAR_SESSION"})
+        alt = _StubProvider("beta-feed", {"OVERNIGHT"})
+        with mock.patch.object(
+            providers, "available_intraday_providers",
+            return_value=("yahoo", "beta-feed"),
+        ), mock.patch.object(
+            providers, "capabilities",
+            side_effect=lambda name, kind: (
+                None if kind != KIND_INTRADAY else
+                {"yahoo": default.capability,
+                 "beta-feed": alt.capability}.get(name)),
+        ):
+            chosen, switched = select_session_provider(
+                "OVERNIGHT", default=default,
+                factory=lambda name: alt)
+        self.assertIs(chosen, alt)
+        self.assertTrue(switched)
+
+    def test_no_declaring_provider_keeps_the_default_and_degrades(self):
+        default = _StubProvider("yahoo", {"REGULAR_SESSION"})
+        other = _StubProvider("beta-feed", {"POST_MARKET"})
+        with mock.patch.object(
+            providers, "available_intraday_providers",
+            return_value=("yahoo", "beta-feed"),
+        ), mock.patch.object(
+            providers, "capabilities",
+            side_effect=lambda name, kind: (
+                None if kind != KIND_INTRADAY else
+                {"yahoo": default.capability,
+                 "beta-feed": other.capability}.get(name)),
+        ):
+            chosen, switched = select_session_provider(
+                "OVERNIGHT", default=default, factory=lambda name: other)
+        self.assertIs(chosen, default)
+        self.assertFalse(switched)
+
+    def test_the_default_is_excluded_from_the_candidate_scan(self):
+        default = _StubProvider("yahoo", set())
+        with mock.patch.object(
+            providers, "available_intraday_providers",
+            return_value=("yahoo",),
+        ), mock.patch.object(
+            providers, "capabilities",
+            side_effect=lambda name, kind: (
+                None if kind != KIND_INTRADAY else default.capability),
+        ):
+            self.assertEqual(
+                supporting_intraday_providers("OVERNIGHT", exclude="yahoo"), ())
 
 
 if __name__ == "__main__":  # pragma: no cover - manual runs

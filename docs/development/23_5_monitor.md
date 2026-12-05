@@ -60,13 +60,26 @@ Yahoo 的日內端點沒有隔夜 book：`includePrePost=true` 只開啟 04:00�
 
 兩者都不做補值。
 
-## 未來選項（本輪不做）
+## 隔夜來源：Alpaca（P6 落地、P7 接線）
 
-若真要取得夜盤 K 線，Alpaca 的免費 key 提供 `feed=overnight` 與 `feed=boats`，
-覆蓋 20:00–04:00 ET，約 **15 分鐘延遲**，且用 `requests` 直呼即可（不需 SDK）。
+P6 已加入 opt-in 的 `fa/data/alpaca_provider.py`（純 `requests`、無新依賴），
+P7 把它接進監控的 provider 選擇。
 
-本輪**不引入新 provider、不加依賴、不要求 API key**，只記在這裡；要做的話另開卡，
-並同步擴充 capability registry（新增 provider 條目，而非修改 yahoo 的宣告）。
+**更正先前的說法**：Alpaca 的**歷史 1 分鐘 bar 一律用 `feed=boats`**；
+`overnight` 是 *latest* 端點專用的 feed 名稱，**不能**用在 `/bars`。若照舊文件
+把它當成 `/bars` 參數，會得到 `422`。延遲約 15 分鐘，屬信號層。
+
+沒有 APCA key 時：provider **不宣告** capability、不出現在可用清單、監控輸出
+**逐欄不變**（仍是 `session-not-supported:OVERNIGHT` 的誠實降級）。
+
+有了 key 之後（P7）：`select_session_provider(session_state, default=...)`
+（`fa/data/intraday_provider.py`）先問預設 provider 是否宣告該 session，
+不宣告才從 `fa/data/providers.available_intraday_providers()` +
+`capabilities()` 推導出的候選中挑第一個宣告者——**沒有任何 provider 名稱寫死
+在選擇邏輯裡**。只有換手時 payload 才多一個 `session_quotes_provider` 欄位
+（`provider.provider` 與 `holdings[].provider` 也跟著實際來源），
+未換手時欄位集合與事件前完全相同。換手只影響**報價來源**，NAV 錨點仍是
+16:00 收盤競價，隔夜價不進當日評分、不進 QDII 估算（決策 A 不變）。
 
 ## P3 收尾（t12）：單一真相來源
 
@@ -113,3 +126,15 @@ Yahoo 的日內端點沒有隔夜 book：`includePrePost=true` 只開啟 04:00�
   `last_known` 屬預期結果，不是 provider 故障。
 - 日線 bar 的 finality（20:00 ET 前仍可能變動）屬 P1 範圍，不在本卡。
 - 隔夜成交量與價差未取得，因此即使未來接通，也只作信號層使用。
+
+## 測試環境的 Tk 競態（非回歸）
+
+GUI 測試（`tests/test_gui_post_market_*.py` 等）在同一台機器上約每 2–3 次執行會有 1 條以
+`TclError: Can't find a usable init.tcl`、`invalid command name "tcl_findLibrary"` 或
+`couldn't read .../tcl8.6/auto.tcl` 失敗，而且**失敗的測試每次不同**；同檔單獨重跑多數會過，
+把 `TCL_LIBRARY` / `TK_LIBRARY` 指向虛擬環境的 tcl 目錄也無改善。因此這是 Tk 直譯器初始化的
+競態，不是 lib 路徑問題，也不是產品缺陷。
+
+判讀規則：只有**非** `TclError` 的失敗才當回歸；驗證卡的 0-failed 清單若包含 GUI 測試，
+需要接受這個環境級例外，並附上「單獨重跑通過」的紀錄。同樣的說明也寫在
+`tests/test_gui_post_market_m4.py` 的模組 docstring 裡，靠近會踩到它的測試。

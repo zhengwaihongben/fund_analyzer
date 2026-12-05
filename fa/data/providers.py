@@ -154,14 +154,40 @@ def _alpaca_capability() -> ProviderCapability | None:
     return alpaca_capability()
 
 
+#: Opt-in providers: name -> capability factory.  The factory returns ``None``
+#: while the provider is not configured, which is how "declared capability"
+#: stays honest without leaking the switch into the call sites.
+_OPT_IN_INTRADAY = {"alpaca": lambda: _alpaca_capability()}
+
+
 def capabilities(provider: str, kind: str) -> ProviderCapability | None:
     """Return the declared capability or ``None`` (never raises)."""
     for item in PROVIDER_CAPABILITIES:
         if item.provider == provider and item.kind == kind:
             return item
-    if provider == "alpaca" and kind == KIND_INTRADAY:
-        return _alpaca_capability()
+    if kind == KIND_INTRADAY:
+        factory = _OPT_IN_INTRADAY.get(provider)
+        if factory is not None:
+            return factory()
     return None
+
+
+def available_intraday_providers() -> tuple[str, ...]:
+    """Intraday providers that are usable *right now* (P7).
+
+    Static declarations first (registry order), then opt-in providers whose
+    factory reports a configured credential.  Callers must derive their
+    choice from this list plus :func:`capabilities` — never from a hardcoded
+    provider name, so adding a provider here is enough to make it selectable.
+    """
+    out: list[str] = [item.provider for item in PROVIDER_CAPABILITIES
+                      if item.kind == KIND_INTRADAY]
+    for name, factory in _OPT_IN_INTRADAY.items():
+        if name in out:
+            continue
+        if factory() is not None:
+            out.append(name)
+    return tuple(out)
 
 
 def require_capability(provider: str, kind: str) -> ProviderCapability:
@@ -271,6 +297,7 @@ __all__ = [
     "INTRADAY_QUOTE_SESSIONS",
     "KIND_FX", "KIND_INTRADAY", "KIND_PRICE", "KINDS",
     "PROVIDER_CAPABILITIES", "ProviderCapability", "UnsupportedProvider",
-    "capabilities", "market_support", "price_asset_types", "providers_for",
+    "capabilities", "available_intraday_providers", "market_support",
+    "price_asset_types", "providers_for",
     "require_capability", "source_priority", "unsupported_sessions",
 ]

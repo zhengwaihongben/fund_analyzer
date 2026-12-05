@@ -172,6 +172,23 @@ ALPACA_TIMEOUT_SECONDS = float(os.environ.get("FA_ALPACA_TIMEOUT", "30"))
 ALPACA_MAX_LIMIT = int(os.environ.get("FA_ALPACA_MAX_LIMIT", "10000"))
 
 
+# --- 盤後監控排程（P9）--------------------------------------------------------
+# 自動刷新與手動間隔的下限／預設值。原本硬編碼在 fa/gui/post_market.py
+# （MIN_REFRESH_INTERVAL_MS = 5_000、interval = 60），抽出來讓 GUI、CLI 與
+# 測試共用同一組數字；改這裡就同時改到所有入口。
+MONITOR_MIN_REFRESH_SECONDS = int(
+    os.environ.get("FA_MONITOR_MIN_REFRESH_SECONDS", "5"))
+MONITOR_DEFAULT_REFRESH_SECONDS = int(
+    os.environ.get("FA_MONITOR_DEFAULT_REFRESH_SECONDS", "60"))
+# 下限不得大於預設值，否則第一次刷新就會被自己的下限拖慢。
+if MONITOR_MIN_REFRESH_SECONDS > MONITOR_DEFAULT_REFRESH_SECONDS:
+    MONITOR_MIN_REFRESH_SECONDS = MONITOR_DEFAULT_REFRESH_SECONDS
+# 隔夜段報價的最大可接受年齡（秒）。隔夜流動性遠低於盤中，沿用盤中的
+# 15/120 秒門檻會把正常報價全部判成 stale。
+MONITOR_OVERNIGHT_QUOTE_MAX_AGE_SECONDS = int(
+    os.environ.get("FA_MONITOR_OVERNIGHT_QUOTE_MAX_AGE_SECONDS", "900"))
+
+
 def merge_config(cfg: dict | None = None) -> dict:
     """Return ``DEFAULT_CONFIG`` overlaid with every key present in ``cfg``.
 

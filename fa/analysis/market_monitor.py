@@ -27,14 +27,16 @@ import csv
 from datetime import datetime, timezone
 from pathlib import Path
 
+from fa.analysis.monitor_run import RunRecorder, build_run_meta
 from fa.analysis.portfolio_return import combine_returns, price_return
+from fa.analysis.quote_basis import classify_bar_basis, settlement_price
 from fa.data.extended_hours_provider import (
     PROVIDER_NAME,
     fetch_daily_close_history,
     fetch_daily_closes,
     provider_status,
 )
-from fa.data.intraday_provider import session_is_supported
+from fa.data.intraday_provider import select_session_provider, session_is_supported
 from fa.data.providers import KIND_INTRADAY, unsupported_sessions
 from fa.data.fx_quote import (
     FX_MISSING_STATUSES,
@@ -83,7 +85,12 @@ from fa.market.quotes import (
     snapshot_time_range,
     timestamp_spread_warning,
 )
-from fa.market.session import MarketSession, SessionState, resolve_session
+from fa.market.session import (
+    MarketSession,
+    SessionState,
+    resolve_session,
+    trade_date_for,
+)
 from fa.utils.logging_setup import get_logger
 
 log = get_logger(__name__)
@@ -339,6 +346,23 @@ def _iso(value) -> str | None:
     return value.isoformat() if value is not None else None
 
 
+def _apply_quote_basis(item: dict, *, session_state: str, trade_date,
+                       bar_end, price, now: datetime) -> None:
+    """把 P9 的基準判決寫進行別（沒有 bar 時也留下明確的 unavailable）。"""
+    basis = classify_bar_basis(
+        session_state=session_state,
+        trade_date=trade_date,
+        bar_trade_date=(trade_date_for(bar_end) if bar_end is not None else None),
+        now=now,
+    )
+    item["quote_basis"] = basis.kind
+    item["quote_basis_label"] = basis.label
+    item["quote_basis_final"] = basis.final
+    item["quote_basis_usable"] = basis.usable_for_settlement
+    item["quote_basis_reason"] = basis.reason
+    item["settlement_price"] = settlement_price(price, basis)
+
+
 def _scope_payload(view: HoldingsView) -> dict:
     return {
         "holdings_scope": view.holdings_scope,
@@ -404,6 +428,7 @@ def build_market_monitor(
     now: datetime | None = None,
     calendar=None,
     thresholds=None,
+    run_recorder: RunRecorder | None = None,
 ) -> dict:
     """Session + quotes + reference prices + the M3 contribution decomposition."""
     now = _require_aware(now, "now") if now is not None else datetime.now(timezone.utc)
@@ -437,7 +462,6 @@ def build_market_monitor(
         yesterday=_yesterday_official_return(fund_code, save_dir),
         nq=_nq_futures_return(),
     )
-    capability_payload = _capability_payload(capability)
 
     view = load_holdings_view(fund_code, save_dir)
     if view.status != STATUS_OK or not view.rows:
@@ -483,6 +507,20 @@ def build_market_monitor(
     intraday_tickers = tuple(
         ticker for ticker in tickers if market_for_symbol(ticker) == "US")
     session_state = session.session_state.value
+    # P7: the configured default may not cover this session while another
+    # *configured* provider does (e.g. an opt-in overnight feed).  The choice is
+    # derived from the provider registry, never from a provider name; when the
+    # default already declares the session this is a no-op.
+    provider, switched = select_session_provider(session_state, default=provider)
+    if switched:
+        capability = provider.capability
+        result["session_quotes_provider"] = getattr(provider, "name", "")
+        result["messages"].append(
+            f"{session_state} 時段改由 {getattr(provider, 'name', '?')} 取得盤中報價"
+            "（預設 provider 未宣告此 session；僅本輪報價，NAV 錨點不變）")
+    capability_payload = _capability_payload(capability)
+    quote_provider = (getattr(provider, "name", PROVIDER_NAME)
+                      if switched else PROVIDER_NAME)
     # 23/5: the declared capability may not reach the overnight session.  Ask the
     # provider only when it says it covers this state; otherwise degrade loudly
     # instead of reporting an unsupported state's empty result as a failure.
@@ -667,7 +705,7 @@ def build_market_monitor(
                     fetched_at=now,
                     session_state=market_session.session_state.value,
                     quote_type=bar.quote_type,
-                    provider=PROVIDER_NAME,
+                    provider=quote_provider,
                     quote_age_seconds=None,
                     quality_status="missing",
                 ),
@@ -682,6 +720,17 @@ def build_market_monitor(
             item["quote_session"] = quote.session_state
             item["quality_status"] = quote.quality_status
             item["quote_type"] = quote.quote_type
+            if switched:
+                item["provider"] = quote.provider
+
+        _apply_quote_basis(
+            item,
+            session_state=market_session.session_state.value,
+            trade_date=market_session.trade_date,
+            bar_end=(bar.end if bar is not None else None),
+            price=(quote.price if quote is not None else None),
+            now=now,
+        )
 
         bucket, reason = _bucket_for_row(row, mapping, fx.status, quote)
         if not market_session.calendar_verified:
@@ -832,7 +881,8 @@ def build_market_monitor(
             parts.append("preview（provider 未宣告）：" + "、".join(preview))
         result["messages"].append("；".join(parts))
     _append_provider_messages(result, intraday, provider_status(quotes),
-                              quotes, session, capability_payload)
+                              quotes, session, capability_payload,
+                              served_by=quote_provider if switched else None)
     result["snapshot"]["market_time_ranges"] = {
         key: entry["quote_time_range"] for key, entry in markets_payload.items()}
     if unmapped:
@@ -843,6 +893,15 @@ def build_market_monitor(
         result["messages"].append(
             f"匯率資料不完整（{fx_fetch.provider or 'fx'}）：{fx_fetch.error}")
     result["messages"].append(COVERED_AVERAGE_DISCLAIMER)
+    if run_recorder is not None:
+        # P9：一次 run 的事實（run_id/狀態/起訖/session/基準分布）併進同一筆
+        # snapshot；寫入失敗不得讓監控結果失效，所以只把判決附在旁邊。
+        result["run"] = build_run_meta(result, started_at=now)
+        saved = run_recorder.save_run(result, started_at=now)
+        result["run"]["saved"] = bool(saved.saved)
+        result["run"]["snapshot_id"] = saved.snapshot_id
+        if not saved.saved:
+            result["run"]["save_reason"] = saved.reason
     return result
 
 
@@ -885,7 +944,8 @@ def _append_bucket_messages(result: dict, view: HoldingsView, weights: dict,
 def _append_provider_messages(result: dict, intraday, payload: dict,
                               quotes: list[MarketQuote],
                               session: MarketSession,
-                              capability_payload: dict) -> None:
+                              capability_payload: dict,
+                              served_by: str | None = None) -> None:
     first, last = snapshot_time_range(quotes)
     result["snapshot"] = {
         "time_range": [first, last],
@@ -897,6 +957,10 @@ def _append_provider_messages(result: dict, intraday, payload: dict,
     provider_payload["unavailable_reason"] = intraday.unavailable_reason
     provider_payload["attempts"] = intraday.attempts
     provider_payload["capability"] = capability_payload
+    # P7: ``provider_status()`` is the default feed's health record.  When this
+    # round was served by another provider, the name must follow the data.
+    if served_by:
+        provider_payload["provider"] = served_by
     if intraday.error and not provider_payload.get("error"):
         provider_payload["error"] = intraday.error
         provider_payload["error_kind"] = intraday.error_kind

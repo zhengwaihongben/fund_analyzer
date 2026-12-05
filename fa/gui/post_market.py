@@ -27,6 +27,10 @@ from tkinter import ttk
 from zoneinfo import ZoneInfo
 
 from fa.analysis.post_market import fetch_post_market_estimate
+from fa.config import (
+    MONITOR_DEFAULT_REFRESH_SECONDS,
+    MONITOR_MIN_REFRESH_SECONDS,
+)
 from fa.gui.formatting import scope_text
 from fa.gui.theme import TEXT_FAINT, TEXT_MUTED
 from fa.utils.logging_setup import get_logger
@@ -39,11 +43,52 @@ _IDLE_SESSIONS = ("CLOSED", "HOLIDAY", "UNKNOWN")
 #: Hard ceiling for the failure backoff (M4-06).
 MAX_REFRESH_BACKOFF_MS = 900_000
 #: A refresh never runs faster than this, even if a payload asks for 1 second.
-MIN_REFRESH_INTERVAL_MS = 5_000
+#: P9：下限改由 fa.config 提供（預設 5 秒），GUI 不再自己寫死。
+MIN_REFRESH_INTERVAL_MS = max(1, MONITOR_MIN_REFRESH_SECONDS) * 1000
 #: Below this coverage the covered average must not be read as a fund forecast.
 LOW_COVERAGE_THRESHOLD = 0.6
 #: Label of the "follow the session" choice in the interval combobox.
 INTERVAL_AUTO_LABEL = "自動（依時段）"
+
+#: 表格欄位定義（純資料，不碰 Tk；測試可直接斷言）。
+#: P9：`settlement` 是「成交價」（只有收盤競價後才有值），`basis` 標明它憑什麼
+#: 成為成交價（盤中未定稿／收盤競價／前收盤／隔夜）；`post` 只是最新報價。
+TABLE_COLUMNS = ("ticker", "name", "weight", "market", "currency", "session",
+                 "regular", "post", "settlement", "basis",
+                 "local", "fx", "cny", "contribution",
+                 "quote_time", "age", "status")
+TABLE_HEADINGS = {
+    "ticker": "代码",
+    "name": "名称",
+    "weight": "权重(%)",
+    "market": "市场",
+    "currency": "币别",
+    "session": "工作阶段",
+    "regular": "参考收市",
+    "post": "最新报价",
+    "settlement": "成交价",
+    "basis": "成交基准",
+    "local": "本地涨跌(%)",
+    "fx": "汇率涨跌(%)",
+    "cny": "人民币涨跌(%)",
+    "contribution": "净值贡献",
+    "quote_time": "报价时间(美东)",
+    "age": "Age",
+    "status": "状态",
+}
+TABLE_WIDTHS = {
+    "ticker": 80, "name": 116, "weight": 62, "market": 60,
+    "currency": 60, "session": 100, "regular": 84, "post": 84,
+    "settlement": 84, "basis": 104,
+    "local": 88, "fx": 88, "cny": 92, "contribution": 88,
+    "quote_time": 128, "age": 58, "status": 150,
+}
+TABLE_SORTABLE = frozenset({"weight", "local", "contribution", "age"})
+#: 右對齊的欄位（數字欄）。
+TABLE_RIGHT_ALIGNED = frozenset({
+    "weight", "regular", "post", "settlement", "local", "fx", "cny",
+    "contribution", "age",
+})
 
 #: §15.3 status vocabulary: machine code + Chinese gloss (M4-04).
 _QUALITY_TEXT = {
@@ -151,7 +196,7 @@ class PostMarketWindow(tk.Toplevel):
         self._last_payload = None
 
         # 刷新節奏：base 由 session／使用者選擇決定，實際 delay 再套失敗退避
-        self._base_interval_ms = 60000
+        self._base_interval_ms = max(1, MONITOR_DEFAULT_REFRESH_SECONDS) * 1000
         self._manual_interval_ms = None
         self._refresh_failures = 0
         self._last_error = None
@@ -224,44 +269,18 @@ class PostMarketWindow(tk.Toplevel):
         self.lbl_time.pack(pady=2)
 
         # 表格区（M4：§15.3 的 15 欄，工作階段與市場各自成欄）
-        columns = ("ticker", "name", "weight", "market", "currency", "session",
-                   "regular", "post", "local", "fx", "cny", "contribution",
-                   "quote_time", "age", "status")
-        headings = {
-            "ticker": "代码",
-            "name": "名称",
-            "weight": "权重(%)",
-            "market": "市场",
-            "currency": "币别",
-            "session": "工作阶段",
-            "regular": "参考收市",
-            "post": "最新报价",
-            "local": "本地涨跌(%)",
-            "fx": "汇率涨跌(%)",
-            "cny": "人民币涨跌(%)",
-            "contribution": "净值贡献",
-            "quote_time": "报价时间(美东)",
-            "age": "Age",
-            "status": "状态",
-        }
-        widths = {
-            "ticker": 80, "name": 116, "weight": 62, "market": 60,
-            "currency": 60, "session": 100, "regular": 84, "post": 84,
-            "local": 88, "fx": 88, "cny": 92, "contribution": 88,
-            "quote_time": 128, "age": 58, "status": 150,
-        }
-        sortable = {"weight", "local", "contribution", "age"}
+        # P9：欄位定義移到模組層（TABLE_*），方便無 Tk 的測試斷言。
+        columns = TABLE_COLUMNS
         self.tree = ttk.Treeview(self, columns=columns, show="headings", height=12)
         for column in columns:
-            if column in sortable:
-                self.tree.heading(column, text=headings[column],
+            if column in TABLE_SORTABLE:
+                self.tree.heading(column, text=TABLE_HEADINGS[column],
                                   command=lambda c=column: self._sort_by(c))
             else:
-                self.tree.heading(column, text=headings[column])
-            anchor = "w" if column == "name" else "e" if column in (
-                "weight", "regular", "post", "local", "fx", "cny",
-                "contribution", "age") else "center"
-            self.tree.column(column, width=widths[column], anchor=anchor)
+                self.tree.heading(column, text=TABLE_HEADINGS[column])
+            anchor = "w" if column == "name" else (
+                "e" if column in TABLE_RIGHT_ALIGNED else "center")
+            self.tree.column(column, width=TABLE_WIDTHS[column], anchor=anchor)
 
         self.tree.pack(fill="both", expand=True, padx=10, pady=10)
 
@@ -315,12 +334,12 @@ class PostMarketWindow(tk.Toplevel):
             self._base_interval_ms = int(self._manual_interval_ms)
             self._refresh_interval_ms = self._base_interval_ms
             return
-        interval = 60
+        interval = max(1, MONITOR_DEFAULT_REFRESH_SECONDS)
         session = (data or {}).get("session") or {}
         try:
-            interval = int(session.get("refresh_interval_seconds") or 60)
+            interval = int(session.get("refresh_interval_seconds") or max(1, MONITOR_DEFAULT_REFRESH_SECONDS))
         except (TypeError, ValueError):
-            interval = 60
+            interval = max(1, MONITOR_DEFAULT_REFRESH_SECONDS)
         self._base_interval_ms = max(1, interval) * 1000
         self._refresh_interval_ms = self._base_interval_ms
 
@@ -566,6 +585,8 @@ class PostMarketWindow(tk.Toplevel):
                 holding.get("quote_session") or "--",
                 _cell(holding.get("regular_price")),
                 _cell(holding.get("post_price")),
+                _cell(holding.get("settlement_price")),
+                holding.get("quote_basis_label") or "--",
                 _cell(holding.get("local_change"), "{:+.2f}%"),
                 _cell(holding.get("fx_change"), "{:+.2f}%"),
                 _cell(holding.get("cny_change"), "{:+.2f}%"),

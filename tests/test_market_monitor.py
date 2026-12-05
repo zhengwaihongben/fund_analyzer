@@ -16,7 +16,13 @@ from fa.data.fx_quote import (
     regular_close_instant,
 )
 from fa.data.intraday_provider import IntradayFetch
-from fa.data.providers import KIND_FX, KIND_INTRADAY, require_capability
+from fa.data.providers import (
+    INTRADAY_QUOTE_SESSIONS,
+    KIND_FX,
+    KIND_INTRADAY,
+    ProviderCapability,
+    require_capability,
+)
 from fa.market.quotes import IntradayBar
 
 UTC = dt.timezone.utc
@@ -146,6 +152,10 @@ class _MonitorCase(unittest.TestCase):
                               side_effect=lambda tickers, **kwargs: dict(self.closes)),
             mock.patch.object(market_monitor, "_nq_futures_return", return_value=1.0),
             mock.patch.object(market_monitor, "_yesterday_official_return", return_value=0.5),
+            # P7 hermetic default: only the built-in feed is configured, so the
+            # suite never depends on a developer's Alpaca credential.
+            mock.patch("fa.data.providers.available_intraday_providers",
+                       return_value=("yahoo",)),
         ]
         for patcher in patches:
             patcher.start()
@@ -441,6 +451,206 @@ class OvernightCapabilityGateTests(_MonitorCase):
         self.assertTrue(data["session_quotes_supported"])
         self.assertEqual(data["session_quotes_gap"], [])
         self.assertEqual(calls, ["CLOSED"])  # legacy unconditional fetch
+
+
+class _DeclaredProvider:
+    """A provider that declares the overnight session (P7)."""
+
+    def __init__(self, name="alpaca", states=None, bars=()):
+        self.name = name
+        self.capability = ProviderCapability(
+            provider=name, kind=KIND_INTRADAY,
+            session_states=frozenset(states or INTRADAY_QUOTE_SESSIONS))
+        self._bars = tuple(bars)
+        self.sessions_seen = []
+
+    def supports_session(self, session_state: str) -> bool:
+        return session_state in self.capability.session_states
+
+    def fetch(self, request):
+        self.sessions_seen.append(request.session_state)
+        return IntradayFetch(provider=self.name, bars=self._bars,
+                             ok=bool(self._bars), fetched_at=request.as_of,
+                             attempts=1)
+
+
+class OvernightProviderSelectionTests(_MonitorCase):
+    """P7: a configured overnight provider takes the session over."""
+
+    def _switch_to(self, stub):
+        patches = [
+            mock.patch("fa.data.providers.available_intraday_providers",
+                       return_value=("yahoo", stub.name)),
+            mock.patch(
+                "fa.data.providers.capabilities",
+                side_effect=lambda name, kind: (
+                    None if kind != KIND_INTRADAY else
+                    {"yahoo": _FakeProvider.capability,
+                     stub.name: stub.capability}.get(name))),
+            mock.patch("fa.data.intraday_provider.get_intraday_provider",
+                       side_effect=lambda name="yahoo": stub),
+        ]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_without_a_credential_the_payload_keeps_the_degraded_path(self):
+        data = self.build(utc(2026, 12, 7, 2, 0))
+        self.assertEqual(data["session"]["session_state"], "OVERNIGHT")
+        self.assertNotIn("session_quotes_provider", data)
+        self.assertEqual(data["session_quotes_gap"], ["OVERNIGHT"])
+        self.assertEqual(data["provider"]["provider"], "yfinance")
+        self.assertEqual(data["provider"]["unavailable_reason"],
+                         "session-not-supported:OVERNIGHT")
+        self.assertEqual(data["holdings"][0]["provider"], "yfinance")
+
+    def test_a_configured_overnight_provider_takes_the_session_over(self):
+        now = utc(2026, 12, 7, 2, 0)
+        stub = _DeclaredProvider(bars=[
+            _bar("NVDA", end=utc(2026, 12, 7, 1, 59), close=110.0,
+                 session="OVERNIGHT"),
+        ])
+        self._switch_to(stub)
+        self.closes = {"NVDA": (dt.date(2026, 12, 4), 100.0)}
+        data = self.build(now)
+
+        self.assertEqual(data["session"]["session_state"], "OVERNIGHT")
+        self.assertIs(data["session_quotes_supported"], True)
+        self.assertEqual(data["session_quotes_gap"], [])
+        self.assertEqual(data["session_quotes_provider"], "alpaca")
+        self.assertEqual(data["provider"]["provider"], "alpaca")
+        self.assertEqual(stub.sessions_seen, ["OVERNIGHT"])
+        nvda = data["holdings"][0]
+        self.assertEqual(nvda["provider"], "alpaca")
+        self.assertEqual(nvda["post_price"], 110.0)
+        missing = [h for h in data["holdings"] if h["ticker"] == "MSFT"][0]
+        self.assertIsNone(missing["post_price"])  # never synthesised
+        self.assertEqual(missing["quality_status"], "missing")
+        self.assertTrue(any("alpaca" in message for message in data["messages"]))
+
+    def test_the_choice_follows_the_registry_not_a_provider_name(self):
+        now = utc(2026, 12, 7, 2, 0)
+        stub = _DeclaredProvider(name="beta-feed", bars=[
+            _bar("NVDA", end=utc(2026, 12, 7, 1, 59), close=110.0,
+                 session="OVERNIGHT"),
+        ])
+        self._switch_to(stub)
+        self.closes = {"NVDA": (dt.date(2026, 12, 4), 100.0)}
+        data = self.build(now)
+        self.assertEqual(data["session_quotes_provider"], "beta-feed")
+        self.assertEqual(data["session_quotes_gap"], [])
+
+
+class QuoteBasisTests(_MonitorCase):
+    """P9: the settlement price only exists after the 16:00 closing cross."""
+
+    def _regular_bars(self):
+        self.bars = [
+            _bar("NVDA", end=utc(2026, 11, 25, 14, 59), close=110.0),
+            _bar("MSFT", end=utc(2026, 11, 25, 14, 59), close=99.5),
+        ]
+        self.closes = {
+            "NVDA": (dt.date(2026, 11, 24), 100.0),
+            "MSFT": (dt.date(2026, 11, 24), 90.0),
+        }
+
+    def test_a_live_quote_before_the_close_is_never_a_settlement_price(self):
+        self._regular_bars()
+        data = self.build(utc(2026, 11, 25, 15, 0))  # 10:00 ET
+        row = data["holdings"][0]
+        self.assertEqual(row["quote_basis"], "live")
+        self.assertFalse(row["quote_basis_final"])
+        self.assertFalse(row["quote_basis_usable"])
+        self.assertIsNone(row["settlement_price"])
+        self.assertEqual(row["post_price"], 110.0)  # 報價照樣顯示
+        self.assertEqual(row["quote_basis_label"], "盘中(未定稿)")
+
+    def test_after_the_close_the_same_bar_becomes_the_settlement_price(self):
+        self._regular_bars()
+        data = self.build(utc(2026, 11, 25, 21, 5))  # 16:05 ET
+        row = data["holdings"][0]
+        self.assertEqual(row["quote_basis"], "session-close")
+        self.assertTrue(row["quote_basis_final"])
+        self.assertTrue(row["quote_basis_usable"])
+        self.assertEqual(row["settlement_price"], 110.0)
+
+    def test_a_row_without_a_bar_says_unavailable_instead_of_borrowing_a_price(self):
+        self._regular_bars()
+        self.bars = self.bars[:1]  # MSFT 沒有 bar
+        data = self.build(utc(2026, 11, 25, 21, 5))
+        missing = [row for row in data["holdings"]
+                   if row["ticker"] == "MSFT"][0]
+        self.assertEqual(missing["quote_basis"], "unavailable")
+        self.assertIsNone(missing["settlement_price"])
+
+
+class OvernightSettlementTests(OvernightProviderSelectionTests):
+    """P9/C3: an overnight bar is never the current trade date's settlement."""
+
+    def test_the_overnight_bar_never_becomes_the_settlement_price(self):
+        now = utc(2026, 12, 8, 2, 0)  # 2026-12-07 21:00 ET
+        stub = _DeclaredProvider(bars=[
+            _bar("NVDA", end=utc(2026, 12, 8, 1, 59), close=111.0,
+                 session="OVERNIGHT"),
+        ])
+        self._switch_to(stub)
+        self.closes = {"NVDA": (dt.date(2026, 12, 4), 100.0)}
+        data = self.build(now)
+        row = data["holdings"][0]
+        self.assertEqual(data["session"]["session_state"], "OVERNIGHT")
+        self.assertEqual(row["quote_basis"], "overnight")
+        self.assertFalse(row["quote_basis_final"])
+        self.assertFalse(row["quote_basis_usable"])
+        self.assertIsNone(row["settlement_price"])
+        self.assertIsNotNone(row["post_price"])  # 隔夜報價可以顯示
+        self.assertEqual(row["quote_basis_label"], "隔夜(下一交易日)")
+
+
+class MonitorRunRecordingTests(_MonitorCase):
+    """P9/C5-C6: a run is recorded into the existing snapshot store."""
+
+    def _recorder(self):
+        from fa.analysis.monitor_run import RunRecorder
+        from fa.data import quote_repository
+
+        db_path = self.save_dir / "monitor_runs.db"
+        self.db_path = db_path
+        return RunRecorder(
+            saver=lambda record: quote_repository.save_snapshot(record, db_path))
+
+    def test_a_run_is_written_and_read_back_after_a_restart(self):
+        self.bars = [
+            _bar("NVDA", end=utc(2026, 11, 25, 14, 59), close=110.0),
+            _bar("MSFT", end=utc(2026, 11, 25, 14, 59), close=99.5),
+        ]
+        self.closes = {
+            "NVDA": (dt.date(2026, 11, 24), 100.0),
+            "MSFT": (dt.date(2026, 11, 24), 90.0),
+        }
+        data = self.build(utc(2026, 11, 25, 21, 5), run_recorder=self._recorder())
+        self.assertTrue(data["run"]["saved"])
+        self.assertEqual(data["run"]["kind"], "post-market-monitor")
+        self.assertEqual(data["run"]["session_state"], "POST_MARKET")
+        self.assertTrue(data["run"]["run_id"].startswith("post-market-monitor:"))
+
+        from fa.analysis.monitor_run import load_run
+
+        stored = load_run(data["run"]["snapshot_id"], self.db_path)
+        self.assertIsNotNone(stored)  # 從 DB 讀回（模擬重啟）
+        self.assertEqual(stored["run_id"], data["run"]["run_id"])
+        self.assertEqual(stored["quote_basis_counts"], {"session-close": 2})
+
+    def test_the_payload_has_no_run_section_without_a_recorder(self):
+        self.bars = [
+            _bar("NVDA", end=utc(2026, 11, 25, 14, 59), close=110.0),
+            _bar("MSFT", end=utc(2026, 11, 25, 14, 59), close=99.5),
+        ]
+        self.closes = {
+            "NVDA": (dt.date(2026, 11, 24), 100.0),
+            "MSFT": (dt.date(2026, 11, 24), 90.0),
+        }
+        data = self.build(utc(2026, 11, 25, 21, 5))
+        self.assertNotIn("run", data)
 
 
 if __name__ == "__main__":  # pragma: no cover - manual runs

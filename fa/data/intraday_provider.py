@@ -277,6 +277,62 @@ def get_intraday_provider(name: str = PROVIDER_YAHOO) -> IntradayProvider:
     return _PROVIDERS[key]
 
 
+def supporting_intraday_providers(session_state: str, *,
+                                  exclude: str | None = None) -> tuple[str, ...]:
+    """Usable intraday providers whose capability declares ``session_state``.
+
+    Derived from the registry (:func:`fa.data.providers.available_intraday_providers`
+    + :func:`fa.data.providers.capabilities`), so a provider becomes selectable
+    by declaring the session — no per-provider branch here.
+    """
+    from fa.data.providers import (
+        KIND_INTRADAY,
+        available_intraday_providers,
+        capabilities,
+    )
+
+    out: list[str] = []
+    for name in available_intraday_providers():
+        if exclude is not None and name == exclude:
+            continue
+        capability = capabilities(name, KIND_INTRADAY)
+        if capability is None:
+            continue
+        if session_state in frozenset(capability.session_states or ()):
+            out.append(name)
+    return tuple(out)
+
+
+def select_session_provider(
+    session_state: str,
+    *,
+    default: IntradayProvider | None = None,
+    factory=None,
+) -> tuple[IntradayProvider, bool]:
+    """Pick the provider that can serve ``session_state``.
+
+    Returns ``(provider, switched)``.  The default provider wins whenever it
+    declares the session — that keeps the pre-23/5 and no-credential paths
+    byte-identical.  Only when it does not does the selection fall through to
+    the first registry provider that does (opt-in providers are registered
+    only once configured).  When nobody declares it, the default is returned
+    unchanged so callers degrade honestly instead of guessing.
+    """
+    preferred = default if default is not None else get_intraday_provider()
+    if session_is_supported(preferred, session_state):
+        return preferred, False
+    build = factory or get_intraday_provider
+    exclude = getattr(preferred, "name", None)
+    for name in supporting_intraday_providers(session_state, exclude=exclude):
+        try:
+            candidate = build(name)
+        except Exception:  # noqa: BLE001 - 建不起來就換下一個，不影響降級路徑
+            continue
+        if session_is_supported(candidate, session_state):
+            return candidate, True
+    return preferred, False
+
+
 def reset_intraday_providers() -> None:
     """Drop cached providers (tests)."""
     _PROVIDERS.clear()
@@ -297,5 +353,7 @@ __all__ = [
     "YahooIntradayProvider",
     "get_intraday_provider",
     "reset_intraday_providers",
+    "select_session_provider",
     "session_is_supported",
+    "supporting_intraday_providers",
 ]

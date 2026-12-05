@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Provider registry: the 23/5 overnight gap is derived, never a constant."""
 import unittest
+from unittest import mock
 
 from fa.data import providers
 from fa.data.providers import (
@@ -63,6 +64,37 @@ class IntradayOvernightGapTests(unittest.TestCase):
         imported = set(vars(providers))
         for banned in ("requests", "yfinance", "pandas", "numpy"):
             self.assertNotIn(banned, imported)
+
+
+class AvailableIntradayProviderTests(unittest.TestCase):
+    """P7: the selectable provider set is derived, never a hardcoded list."""
+
+    def test_yahoo_is_always_available(self):
+        self.assertIn("yahoo", providers.available_intraday_providers())
+
+    def test_an_unconfigured_opt_in_provider_is_not_available(self):
+        with mock.patch.object(providers, "_alpaca_capability",
+                               return_value=None):
+            self.assertEqual(providers.available_intraday_providers(), ("yahoo",))
+
+    def test_a_configured_opt_in_provider_becomes_available(self):
+        cap = ProviderCapability(
+            provider="alpaca", kind=KIND_INTRADAY,
+            markets=frozenset({"US"}), asset_types=frozenset({"equity"}),
+            session_states=frozenset(INTRADAY_QUOTE_SESSIONS))
+        with mock.patch.object(providers, "_alpaca_capability",
+                               return_value=cap):
+            self.assertEqual(providers.available_intraday_providers(),
+                             ("yahoo", "alpaca"))
+            self.assertIs(providers.capabilities("alpaca", KIND_INTRADAY), cap)
+
+    def test_available_providers_are_registry_derived(self):
+        fake = ProviderCapability(
+            provider="beta-feed", kind=KIND_INTRADAY,
+            session_states=frozenset({"OVERNIGHT"}))
+        with mock.patch.dict(providers._OPT_IN_INTRADAY,
+                             {"beta-feed": lambda: fake}):
+            self.assertIn("beta-feed", providers.available_intraday_providers())
 
 
 if __name__ == "__main__":

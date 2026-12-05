@@ -1,5 +1,23 @@
 # -*- coding: utf-8 -*-
-"""Monitor-M4 GUI: status vocabulary, summary, controls, backoff, close (M4-01…M4-09)."""
+"""Monitor-M4 GUI: status vocabulary, summary, controls, backoff, close (M4-01…M4-09).
+
+驗證環境注意：Tk 初始化偶發失敗（環境級，非回歸）
+------------------------------------------------
+本機 conda 環境（Python 3.11.16 / Tk 8.6）會偶發在建立 ``tk.Tk()`` 的瞬間拋出::
+
+    _tkinter.TclError: invalid command name "tcl_findLibrary"
+    _tkinter.TclError: Can't find a usable init.tcl ...
+    _tkinter.TclError: ... This probably means that tk wasn't installed properly.
+
+這三個都與本例的狀態機／表格邏輯無關，判讀方式：
+
+- 症狀會**換測試**：同一輪失敗的 case，下一輪可能換成另一條 GUI 測試；
+- 單獨重跑那條測試仍可能失敗（不是「重跑就會過」的普通 flake）；
+- 設定 ``TCL_LIBRARY``/``TK_LIBRARY`` 指向 env 的 ``tcl/tcl8.6``、``tcl/k8.6``
+  也無改善，故不是 lib 路徑問題，是 Tk 直譯器初始化競態；
+- 只有當失敗訊息**不是**上述 TclError 時，才需要當成回歸處理。後續驗證卡把本檔
+  列入登記清單時，請標注「環境級、單獨重跑仍可能失敗」。
+"""
 import datetime as dt
 import tempfile
 import tkinter as tk
@@ -215,7 +233,11 @@ class PostMarketWindowM4Tests(unittest.TestCase):
         for column in ("market", "session", "currency", "fx", "cny",
                        "contribution"):
             self.assertIn(column, columns)
-        self.assertEqual(len(columns), 15)
+        # P9 新增 settlement（成交价）與 basis（成交基准）兩欄：15 → 17。
+        # 保持「必須存在」的逐欄斷言＋精確數量，不用長度單獨代替內容檢查。
+        for column in ("settlement", "basis"):
+            self.assertIn(column, columns)
+        self.assertEqual(len(columns), 17)
 
         self.window._update_ui(payload(holdings=[
             holding("NVDA", weight=60.0, market="US", currency="USD",
