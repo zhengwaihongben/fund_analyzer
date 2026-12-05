@@ -21,8 +21,11 @@ False，監控與 GUI 走既有的誠實降級路徑，行為與沒有這個模�
 
 1. 到 Alpaca 申請帳號與 **data** 用的 key（Basic 方案即可；BOATS 歷史 bar 有
    約 15 分鐘延遲）。
-2. 二選一放憑證：
-   - 環境變數（優先）：`FA_ALPACA_KEY_ID`、`FA_ALPACA_SECRET`
+2. 三選一放憑證（後兩者優先序：環境變數 > 使用者設定檔）：
+   - 環境變數：`FA_ALPACA_KEY_ID`、`FA_ALPACA_SECRET`
+   - GUI：主視窗「設定」→「Alpaca 隔夜報價」區塊，填 Key ID／Secret 後按
+     「儲存」；同一個區塊有「測試連線」（背景執行緒打一次最近的 BOATS bars，
+     不會卡住視窗）與「清除」。介面只顯示遮罩值，Secret 不會明文回填。
    - 使用者設定檔（原子寫入、0600）：
 
      ```python
@@ -104,8 +107,9 @@ python -m pytest tests/test_alpaca_provider.py tests/test_providers.py tests/tes
 
 - **沒有接進 `market_monitor`**：P6 只提供能力，讓誰吃、怎麼標記仍是
   `fa/analysis/market_monitor.py` 的決定（另一張卡），本卡禁止改它。
-- **沒有 GUI 設定畫面**：目前只能用環境變數或
-  `set_alpaca_credentials()`；GUI 設定頁屬 `fa/gui/` 範圍。
+- **GUI 只有設定區塊，沒有行情畫面**：`fa/gui/settings_dialog.py` 的
+  「Alpaca 隔夜報價」區塊可以輸入／保存／清除憑證與測試連線；行情仍由
+  provider 層提供，GUI 不另外顯示 Alpaca 專屬圖表。
 - **沒有 rate limiter**：請求量小（一個監控輪 ≤ 數檔），先以 200 次/分鐘的
   capability 宣告為準，超量由 429 明確擋下。
 - **沒有把 Alpaca 放進 `provider_health` 的健康矩陣**：等真的有 lane 消費它再
