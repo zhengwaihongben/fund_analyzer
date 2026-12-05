@@ -1,15 +1,18 @@
 # -*- coding: utf-8 -*-
-"""Provider registry: the 23/5 overnight gap is declared, not merely implied."""
+"""Provider registry: the 23/5 overnight gap is derived, never a constant."""
 import unittest
 
 from fa.data import providers
 from fa.data.providers import (
-    INTRADAY_UNSUPPORTED_SESSIONS,
+    INTRADAY_QUOTE_SESSIONS,
     KIND_INTRADAY,
     KIND_PRICE,
+    ProviderCapability,
     capabilities,
     unsupported_sessions,
 )
+
+DECLARED = {"PRE_MARKET", "REGULAR_SESSION", "EARLY_CLOSE", "POST_MARKET"}
 
 
 class IntradayOvernightGapTests(unittest.TestCase):
@@ -19,11 +22,27 @@ class IntradayOvernightGapTests(unittest.TestCase):
         assert cap is not None
         self.assertNotIn("OVERNIGHT", cap.session_states)
 
-    def test_overnight_is_a_named_gap(self):
-        self.assertIn("OVERNIGHT", INTRADAY_UNSUPPORTED_SESSIONS)
+    def test_the_gap_is_derived_from_the_capability(self):
+        # yahoo declares the four legacy sessions, so only OVERNIGHT is missing.
+        self.assertEqual(unsupported_sessions("yahoo", KIND_INTRADAY),
+                         frozenset({"OVERNIGHT"}))
+
+    def test_a_provider_that_declares_overnight_has_no_gap(self):
+        cap = ProviderCapability(
+            provider="future", kind=KIND_INTRADAY,
+            session_states=frozenset(DECLARED | {"OVERNIGHT"}))
         self.assertEqual(
-            unsupported_sessions("yahoo", KIND_INTRADAY),
-            frozenset({"OVERNIGHT"}))
+            unsupported_sessions("future", KIND_INTRADAY, capability=cap),
+            frozenset())
+        # And the derivation tracks the live capability too, not a constant.
+        self.assertEqual(
+            frozenset(INTRADAY_QUOTE_SESSIONS) - frozenset(cap.session_states),
+            frozenset())
+
+    def test_pause_is_not_a_quote_session(self):
+        # The venue is not trading during the pause: it must not be a gap.
+        self.assertNotIn("PAUSE", INTRADAY_QUOTE_SESSIONS)
+        self.assertIn("OVERNIGHT", INTRADAY_QUOTE_SESSIONS)
 
     def test_other_kinds_and_unknown_providers_have_no_session_gap(self):
         self.assertEqual(unsupported_sessions("yahoo", KIND_PRICE), frozenset())
@@ -38,9 +57,7 @@ class IntradayOvernightGapTests(unittest.TestCase):
     def test_declared_sessions_are_unchanged(self):
         cap = capabilities("yahoo", KIND_INTRADAY)
         assert cap is not None
-        self.assertLessEqual(
-            {"PRE_MARKET", "REGULAR_SESSION", "EARLY_CLOSE", "POST_MARKET"},
-            set(cap.session_states))
+        self.assertLessEqual(DECLARED, set(cap.session_states))
 
     def test_registry_still_imports_without_third_party_modules(self):
         imported = set(vars(providers))

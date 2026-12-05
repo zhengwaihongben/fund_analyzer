@@ -371,6 +371,29 @@ class PayloadTests(_MonitorCase):
             self.assertIn(key, data, "M5 must not shrink the M1-M4 payload")
 
 
+class DegradedRoundValidityTests(_MonitorCase):
+    """23/5: an unavailable empty round must never look like a valid snapshot."""
+
+    def test_an_unavailable_session_never_produces_a_valid_snapshot(self):
+        from fa.analysis import monitor_snapshot
+
+        now = utc(2026, 12, 7, 2, 0)  # OVERNIGHT: the provider declares no quotes
+        data = self.build(now)
+        record = monitor_snapshot.snapshot_from_payload(data, snapshot_at=now)
+        self.assertFalse(data["provider"]["ok"])
+        self.assertTrue(data["provider"]["unavailable"])
+        self.assertNotEqual(record["provider_status"], "ok")
+        self.assertIs(record["is_valid"], False)
+
+    def test_a_healthy_but_empty_round_is_not_valid_either(self):
+        from fa.analysis import monitor_snapshot
+
+        now = utc(2026, 11, 25, 15, 0)  # no bars: an empty but pre-event round
+        data = self.build(now)
+        record = monitor_snapshot.snapshot_from_payload(data, snapshot_at=now)
+        self.assertIs(record["is_valid"], False)
+
+
 class OvernightCapabilityGateTests(_MonitorCase):
     """23/5: the overnight book is a declared provider gap, not an empty result."""
 
@@ -394,6 +417,13 @@ class OvernightCapabilityGateTests(_MonitorCase):
         self.assertEqual(data["provider"]["unavailable_reason"],
                          "session-not-supported:OVERNIGHT")
         self.assertTrue(any("OVERNIGHT" in message for message in data["messages"]))
+
+    def test_pause_is_gated_by_the_same_predicate(self):
+        now = utc(2026, 12, 8, 1, 30)  # 2026-12-07 20:30 ET: maintenance pause
+        data = self.build(now)
+        self.assertEqual(data["session"]["session_state"], "PAUSE")
+        self.assertIs(data["session_quotes_supported"], False)
+        self.assertIn("PAUSE", data["session_quotes_gap"])
 
     def test_the_gate_does_not_exist_before_2026_12_06(self):
         now = utc(2025, 6, 10, 1, 30)  # 2025-06-09 21:30 ET: still CLOSED then

@@ -59,6 +59,7 @@ _QUALITY = {
     "partial": "部分覆蓋",
     "unusable": "不可用",
     "insufficient": "資料不足",
+    "awaiting-close": "待收盤定稿",
     "failed": "失敗",
     "unknown": "未知",
 }

@@ -953,5 +953,47 @@ class UsTimezoneAliasTests(unittest.TestCase):
         self.assertEqual(bar_trading_date(late, "Asia/Shanghai"), date(2026, 12, 12))
 
 
+    def test_lowercase_aliases_apply_the_235_rule_identically(self) -> None:
+        """Vendor metadata is not case-stable: ``est`` must behave like ``EST``."""
+        for zone_name in ("america/new_york", "us/eastern", "est", "edt",
+                          "america/detroit"):
+            with self.subTest(zone=zone_name):
+                self.assertEqual(
+                    bar_trading_date(self.OVERNIGHT_STAMP, zone_name),
+                    date(2026, 12, 7),
+                )
+
+    def test_case_variants_are_the_same_alias(self) -> None:
+        canonical = bar_trading_date(self.OVERNIGHT_STAMP, "America/New_York")
+        for zone_name in ("EST", "est", "Est", "eSt", " EDT ",
+                          "America/New_York", "america/new_york"):
+            with self.subTest(zone=zone_name):
+                self.assertEqual(bar_trading_date(self.OVERNIGHT_STAMP, zone_name),
+                                 canonical)
+
+    def test_lowercase_alias_does_not_emit_a_degradation_warning(self) -> None:
+        with self.assertNoLogs("fa.data.price_provider", level="WARNING"):
+            bar_trading_date(self.OVERNIGHT_STAMP, "est")
+
+    def test_is_us_session_zone_agrees_with_bar_trading_date_on_case(self) -> None:
+        """The two readers of the alias table must never disagree (t13)."""
+        from fa.data.qdii_market import is_us_session_zone
+
+        for zone_name in ("America/New_York", "america/new_york", "US/Eastern",
+                          "us/eastern", "EST", "est", "EDT", "edt",
+                          "America/Detroit", "america/detroit"):
+            with self.subTest(zone=zone_name):
+                self.assertTrue(is_us_session_zone(zone_name))
+                self.assertEqual(bar_trading_date(self.OVERNIGHT_STAMP, zone_name),
+                                 date(2026, 12, 7))
+
+    def test_non_us_and_missing_names_are_not_us_in_both_places(self) -> None:
+        from fa.data.qdii_market import is_us_session_zone
+
+        for zone_name in ("Asia/Shanghai", "Europe/London", "Not/AZone", "", None):
+            with self.subTest(zone=zone_name):
+                self.assertFalse(is_us_session_zone(zone_name))
+
+
 if __name__ == "__main__":
     unittest.main()

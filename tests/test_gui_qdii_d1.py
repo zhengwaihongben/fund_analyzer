@@ -6,7 +6,7 @@ import unittest
 
 from fa.application.estimation import EstimationView
 from fa.gui.formatting import disclosure_type_text, scope_text
-from fa.gui.qdii_estimate import quality_lines, summary_fields
+from fa.gui.qdii_estimate import headline_text, quality_lines, summary_fields
 from fa.models.estimation import LookAheadStatus, resolve_pit_status
 
 
@@ -84,6 +84,29 @@ class FormattingTests(unittest.TestCase):
             resolve_pit_status(disclosure_date=None, disclosure_date_type="unknown",
                                target_date=__import__("datetime").date(2026, 1, 1)),
             LookAheadStatus.UNKNOWN)
+
+
+class AwaitingCloseHeadlineTests(unittest.TestCase):
+    """23/5 決策 A：awaiting-close 的標題是「延後」，不是「無法估算」。"""
+
+    def test_headline_defers_without_leaking_the_status(self) -> None:
+        view = _view({"status": "awaiting-close", "estimated_return": None,
+                      "estimated_nav": None,
+                      "bar_final_at": "2026-12-07T21:30:00+00:00"})
+        text, emphasis = headline_text(view)
+        self.assertEqual(emphasis, "muted")
+        self.assertIn("延後", text)
+        self.assertNotIn("awaiting-close", text)
+        self.assertNotIn("無法估算", text)
+
+    def test_summary_panel_says_when_the_bar_settles(self) -> None:
+        view = _view({"status": "awaiting-close",
+                      "bar_final_at": "2026-12-07T21:30:00+00:00"})
+        fields = dict(summary_fields(view))
+        self.assertEqual(fields.get("收盤定稿"), "2026-12-07T21:30:00+00:00")
+
+    def test_summary_panel_has_no_settlement_row_for_a_normal_estimate(self) -> None:
+        self.assertNotIn("收盤定稿", dict(summary_fields(_view())))
 
 
 if __name__ == "__main__":  # pragma: no cover

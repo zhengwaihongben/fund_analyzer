@@ -37,13 +37,39 @@ from fa.utils.calendars import normalise_exchange
 #: ``EDT`` is not even a loadable IANA zone (``ZoneInfo("EDT")`` raises, which
 #: used to fall back to UTC silently).  Without this map ``ZoneInfo("EST")``
 #: loads as a fixed -05:00 zone and silently skips the 23/5 rule.
-_US_SESSION_ALIASES = {
-    EXCHANGE_TIMEZONE: EXCHANGE_TIMEZONE,
-    "US/Eastern": EXCHANGE_TIMEZONE,
-    "EST": EXCHANGE_TIMEZONE,
-    "EDT": EXCHANGE_TIMEZONE,
-    "America/Detroit": EXCHANGE_TIMEZONE,
-}
+class _CaseInsensitiveAliases(dict):
+    """Alias table that folds case and surrounding whitespace on lookup.
+
+    Vendor ``meta.exchangeTimezoneName`` is not case-stable: ``EST`` and ``est``
+    both occur for the same venue.  Two call sites read this table —
+    :func:`bar_trading_date` and :func:`fa.data.qdii_market.is_us_session_zone` —
+    and each used to compare case-sensitively, so a lowercase name could be
+    "US" to one and "not US" to the other, sending ``bar_trading_date`` into the
+    silent UTC fallback.  Folding inside the mapping keeps a *single* table and
+    a single case rule instead of a second helper that can drift.
+    """
+
+    @staticmethod
+    def _fold(key: object) -> str:
+        return str(key).strip().lower()
+
+    def __contains__(self, key: object) -> bool:
+        return dict.__contains__(self, self._fold(key))
+
+    def __getitem__(self, key):
+        return dict.__getitem__(self, self._fold(key))
+
+    def get(self, key, default=None):
+        return dict.get(self, self._fold(key), default)
+
+
+_US_SESSION_ALIASES = _CaseInsensitiveAliases({
+    EXCHANGE_TIMEZONE.lower(): EXCHANGE_TIMEZONE,
+    "us/eastern": EXCHANGE_TIMEZONE,
+    "est": EXCHANGE_TIMEZONE,
+    "edt": EXCHANGE_TIMEZONE,
+    "america/detroit": EXCHANGE_TIMEZONE,
+})
 
 log = logging.getLogger(__name__)
 
@@ -129,7 +155,7 @@ def bar_trading_date(stamp: datetime, exchange_timezone: str | None = None) -> d
         raise ValueError("price bar stamp 必須帶時區")
     if not exchange_timezone:
         return stamp.astimezone(timezone.utc).date()
-    if str(exchange_timezone).strip() in _US_SESSION_ALIASES:
+    if exchange_timezone in _US_SESSION_ALIASES:
         return trade_date_for(stamp)
     try:
         zone = ZoneInfo(exchange_timezone)

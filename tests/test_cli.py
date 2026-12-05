@@ -40,7 +40,7 @@ class StrictPitFlagTests(unittest.TestCase):
 class QdiiSummaryTests(unittest.TestCase):
     def _summary(self, **overrides):
         estimate = {
-            "status": "ok", "target_nav_date": "2026-10-22",
+            "status": "estimated", "target_nav_date": "2026-10-22",
             "base_nav_date": "2026-10-21", "nav_lag_days": 1,
             "base_nav": 1.0, "estimated_nav": 1.01, "estimated_return": 0.01,
             "coverage_ratio": 0.5, "holdings_included": 8, "holdings_excluded": 2,
@@ -69,6 +69,21 @@ class QdiiSummaryTests(unittest.TestCase):
 
     def test_summary_defaults_to_strict_mode_off(self) -> None:
         self.assertIn("嚴格模式：關", self._summary(strict_pit=False))
+
+    def test_awaiting_close_prints_no_numbers(self) -> None:
+        """決策 A：收盤競價未發生時，CLI 不得印出任何估值數字。"""
+        text = self._summary(
+            status="awaiting-close", estimated_nav=None, estimated_return=None,
+            target_nav_date="2026-12-07",
+            bar_final_at="2026-12-07T21:30:00+00:00",
+            message="美股 2026-12-07 尚未定稿，暫不估算",
+        )
+        self.assertIn("目標交易日尚未收盤", text)
+        self.assertIn("final_at=2026-12-07T21:30:00+00:00", text)
+        self.assertNotIn("淨值估算", text)
+        self.assertNotIn("None", text)
+        self.assertNotIn("%", text)
+        self.assertNotIn("+0.00", text)
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -34,6 +34,7 @@ from fa.data.extended_hours_provider import (
     fetch_daily_closes,
     provider_status,
 )
+from fa.data.intraday_provider import session_is_supported
 from fa.data.providers import KIND_INTRADAY, unsupported_sessions
 from fa.data.fx_quote import (
     FX_MISSING_STATUSES,
@@ -376,16 +377,22 @@ def _fetch_fx(view: HoldingsView, reference_time: datetime,
                             unavailable=True, error_kind="provider-error")
 
 
-#: 23/5: session states whose quotes are only requested when the provider's
-#: declared capability covers them.  Everything else (closed, holiday, pause)
-#: keeps the legacy unconditional fetch.
-_GATED_SESSION_STATES = frozenset({"OVERNIGHT"})
+#: 23/5: sessions that only exist after 2026-12-06 21:00 ET.  Legacy states keep
+#: the unconditional fetch so the pre-event payload stays bit-identical.
+_GATED_SESSION_STATES = frozenset({"OVERNIGHT", "PAUSE"})
 
 
-def _declares_session_quotes(session_state: str, capability) -> bool:
-    """Whether the intraday provider declares support for ``session_state``."""
+def _declares_session_quotes(session_state: str, capability, provider=None) -> bool:
+    """Whether quotes for ``session_state`` can be requested at all.
+
+    Single source of truth: :func:`fa.data.intraday_provider.session_is_supported`
+    — the same predicate ``fetch`` uses before answering
+    ``session-not-supported:<state>``.  No second copy of the state list.
+    """
     if session_state not in _GATED_SESSION_STATES:
         return True
+    if provider is not None:
+        return session_is_supported(provider, session_state)
     declared = getattr(capability, "session_states", ()) or ()
     return session_state in frozenset(declared)
 
@@ -479,7 +486,7 @@ def build_market_monitor(
     # 23/5: the declared capability may not reach the overnight session.  Ask the
     # provider only when it says it covers this state; otherwise degrade loudly
     # instead of reporting an unsupported state's empty result as a failure.
-    supported = _declares_session_quotes(session_state, capability)
+    supported = _declares_session_quotes(session_state, capability, provider)
     result["session_quotes_supported"] = supported
     if supported:
         intraday = provider.fetch(
@@ -493,7 +500,8 @@ def build_market_monitor(
         declared_states = frozenset(
             getattr(capability, "session_states", ()) or ())
         gap = sorted(unsupported_sessions(
-            getattr(provider, "name", PROVIDER_NAME), KIND_INTRADAY))
+            getattr(provider, "name", PROVIDER_NAME), KIND_INTRADAY,
+            capability=capability) | {session_state})
         intraday = IntradayFetch(
             provider=getattr(provider, "name", PROVIDER_NAME),
             ok=False,

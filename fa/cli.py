@@ -211,7 +211,17 @@ def _run_qdii_evaluation(args) -> int:
 def _print_qdii_summary(fund_code: str, estimate: dict) -> None:
     """Compact QDII block for CLI users (the GUI shows the same numbers)."""
     status = estimate.get("status")
-    if status in ("up-to-date", "insufficient-data", "error", "no-nav"):
+    # 決策 A（23/5）：目標交易日還沒發生 16:00 ET Closing Cross，就沒有收盤價可
+    # 用；隔夜價屬信號層，不能冒充「淨值」。這條分支必須獨立於下面的白名單，
+    # 否則會掉進百分比／覆蓋率的格式印出 `None` 與 `+0.00%`。
+    if status == "awaiting-close":
+        print(f"[QDII] {fund_code} 目標交易日尚未收盤"
+              "（16:00 ET Closing Cross 未發生），本次不給估算值")
+        print(f"[QDII] {fund_code} 尚未定稿：final_at={estimate.get('bar_final_at') or '--'}"
+              f"（目標日 {estimate.get('target_nav_date') or '--'}）")
+        return
+    # 白名單（不是denylist）：只有真正算出估值的狀態才進數字區塊。
+    if status not in ("estimated", "partial"):
         print(f"[QDII] {fund_code} 未產生估算：{estimate.get('message') or status}")
         return
     print(f"\n[QDII] {fund_code} 淨值估算")

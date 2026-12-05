@@ -82,3 +82,54 @@ H3 之前的 `market_prices` 列沒有 `available_at`／`fetched_at` 證據，
   awaiting-close 且 `list_estimations` 為空；同一目標日在收盤後可以估。
 - `tests/test_qdii.py`、`tests/test_qdii_estimator_stale_endpoints.py`、
   `tests/test_nav_estimator_v2.py` 共 78 passed。
+- `tests/test_cli.py::QdiiSummaryTests::test_awaiting_close_prints_no_numbers`：
+  CLI 在 awaiting-close 時不印任何 `%`／`None`／估算值。
+- `tests/test_gui_formatting.py::StatusTests::test_awaiting_close_is_deferred_not_failed`
+  與 `tests/test_gui_qdii_d1.py::AwaitingCloseHeadlineTests`：GUI 只顯示中文
+  「待收盤定稿」／「延後估算」，英文 status 原值不外洩。
+
+## 刻意修正，不是回歸：end 剪裁與 pre-gate finality 丟棄
+
+`_frame_from_chart` 的兩個新行為對 **2026-12-06 21:00 ET 之前**同樣生效，
+因為它們是資料衛生，不是 23/5 規則：
+
+- **`end` 剪裁**：供應商會多送一天（`period2 = end + 1 day`）。base 版把多送
+  的那一天一起寫進 `market_prices`，現在丟掉。實測 `end="2025-06-09"`：
+  base 3 列、現版 2 列。**已產出的估值數字不變**（`point_on_or_before` 本來
+  就只取 `<= target` 的點），改變的只有 DB 的 bar 列數。
+- **finality 丟棄**：US bar 在 `us_bar_final_at(trade_date)` 之前不落庫。對
+  pre-gate 的歷史日期那個時刻早已過去，沒有東西會被丟。
+
+因此審查時看到 base/現版的 `market_prices` 列數不同屬預期；判準是
+`price_date <= target` 且不存在 `price_date > target` 的列。
+
+## 兩個殘留風險的處置
+
+1. **awaiting-close 仍會寫 `market_prices`**：決策 A 的「零寫入」只約束
+   `estimation_runs` / `estimation_results`。bar 是市場觀測值、不是估值，
+   寫入不改變任何淨值，且讓下一次分析不必重抓，因此刻意保留。驗證方式：
+   `repository.list_estimations(code) == []`，同時 `market_prices` 有當日 bar。
+2. **`refresh_data=True` 會覆寫 `refresh` 欄位**：awaiting-close 的紀錄由
+   `_empty_record` 產生，**不掛 `refresh` / `refresh_report`**，所以重放
+   （同一 `as_of` 再跑一次）不會被前一次的刷新結果污染；狀態每次都由
+   `us_bar_is_final(target_date, now=as_of)` 即時重算。
+
+## t9 審查留下的三條 latent（只記錄，不修）
+
+- **F-b `refresh_data=True` 與 `as_of` 併用**：仍會下載並寫入 `market_prices`
+  （決策 A 只擋 `estimation_runs`/`estimation_results`）。目前沒有生產呼叫端
+  同時指定兩者；若未來要支援「補算歷史＋強制刷新」，需先決定它是否違反 PIT。
+- **F-c 假日的 `us_bar_final_at` 回 21:30Z**：假日沒有 bar，這個時間點只是沿用
+  `REGULAR_CLOSE` 的推導值，無害；不要拿它當「假日有 bar」的證據。
+- **F-d 批次入口對 awaiting-close 的措辭**：批次流程把它歸進「未完成／失敗」，
+  語意偏「失敗」，實際是「延後」。本輪只修 CLI 與 GUI 的措辭，批次入口不在卡
+  的 inScope。
+
+## 時區別名大小寫（t13）
+
+`_US_SESSION_ALIASES` 改成大小寫不敏感的映射（`_CaseInsensitiveAliases`，lookup
+時做 `strip().lower()`），因此 `EST`/`est`/`America/New_York`/`america/new_york`
+對 `bar_trading_date` 與 `fa.data.qdii_market.is_us_session_zone` **兩處**都是
+同一個答案。之前兩邊各自大小寫敏感比對，vendor 回小寫時會出現「一邊說是美股、
+一邊說不是」，然後 `bar_trading_date` 靜默落 UTC fallback。非美與未知時區的
+行為沒有改變（未知仍 warning + UTC）。

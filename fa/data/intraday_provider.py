@@ -172,6 +172,12 @@ class YahooIntradayProvider:
         tickers = tuple(str(t) for t in request.tickers if t)
 
         if not self.supports_session(request.session_state):
+            # No ``kind`` on purpose: this answer predates 23/5 and its
+            # ``provider_status`` ("unavailable") is part of the pre-event
+            # snapshot digest verified in t7.  The 23/5 gated path in the
+            # monitor builds its own IntradayFetch with
+            # ``error_kind="session-not-supported"``, so the overnight/pause
+            # answer stays identifiable without changing legacy payloads.
             return self._unavailable(
                 f"{UNAVAILABLE_SESSION_PREFIX}{request.session_state}", as_of=as_of)
 
@@ -230,6 +236,22 @@ class YahooIntradayProvider:
         )
 
 
+def session_is_supported(provider, session_state: str) -> bool:
+    """Single predicate: does ``provider`` serve quotes for this session?
+
+    ``YahooIntradayProvider.fetch`` answers exactly this question before it
+    returns ``session-not-supported:<state>``, so callers (the monitor's
+    ``session_quotes_supported`` flag, the GUI) derive from the same source
+    instead of keeping a second copy of the state list.
+    """
+    supports = getattr(provider, "supports_session", None)
+    if callable(supports):
+        return bool(supports(session_state))
+    capability = getattr(provider, "capability", None)
+    declared = frozenset(getattr(capability, "session_states", ()) or ())
+    return str(session_state) in declared
+
+
 _PROVIDERS: dict[str, IntradayProvider] = {}
 
 
@@ -263,4 +285,5 @@ __all__ = [
     "YahooIntradayProvider",
     "get_intraday_provider",
     "reset_intraday_providers",
+    "session_is_supported",
 ]

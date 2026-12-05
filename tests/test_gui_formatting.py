@@ -77,6 +77,10 @@ class StatusTests(unittest.TestCase):
     def test_missing_status(self):
         self.assertEqual(formatting.status_text(None), "—")
 
+    def test_awaiting_close_is_deferred_not_failed(self) -> None:
+        """23/5 決策 A：awaiting-close 是「延後」，中文標籤不得外洩英文原值。"""
+        self.assertEqual(formatting.status_text("awaiting-close"), "待收盤定稿")
+
 
 class QualityTests(unittest.TestCase):
     def test_known_quality_levels(self):

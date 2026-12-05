@@ -154,6 +154,10 @@ def headline_text(view: EstimationView) -> tuple[str, str]:
         return "無法估算（品質不可用）", "muted"
     status = record.get("status")
     change = record.get("estimated_return")
+    if status == "awaiting-close":
+        # 23/5 決策 A：這是「延後」，不是「無法估算」——收盤競價還沒發生，
+        # 數字本身還不存在。英文 status 原值不進標題（使用者介面只有中文）。
+        return "延後估算（目標交易日尚未收盤）", "muted"
     if status in _STATUS_HEADLINE and change is not None:
         label = "預估" if status == "partial" else "估算"
         grade = str(policy.get("grade") or record.get("data_quality") or "")
@@ -183,7 +187,7 @@ def summary_fields(view: EstimationView) -> list[tuple[str, str]]:
         persisted = _PERSISTED_TEXT["live-saved" if view.persisted else "live-missing"]
     else:
         persisted = _PERSISTED_TEXT["handover"]
-    return [
+    rows = [
         ("基金代碼", str(record.get("fund_code") or MISSING)),
         ("上次官方淨值", _nav(record.get("base_nav"))),
         ("估算淨值", _nav(record.get("estimated_nav"))),
@@ -208,6 +212,10 @@ def summary_fields(view: EstimationView) -> list[tuple[str, str]]:
         ("Run ID", view.run_id or MISSING),
         ("寫入狀態", persisted),
     ]
+    if record.get("status") == "awaiting-close" and record.get("bar_final_at"):
+        # 決策 A：收盤競價還沒發生時，面板要交代「什麼時候才會有數字」。
+        rows.append(("收盤定稿", str(record.get("bar_final_at"))))
+    return rows
 
 
 def asset_table_rows(view: EstimationView) -> list[tuple]:

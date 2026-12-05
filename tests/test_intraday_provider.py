@@ -102,5 +102,34 @@ class IntradayProviderTests(unittest.TestCase):
         self.assertFalse(provider.supports_session("HOLIDAY"))
 
 
+class SessionSupportPredicateTests(unittest.TestCase):
+    """One predicate decides support: the flag and ``fetch`` must never disagree."""
+
+    def test_the_helper_matches_what_fetch_answers(self) -> None:
+        from fa.data.intraday_provider import session_is_supported
+
+        provider = get_intraday_provider()
+        for state in ("PRE_MARKET", "REGULAR_SESSION", "EARLY_CLOSE", "POST_MARKET"):
+            self.assertTrue(session_is_supported(provider, state), state)
+        for state in ("OVERNIGHT", "PAUSE", "CLOSED", "HOLIDAY"):
+            self.assertFalse(session_is_supported(provider, state), state)
+            result = provider.fetch(IntradayRequest(("AAPL",), state, NOW))
+            self.assertTrue(result.unavailable, state)
+            self.assertEqual(result.unavailable_reason,
+                             f"{UNAVAILABLE_SESSION_PREFIX}{state}")
+
+    def test_a_capability_only_provider_still_answers(self) -> None:
+        from fa.data.intraday_provider import session_is_supported
+        from fa.data.providers import KIND_INTRADAY, ProviderCapability
+
+        class _CapabilityOnly:
+            capability = ProviderCapability(
+                provider="future", kind=KIND_INTRADAY,
+                session_states=frozenset({"REGULAR_SESSION", "OVERNIGHT"}))
+
+        self.assertTrue(session_is_supported(_CapabilityOnly(), "OVERNIGHT"))
+        self.assertFalse(session_is_supported(_CapabilityOnly(), "PAUSE"))
+
+
 if __name__ == "__main__":  # pragma: no cover - manual runs
     unittest.main()

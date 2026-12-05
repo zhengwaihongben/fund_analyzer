@@ -18,11 +18,13 @@ KIND_FX = "fx"
 KIND_INTRADAY = "intraday"
 KINDS = (KIND_PRICE, KIND_FX, KIND_INTRADAY)
 
-#: 23/5: sessions the intraday feed explicitly cannot serve.  Declared here as a
-#: named gap (not merely left out of ``session_states``) so callers and the GUI
-#: can tell "the provider cannot deliver this session" apart from "no quotes
-#: happened to arrive".
-INTRADAY_UNSUPPORTED_SESSIONS: frozenset[str] = frozenset({"OVERNIGHT"})
+#: 23/5: sessions that must carry quotes when the venue trades them.  A provider
+#: whose ``session_states`` omits one of these is *missing* it.  PAUSE is
+#: deliberately absent: the venue is not trading then, so no source can serve it
+#: and it must not be reported as a capability gap.
+INTRADAY_QUOTE_SESSIONS: frozenset[str] = frozenset({
+    "PRE_MARKET", "REGULAR_SESSION", "EARLY_CLOSE", "POST_MARKET", "OVERNIGHT",
+})
 
 
 class UnsupportedProvider(RuntimeError):
@@ -117,7 +119,8 @@ PROVIDER_CAPABILITIES: tuple[ProviderCapability, ...] = (
         has_bid_ask=False,
         rate_limit_per_minute=60,
         notes="yfinance 1m 含盤前盤後（prepost=True），僅近 5 個交易日；"
-              "23/5 隔夜段（21:00–04:00 ET）未支援（見 INTRADAY_UNSUPPORTED_SESSIONS）",
+              "23/5 隔夜段（21:00–04:00 ET）未支援（由 INTRADAY_QUOTE_SESSIONS "
+              "減 session_states 推導）",
     ),
 )
 
@@ -217,22 +220,24 @@ def market_support(market: str, *, provider: str = "yahoo",
     return payload
 
 
-def unsupported_sessions(provider: str, kind: str) -> frozenset[str]:
-    """Sessions ``provider`` explicitly cannot deliver for ``kind``.
+def unsupported_sessions(provider: str, kind: str, *,
+                         capability: ProviderCapability | None = None) -> frozenset[str]:
+    """Sessions ``provider`` declares no quotes for — derived, never a constant.
 
-    Distinct from "not declared": an unsupported session is a *known gap*.
-    Callers report it as such instead of asking the vendor and presenting the
-    empty answer as a normal empty result.
+    The gap is computed from that provider's own ``session_states``, so a
+    provider which declares ``OVERNIGHT`` can never also be listed as missing it.
+    Pass ``capability`` when the caller already holds it.
     """
-    if capabilities(provider, kind) is None:
-        return frozenset()
     if kind != KIND_INTRADAY:
         return frozenset()
-    return INTRADAY_UNSUPPORTED_SESSIONS
+    cap = capability if capability is not None else capabilities(provider, kind)
+    if cap is None:
+        return frozenset()
+    return frozenset(INTRADAY_QUOTE_SESSIONS - frozenset(cap.session_states))
 
 
 __all__ = [
-    "INTRADAY_UNSUPPORTED_SESSIONS",
+    "INTRADAY_QUOTE_SESSIONS",
     "KIND_FX", "KIND_INTRADAY", "KIND_PRICE", "KINDS",
     "PROVIDER_CAPABILITIES", "ProviderCapability", "UnsupportedProvider",
     "capabilities", "market_support", "price_asset_types", "providers_for",

@@ -50,6 +50,10 @@
   `live_session_state()` 永不回 `OVERNIGHT`/`PAUSE`，四個測試檔既有斷言
   **零修改**即通過。
 - 未傳 `now` 的 `expected_available_at()` 呼叫端行為不變。
+- 重放（帶 `as_of`）時，`now` 由呼叫端透傳成 `as_of`，因此寫進
+  `record.refresh.now` 的是 `as_of` 而不是 wall clock。這是可觀察差異：
+  同一 fixture 在改動前後各重放一次，JSON 全欄比對只差這一個欄位
+  （status / 目標日 / 估算淨值 / 覆蓋率 / warnings 全部相同），屬預期且更正確。
 
 ## 已知邊界（不在本卡片）
 
@@ -60,6 +64,34 @@
 - **QDII 日期歸屬**：`fa/analysis/valuation_dates.py` 與 `fa/data/qdii_market.py`
   的 UTC normalize 由 P1 處理；本卡片不動估值語意。
 - `fx_provider.py` 另有同名 `bar_trading_date`，語意是 FX 的倫敦日界，刻意分開。
+
+### 時區別名
+
+`fa/data/freshness.py::_is_us_venue` 只認 `profile.exchange_timezone`
+（`fa/market/profiles.py` 固定給 `America/New_York`／`US/Eastern`），**不維護
+第二份別名表**。vendor 回報的時區字串（`EST`、`EDT`、`America/Detroit`）由 P1 的
+`fa/data/price_provider.py::_US_SESSION_ALIASES` 統一映射到 `America/New_York`。
+
+不 import 那張表是刻意的：`fa/data/price_provider.py` 會拉進 `requests`，而
+`fa/data/freshness.py` 的模組契約是 pure、無網路依賴。兩者處理的輸入本來就不同
+（freshness 只讀 profile 的固定時區，price_provider 才看 vendor 字串），因此共用
+同一份判斷沒有意義。若未來有 venue profile 以別名宣告美股時區，`_is_us_venue`
+需與該表對齊——這是已知差異。
+
+## 假日當晚的隔夜段（暫定語意）
+
+歐美假日當晚不存在 RTH session，23/5 是否照開 21:00-04:00 的隔夜段只有媒體
+報導（REPORTED），沒有官方口徑（CONFIRMED）。目前行為：
+
+- `resolve_session()` 在非交易日只承認「週日 21:00 ET 服務週一」那一種；其他
+  假日的當晚落在 `HOLIDAY`，於是 `assess()` 回 `NOT_EXPECTED`
+  （`not_expected:no-session`）。
+- 現有資料源（Yahoo 日線、AKShare）本來就拿不到假日夜盤的列印，所以這個保守
+  判定目前不會漏資料。
+
+**重評條件**：2026-12-06 23/5 生效後，若交易所或資料商給出官方假日隔夜口徑
+（開或不開、trade date 歸屬），需重新評估 `_overnight_live` 的假日分支與
+`assess()` 的 `NOT_EXPECTED` 條件。
 
 ## 測試
 

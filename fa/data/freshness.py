@@ -208,6 +208,15 @@ _US_SESSION_ZONES = frozenset({"America/New_York", "US/Eastern"})
 
 
 def _is_us_venue(profile) -> bool:
+    """``profile`` 的固定交易所時區是否走美股 session 模型。
+
+    刻意只認 profile 的固定時區（``fa/market/profiles.py`` 給的是
+    ``America/New_York``）：本模組只回答「這是不是美股 venue」，從不接觸 vendor
+    回報的時區字串。``EST``/``EDT``/``America/Detroit`` 之類的別名映射到美股，
+    由 P1 的 :data:`fa.data.price_provider._US_SESSION_ALIASES` 負責；此處不複製
+    第二份表，也不 import 它（該模組會拉進 ``requests``，而本模組契約要求
+    pure、無網路依賴）。交叉說明見 docs/development/23_5_gate.md「時區別名」。
+    """
     return str(getattr(profile, "exchange_timezone", "")).strip() in _US_SESSION_ZONES
 
 
@@ -374,8 +383,15 @@ def _bar_covers_session(
         return False
     if bar_day == session:
         return True
+    # 防禦性分支，但**可達**：session 來自 `_last_expected_session`（最新
+    # 已到期的交易日），而 23/5 之後 bar 的 trade date 可能是它的下一個交易日
+    # （21:00 ET 的隔夜列印 → D+1）。見
+    # tests/test_freshness.py::test_overnight_bar_does_not_cover_the_unfinished_session。
+    # 必須帶 now：否則「正在跑、還沒過 16:00 ET」的那個交易日會被當成一般
+    # 交易日算出 expected，日後調整呼叫順序就可能悄悄變成 True。
     expected = expected_available_at(
-        profile.market, bar_day, data_type, policy=policy, calendar=calendar)
+        profile.market, bar_day, data_type,
+        policy=policy, calendar=calendar, now=now)
     return expected is not None and expected <= now
 
 

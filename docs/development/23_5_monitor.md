@@ -68,7 +68,37 @@ Yahoo 的日內端點沒有隔夜 book：`includePrePost=true` 只開啟 04:00�
 本輪**不引入新 provider、不加依賴、不要求 API key**，只記在這裡；要做的話另開卡，
 並同步擴充 capability registry（新增 provider 條目，而非修改 yahoo 的宣告）。
 
-## 重測觸發條件（必做）
+## P3 收尾（t12）：單一真相來源
+
+初版有兩處各自判斷「provider 支援哪些 session」，導致旗標與事實不一致，現已收斂：
+
+- **單一判斷來源**：新增 `fa/data/intraday_provider.py` 的
+  `session_is_supported(provider, session_state)`。`YahooIntradayProvider.fetch`
+  在回 `session-not-supported:<state>` 之前問的就是同一個問題；monitor 的
+  `session_quotes_supported` 現在直接呼叫它（`_declares_session_quotes` 不再
+  自己讀一份 `session_states`）。
+- **閘門範圍**：`_GATED_SESSION_STATES = {"OVERNIGHT", "PAUSE"}`——只有 23/5
+  才存在的兩個狀態受閘門管制；PRE/REGULAR/EARLY/POST/CLOSED/HOLIDAY 維持原本
+  的無條件抓取，事件前行為不動。PAUSE 因此不再出現「旗標 True 但實際
+  `session-not-supported:PAUSE`」。
+- **缺項改為推導**：`fa/data/providers.py` 用
+  `INTRADAY_QUOTE_SESSIONS`（PRE/REGULAR/EARLY/POST/OVERNIGHT）減去該 provider
+  的 `session_states` 得到 `unsupported_sessions(...)`。PAUSE 刻意不在清單內
+  （該時段本來就沒有交易，不該算 provider 缺項）。第二個 provider 宣告
+  OVERNIGHT 後，缺項自然變空集合，不會再出現「宣告 OVERNIGHT；缺項 OVERNIGHT」。
+- **`_unavailable()` 為何不帶 kind**：provider 這條 session 分支的
+  `provider_status` 是 "unavailable"，它已被寫入 t7 驗證過的事件前 snapshot
+  digest；帶上 kind 會改動歷史 payload。23/5 的 gated 分支由 monitor 自己建
+  `IntradayFetch(error_kind="session-not-supported")`，可辨識性不受影響。
+
+## 事件前 payload 不變的驗證方式
+
+`session.resolved_at` 與 `provider.last_success_at` 是執行時鐘值，每次執行都不同，
+所以整個 canonical JSON 的 sha256 無法跨執行比對。驗證改為：把這兩個欄位剔除後，
+在 **base 52669f1 的 `git archive` 樹**與工作樹各建 5 個事件前 payload
+（REGULAR / POST_MARKET / PRE_MARKET / CLOSED / HOLIDAY），逐案比對 sha256 ——
+兩邊完全相同；未剔除欄位的原始 JSON diff 也只有 `resolved_at` 行。
+
 
 2026-12-06 21:00 ET 之後第一次打開盤後監控時，重跑第 1、3 項查詢：
 
