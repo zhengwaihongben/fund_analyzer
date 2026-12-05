@@ -444,14 +444,24 @@ def assess(
         return verdict(FreshnessState.BLOCKED, f"calendar-unverified:{profile.market}")
 
     today = now.astimezone(_market_tz(profile)).date()
+    market_closed = False
     if not cal.is_trading_day(today):
         # 23/5 唯一「開在非交易日上」的 session：週日 21:00 ET 起的隔夜段，
         # 服務週一。此時仍有一個 session 在跑，不能報 NOT_EXPECTED。
         if live_session_state(profile.market, now=now) is not SessionState.OVERNIGHT:
-            return verdict(FreshnessState.NOT_EXPECTED, "not_expected:no-session")
+            # 休市 ≠ 沒事要做：前一場已經收盤、資料早就該有了。這裡只標記
+            # 「現在沒有 session 在跑」，是否 NOT_EXPECTED 留到下面用
+            # covered／grace 判斷——落後一個已收盤 session 一律往下走，
+            # 落到 stale:missed-update（t16 回報的缺口：休市時永遠不補抓）。
+            market_closed = True
 
     if (latest_market_timestamp is None and latest_available_at is None
             and latest_fetched_at is None):
+        # 「完全沒有任何觀測」與「有觀測但落後」不同：休市時連一場該有的
+        # 資料都無從判斷（可能是新標的／從未抓過），維持原本的 not_expected，
+        # 不把整批無資料的標的變成待刷新。
+        if market_closed:
+            return verdict(FreshnessState.NOT_EXPECTED, "not_expected:no-session")
         return verdict(FreshnessState.MISSING, "missing:no-data")
 
     session, expected = _last_expected_session(
@@ -468,11 +478,16 @@ def assess(
             now=now, calendar=cal, policy=resolved)
     )
     if covered:
+        if market_closed:
+            # 休市且最新已到期的那場已覆蓋：這才是真正的「還沒到期、不必抓」。
+            return verdict(FreshnessState.NOT_EXPECTED, "not_expected:no-session")
         return verdict(
             FreshnessState.FRESH, "fresh:up-to-date", expected=expected, staleness=0)
 
     grace = timedelta(minutes=resolved.grace_period_minutes)
     if now <= expected + grace:
+        if market_closed:
+            return verdict(FreshnessState.NOT_EXPECTED, "not_expected:no-session")
         return verdict(
             FreshnessState.DELAYED, "delayed:within-grace", expected=expected)
 

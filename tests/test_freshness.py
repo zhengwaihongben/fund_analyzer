@@ -165,6 +165,29 @@ class AssessTests(unittest.TestCase):
             latest_market_timestamp=at(2026, 11, 25, 21, 0))
         self.assertEqual(got.state, FreshnessState.NOT_EXPECTED)
 
+    def test_weekend_lagging_one_session_is_refreshed_not_not_expected(self):
+        """休市時「落後一個已收盤 session」必須能被補抓（t16 回報的缺口）。
+
+        2026-11-28(六) 12:00Z 之前最後一場已到期的是 11-27(五，半日 13:00 ET
+        收盤，13:15 ET = 18:15Z 應可用)；手上的 bar 停在 11-25(三)。
+        「市場現在沒開」不等於「那一場的資料不必補」，因此不得再回
+        not_expected:no-session。
+        """
+        got = assess(
+            "AAPL", "daily_price", "US", now=at(2026, 11, 28, 12, 0),
+            latest_market_timestamp=at(2026, 11, 25, 21, 0),
+            latest_available_at=at(2026, 11, 25, 21, 0))
+        self.assertEqual(got.state.value, "stale")
+        self.assertEqual(got.reason_code, "stale:missed-update")
+        self.assertEqual(got.staleness_trading_days, 1)
+        self.assertEqual(got.expected_available_at, at(2026, 11, 27, 18, 15))
+
+    def test_weekend_without_any_observation_is_still_not_expected(self):
+        """完全沒有觀測 ≠ 落後：維持 not_expected（既有契約，不動）。"""
+        got = assess("AAPL", "daily_price", "US", now=at(2026, 11, 28, 12, 0))
+        self.assertEqual(got.state.value, "not_expected")
+        self.assertEqual(got.reason_code, "not_expected:no-session")
+
     def test_intraday_with_previous_session_is_fresh_not_stale(self):
         got = assess(
             "AAPL", "daily_price", "US", now=at(2026, 11, 25, 18, 0),

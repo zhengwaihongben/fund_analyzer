@@ -85,13 +85,41 @@
 
 - `resolve_session()` 在非交易日只承認「週日 21:00 ET 服務週一」那一種；其他
   假日的當晚落在 `HOLIDAY`，於是 `assess()` 回 `NOT_EXPECTED`
-  （`not_expected:no-session`）。
+  （`not_expected:no-session`）——但**只有在那之前的資料已經覆蓋到最後一場
+  已到期 session 時**才如此；資料若落後，現在回 `stale:missed-update`
+  （見下一節）。
 - 現有資料源（Yahoo 日線、AKShare）本來就拿不到假日夜盤的列印，所以這個保守
   判定目前不會漏資料。
 
 **重評條件**：2026-12-06 23/5 生效後，若交易所或資料商給出官方假日隔夜口徑
 （開或不開、trade date 歸屬），需重新評估 `_overnight_live` 的假日分支與
 `assess()` 的 `NOT_EXPECTED` 條件。
+
+## 休市時段的落後資料（P5）
+
+`assess()` 過去在任何「非交易日、且當下沒有 session 在跑」的時刻一律回
+`NOT_EXPECTED`（`not_expected:no-session`）。那等於告訴呼叫端「這筆還沒到期，
+不用抓」；但市場前一場已經收盤、資料早就該有了——休市（週末、假日）不是
+「歷史資料不必補」。後果是價格永遠落後一個 session，直到下一次開市才被發現。
+
+現在的分流（`fa/data/freshness.py::assess`，新增 `market_closed` 標記）：
+
+| 情形 | 之前 | 現在 |
+| --- | --- | --- |
+| 休市 + 最新已到期的那場已覆蓋 | `not_expected` | `not_expected`（不變） |
+| 休市 + 落後一個已收盤 session（已過 expected+grace） | `not_expected` | `stale:missed-update`（含 `staleness_trading_days`） |
+| 休市 + 只有 `fetched_at`、沒有 bar 戳記 | `not_expected` | `stale:missed-update`（`staleness=None`） |
+| 休市 + 還在 grace 內 | `not_expected` | `not_expected`（不變） |
+| 休市 + 完全沒有任何觀測 | `not_expected` | `not_expected`（不變；避免把整批從未抓過的標的變成待刷新） |
+
+- 「落後」由等價於正常路徑的 `_bar_covers_session()` 判定，bar 的 trade date
+  走 23/5 的 `trade_date_for`；非美市場完全沒動。
+- 交易日內的行為不變：`market_closed` 只在「市場時區的今天不是交易日」且
+  「當下不是 OVERNIGHT」時成立。23/5 閘門前（2026-12-06 21:00 ET 之前）連
+  OVERNIGHT 都不存在，因此閘門前行為逐位元不變。
+- 對照（實測，`tests/test_freshness.py`）：2026-11-28（六）12:00Z 且 bar 停在
+  11-25（三）→ 之前 `not_expected:no-session`、現在 `stale:missed-update`
+  且 `staleness_trading_days=1`。
 
 ## 測試
 
