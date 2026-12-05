@@ -1,9 +1,15 @@
 # -*- coding: utf-8 -*-
-"""「設定 DeepSeek API Key」對話框。
+"""「設定」對話框：DeepSeek API Key 與趨勢標注路徑。
 
-對話框只做三件事：顯示目前金鑰狀態、儲存／清除金鑰、用 ``list_models``
+金鑰區只做三件事：顯示目前金鑰狀態、儲存／清除金鑰、用 ``list_models``
 打一次連線測試。金鑰本身不會出現在訊息列、日誌或例外文字裡——例外訊息
 會先經過 :func:`_scrub_secret` 把金鑰換成遮罩值。
+
+趨勢標注區讓使用者指定 trends_recogniser 專案目錄與標注器用的
+``python.exe``，寫進使用者設定檔；實際解析與寫入交給
+``fa.config.user_config`` 的 ``*_trend_label_paths`` 系列函式。若那個模組
+還沒有這組 API（舊安裝或另一支分支尚未合併），整段會隱藏，對話框照常
+可用。
 
 這個模組由 :meth:`fa.gui.app.FundAnalyzerGUI.open_settings` 延遲載入，所以
 模組層級的 ``fa.config.user_config`` / ``fa.data.deepseek`` import 不會拖慢
@@ -14,6 +20,7 @@ from __future__ import annotations
 import threading
 import time
 import tkinter as tk
+from pathlib import Path
 from tkinter import messagebox, ttk
 from typing import Any, Callable, Iterable
 
@@ -45,7 +52,15 @@ from fa.gui.theme import (
 )
 from fa.utils.logging_setup import get_logger
 
-__all__ = ["SettingsDialog", "_format_test_error", "_format_test_result"]
+__all__ = [
+    "SettingsDialog",
+    "_clean_path_inputs",
+    "_format_test_error",
+    "_format_test_result",
+    "_is_dir",
+    "_is_file",
+    "_paths_status_text",
+]
 
 log = get_logger(__name__)
 
@@ -55,14 +70,97 @@ COLOR_OK = "#1b7f3b"
 COLOR_ERROR = "#b3261e"
 COLOR_WARN = "#9a5b00"
 
-DIALOG_WIDTH = 560
+DIALOG_WIDTH = 640
 DIALOG_MIN_HEIGHT = 300
 MSG_MAX_CHARS = 160
 MODEL_LIST_LIMIT = 4
+PATH_ENTRY_WIDTH = 52
 _SECRET_MIN_CHARS = 8
+
+# 趨勢標注路徑 API 的快取：None = 還沒問過，False = 問過但不存在。
+_PATHS_API = None
+
+_SOURCE_LABELS = {
+    "config": "使用者設定",
+    "default": "預設值",
+    "env": "環境變數",
+}
+
+
+def _load_paths_api():
+    """取得趨勢標注路徑 API：``(get, resolve, set)``；沒有就回 ``None``。
+
+    ``fa.config.user_config`` 的這組函式由另一個分支提供，舊安裝會 import
+    不到。這裡逐次嘗試並快取結果（成功與失敗都記住），呼叫端只要判斷
+    ``is None`` 就能整段隱藏，不必讓整個對話框跟著壞掉。
+    """
+    global _PATHS_API
+    if _PATHS_API is not None:
+        return _PATHS_API or None
+    try:
+        from fa.config.user_config import (
+            get_trend_label_paths,
+            resolve_trend_label_paths,
+            set_trend_label_paths,
+        )
+    except ImportError:
+        _PATHS_API = False
+        return None
+    _PATHS_API = (get_trend_label_paths, resolve_trend_label_paths,
+                  set_trend_label_paths)
+    return _PATHS_API
 
 
 # ---------------------------------------------------------------- 純函式 -----
+
+def _is_dir(path: str | None) -> bool:
+    """路徑是不是既有的目錄；空字串、非法字元一律回 False。"""
+    text = str(path or "").strip()
+    if not text:
+        return False
+    try:
+        return Path(text).is_dir()
+    except (OSError, ValueError):
+        return False
+
+
+def _is_file(path: str | None) -> bool:
+    """路徑是不是既有的檔案；空字串、非法字元一律回 False。"""
+    text = str(path or "").strip()
+    if not text:
+        return False
+    try:
+        return Path(text).is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def _clean_path_inputs(workspace_raw: str,
+                       python_raw: str) -> tuple[str, str, str | None]:
+    """整理兩個輸入框並驗證；回 ``(workspace, python, error)``。
+
+    空字串一律允許（代表「回復預設值」），非空時必須真的存在。錯誤訊息
+    會把路徑原文寫進去，方便使用者對照自己剛剛貼上的內容。
+    """
+    workspace = str(workspace_raw or "").strip()
+    python = str(python_raw or "").strip()
+    if workspace and not _is_dir(workspace):
+        return workspace, python, f"趨勢標注專案目錄不存在：{workspace}"
+    if python and not _is_file(python):
+        return workspace, python, f"標注器 Python 不存在：{python}"
+    return workspace, python, None
+
+
+def _paths_status_text(paths: dict | None) -> str:
+    """把 ``resolve_trend_label_paths()`` 的結果寫成一句話。"""
+    paths = paths or {}
+    workspace = str(paths.get("workspace") or "").strip()
+    sources = paths.get("source") or {}
+    source = str(sources.get("workspace") or "default") if isinstance(sources, dict) else "default"
+    label = _SOURCE_LABELS.get(source, "預設值")
+    shown = workspace or "（未設定）"
+    return f"目前生效：{shown}（來源：{label}）"
+
 
 def _model_names(models: Iterable[Any] | None, limit: int = MODEL_LIST_LIMIT):
     """從 ``list_models`` 的回傳值取出模型名稱（容忍 dict 或純字串）。"""
@@ -153,7 +251,7 @@ class SettingsDialog(tk.Toplevel):
         self._busy = False
         self._closed = False
 
-        self.title("設定 DeepSeek API Key")
+        self.title("設定")
         self.resizable(False, False)
         self.transient(parent)
         self.protocol("WM_DELETE_WINDOW", self.close)
@@ -169,8 +267,17 @@ class SettingsDialog(tk.Toplevel):
         self.legacy_var = tk.StringVar(value="")
         self.message_var = tk.StringVar(value="")
 
+        # 趨勢標注路徑（外部設定檔裡的值；空 = 未設定）
+        self.workspace_var = tk.StringVar(value="")
+        self.python_var = tk.StringVar(value="")
+        self.paths_status_var = tk.StringVar(value="")
+        self.paths_frame = None
+        self.save_paths_btn = None
+        self.browse_buttons = ()
+
         self._build()
         self._refresh_status()
+        self._refresh_paths()
         self._show_message("可先按「測試連線」確認金鑰可用，再按「儲存」。", "muted")
         self._place_over_parent()
         self._grab()
@@ -243,7 +350,10 @@ class SettingsDialog(tk.Toplevel):
         ttk.Label(entry_box, text="留白 = 不修改目前金鑰。",
                   style="Faint.TLabel").pack(anchor="w", pady=(6, 0))
 
-        # 3) 按鈕列
+        # 3) 趨勢標注路徑（沒有對應的設定 API 時整段不出現）
+        self._build_paths_section(outer)
+
+        # 4) 按鈕列
         buttons = ttk.Frame(outer)
         buttons.pack(fill="x", pady=(PAD_SECTION, 0))
 
@@ -251,15 +361,68 @@ class SettingsDialog(tk.Toplevel):
         self.test_btn.pack(side="left", padx=(0, 6))
         self.save_btn = ttk.Button(buttons, text="儲存", command=self._on_save)
         self.save_btn.pack(side="left", padx=(0, 6))
+        if self.paths_frame is not None:
+            self.save_paths_btn = ttk.Button(
+                buttons, text="儲存路徑", command=self._on_save_paths)
+            self.save_paths_btn.pack(side="left", padx=(0, 6))
         self.clear_btn = ttk.Button(buttons, text="清除金鑰", command=self._on_clear)
         self.clear_btn.pack(side="left")
         self.close_btn = ttk.Button(buttons, text="關閉", command=self.close)
         self.close_btn.pack(side="right")
 
-        # 4) 訊息列（單行，成功／失敗用顏色區分）
+        # 5) 訊息列（單行，成功／失敗用顏色區分）
         self.message_label = ttk.Label(outer, textvariable=self.message_var,
                                        anchor="w", justify="left")
         self.message_label.pack(fill="x", pady=(PAD_SECTION - 2, 0))
+
+    def _build_paths_section(self, outer: ttk.Frame) -> None:
+        """趨勢標注路徑區；沒有設定 API（舊安裝）就整段略過。"""
+        if _load_paths_api() is None:
+            return
+
+        frame = ttk.LabelFrame(outer, text=" 趨勢標注 ",
+                               style="Section.TLabelframe")
+        frame.pack(fill="x", pady=(PAD_SECTION, 0))
+        frame.columnconfigure(1, weight=1)
+        self.paths_frame = frame
+
+        ttk.Label(frame, text="趨勢標注專案目錄:", style="Hint.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 8))
+        self.workspace_entry = ttk.Entry(
+            frame, textvariable=self.workspace_var, width=PATH_ENTRY_WIDTH)
+        self.workspace_entry.grid(row=0, column=1, sticky="we")
+        self.browse_workspace_btn = ttk.Button(
+            frame, text="瀏覽…", width=7, command=self._browse_workspace)
+        self.browse_workspace_btn.grid(row=0, column=2, sticky="e", padx=(8, 0))
+        ttk.Label(
+            frame,
+            text="trends_recogniser 專案根目錄（含 tools/labeler.py）；留空 = 使用預設值",
+            style="Faint.TLabel",
+            wraplength=DIALOG_WIDTH - 2 * PAD_CARD - 2 * PAD_SECTION,
+            justify="left",
+        ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(2, PAD_SECTION - 2))
+
+        ttk.Label(frame, text="標注器 Python:", style="Hint.TLabel").grid(
+            row=2, column=0, sticky="w", padx=(0, 8))
+        self.python_entry = ttk.Entry(
+            frame, textvariable=self.python_var, width=PATH_ENTRY_WIDTH)
+        self.python_entry.grid(row=2, column=1, sticky="we")
+        self.browse_python_btn = ttk.Button(
+            frame, text="瀏覽…", width=7, command=self._browse_python)
+        self.browse_python_btn.grid(row=2, column=2, sticky="e", padx=(8, 0))
+        ttk.Label(
+            frame,
+            text="需含 numpy/scipy/matplotlib 的 python.exe；留空 = 使用預設值",
+            style="Faint.TLabel",
+            wraplength=DIALOG_WIDTH - 2 * PAD_CARD - 2 * PAD_SECTION,
+            justify="left",
+        ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(2, PAD_SECTION - 2))
+
+        ttk.Label(frame, textvariable=self.paths_status_var,
+                  style="Faint.TLabel").grid(
+            row=4, column=0, columnspan=3, sticky="w")
+
+        self.browse_buttons = (self.browse_workspace_btn, self.browse_python_btn)
 
     # ---- 狀態 --------------------------------------------------------
     def _refresh_status(self) -> None:
@@ -288,6 +451,34 @@ class SettingsDialog(tk.Toplevel):
             self.legacy_frame.pack_forget()
         return key, source
 
+    def _refresh_paths(self) -> None:
+        """把使用者設定檔裡的路徑填進輸入框，並更新「目前生效」。"""
+        api = _load_paths_api()
+        if api is None or self.paths_frame is None:
+            return
+        get_paths, resolve_paths, _set_paths = api
+        try:
+            saved = get_paths() or {}
+        except Exception:  # noqa: BLE001 - 設定檔壞掉不該讓對話框開不起來
+            log.warning("讀取趨勢標注路徑設定失敗", exc_info=True)
+            saved = {}
+        self.workspace_var.set(str(saved.get("workspace") or ""))
+        self.python_var.set(str(saved.get("python") or ""))
+        self._refresh_paths_status()
+
+    def _refresh_paths_status(self) -> None:
+        """重算「目前生效：…（來源：…）」，只讀不寫。"""
+        api = _load_paths_api()
+        if api is None or self.paths_frame is None:
+            return
+        try:
+            paths = api[1]() or {}
+        except Exception:  # noqa: BLE001 - 解析失敗時講清楚，別讓畫面空白
+            log.warning("解析趨勢標注路徑失敗", exc_info=True)
+            self.paths_status_var.set("目前生效：（無法讀取設定）")
+            return
+        self.paths_status_var.set(_paths_status_text(paths))
+
     def _show_message(self, text: str, kind: str = "info") -> None:
         colour = {
             "ok": COLOR_OK,
@@ -303,8 +494,15 @@ class SettingsDialog(tk.Toplevel):
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
         state = "disabled" if busy else "normal"
-        for button in (self.test_btn, self.save_btn, self.clear_btn):
-            button.configure(state=state)
+        buttons = [self.test_btn, self.save_btn, self.clear_btn]
+        if self.save_paths_btn is not None:
+            buttons.append(self.save_paths_btn)
+        buttons.extend(self.browse_buttons)
+        for button in buttons:
+            try:
+                button.configure(state=state)
+            except tk.TclError:
+                pass
 
     # ---- 動作 --------------------------------------------------------
     def _toggle_show(self) -> None:
@@ -376,6 +574,70 @@ class SettingsDialog(tk.Toplevel):
         self._show_message(f"已儲存（來源：{source_label('config')}）", "ok")
         log.info("已儲存 DeepSeek API Key（來源：使用者設定檔）")
         self._notify_saved()
+
+    # ---- 趨勢標注路徑 ------------------------------------------------
+    def _browse_workspace(self) -> None:
+        """用資料夾選擇器挑 trends_recogniser 專案根目錄。"""
+        from tkinter import filedialog
+
+        current = self.workspace_var.get().strip()
+        options = {"parent": self, "title": "選擇趨勢標注專案目錄",
+                   "mustexist": True}
+        if _is_dir(current):
+            options["initialdir"] = current
+        try:
+            picked = filedialog.askdirectory(**options)
+        except tk.TclError:
+            return
+        if picked:
+            self.workspace_var.set(str(Path(picked)))
+
+    def _browse_python(self) -> None:
+        """挑標注器用的 python.exe。"""
+        from tkinter import filedialog
+
+        current = self.python_var.get().strip()
+        options = {
+            "parent": self,
+            "title": "選擇標注器 Python",
+            "filetypes": [("Python", "python.exe"), ("所有檔案", "*.*")],
+        }
+        if _is_file(current):
+            options["initialdir"] = str(Path(current).parent)
+            options["initialfile"] = Path(current).name
+        try:
+            picked = filedialog.askopenfilename(**options)
+        except tk.TclError:
+            return
+        if picked:
+            self.python_var.set(str(Path(picked)))
+
+    def _on_save_paths(self) -> None:
+        """驗證後寫入使用者設定檔；不呼叫金鑰的 ``on_saved``。"""
+        if self._busy:
+            return
+        api = _load_paths_api()
+        if api is None:
+            self._show_message("目前的版本不支援趨勢標注路徑設定", "error")
+            return
+
+        workspace, python, error = _clean_path_inputs(
+            self.workspace_var.get(), self.python_var.get())
+        if error:
+            self._show_message(error, "error")
+            return
+
+        try:
+            api[2](workspace=workspace, python=python)
+        except Exception as exc:  # noqa: BLE001 - I/O 失敗留在訊息列
+            self._show_message(f"儲存失敗：{exc}", "error")
+            return
+
+        # 寫入的值可能被正規化（例如去尾斜線、展開 ~），重新讀一次才準。
+        self._refresh_paths()
+        self._show_message("已儲存趨勢標注路徑", "ok")
+        log.info("已儲存趨勢標注路徑（workspace=%s, python=%s）",
+                 workspace or "（預設）", python or "（預設）")
 
     def _on_clear(self) -> None:
         if self._busy:

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""使用者設定檔：目前只存 DeepSeek API key。
+"""使用者設定檔：存 DeepSeek API key 與「趨勢標注」的兩個路徑。
 
 金鑰來源有兩層，優先序固定：
 
@@ -30,6 +30,17 @@
 * :func:`normalise_api_key` / :func:`validate_api_key` —— 正規化與合法性檢查；
 * :func:`masked_key` / :func:`source_label` / :func:`legacy_key_hint` —— 顯示用。
 
+「趨勢標注」（``trends_recogniser`` 子專案）的兩個路徑另存一段
+``{"trend_label": {"workspace": "...", "python": "..."}}``：
+
+* :func:`get_trend_label_paths` —— 只讀使用者設定檔（不看環境變數）；
+* :func:`set_trend_label_paths` —— 寫入／清空這兩個鍵，其他鍵原樣保留；
+* :func:`resolve_trend_label_paths` —— 使用者設定檔 → ``DEFAULT_CONFIG``
+  （含 ``FA_TREND_LABEL_WORKSPACE`` / ``FA_TREND_LABEL_PYTHON`` 覆寫），
+  附每個值的來源標籤。
+
+路徑本身不是敏感資料，日誌照本模組其他函式用 ``log.debug`` 記路徑。
+
 金鑰只會出現在設定檔與 ``Authorization`` 標頭；本模組的日誌只記路徑與狀態，
 永遠不記 key 本身。
 """
@@ -57,6 +68,16 @@ _CONFIG_FILE_NAME = "config.json"
 _LEGACY_KEY_FILE_NAME = "api_key.txt"
 _KEY_SECTION = "deepseek"
 _KEY_FIELD = "api_key"
+
+# 「趨勢標注」路徑段落：{workspace, python}。空字串代表「沒覆寫」。
+_SECTION = "trend_label"
+_FIELD_WORKSPACE = "workspace"
+_FIELD_PYTHON = "python"
+# 這兩個欄位對應的 DEFAULT_CONFIG 鍵（合併後的後備值）。
+_DEFAULT_KEYS = {
+    _FIELD_WORKSPACE: "trend_label_workspace",
+    _FIELD_PYTHON: "trend_label_python",
+}
 
 # 使用者貼上金鑰時常見的雜訊：前後空白（含全形空白）、成對引號、零寬字元。
 _QUOTE_CHARS = ("'", '"')
@@ -292,6 +313,108 @@ def resolve_api_key() -> tuple[str | None, str]:
     return None, "none"
 
 
+# ------------------------------------------------------------ 趨勢標注 -----
+
+def _clean_path(raw: object) -> str:
+    """把設定檔／參數裡的路徑值整理成字串：只 strip，不展開 ``~``。
+
+    不是字串時：``None`` 與容器（dict/list）視為空字串，其餘（數字、布林）
+    轉 ``str`` 再 strip；壞值不該讓整個讀取流程拋例外。
+    """
+    if isinstance(raw, str):
+        return raw.strip()
+    if raw is None or isinstance(raw, (dict, list, tuple, set)):
+        return ""
+    try:
+        return str(raw).strip()
+    except Exception:  # pragma: no cover - 自訂 __str__ 壞掉才會到這裡
+        return ""
+
+
+def _trend_label_from_config(cfg: dict) -> dict:
+    """從設定 dict 取 ``trend_label`` 段，缺鍵／型別錯誤一律換成空字串。"""
+    section = cfg.get(_SECTION)
+    if not isinstance(section, dict):
+        return {_FIELD_WORKSPACE: "", _FIELD_PYTHON: ""}
+    return {
+        _FIELD_WORKSPACE: _clean_path(section.get(_FIELD_WORKSPACE)),
+        _FIELD_PYTHON: _clean_path(section.get(_FIELD_PYTHON)),
+    }
+
+
+def get_trend_label_paths() -> dict:
+    """只從使用者設定檔取趨勢標注路徑（不看環境變數、不看 ``DEFAULT_CONFIG``）。
+
+    回 ``{"workspace": str, "python": str}``；缺少的鍵給空字串（不是 ``None``），
+    呼叫端可用「空字串 = 沒覆寫」判斷是否要退回預設值。壞檔、最外層不是物件、
+    ``trend_label`` 不是物件、值不是字串都不會拋，一律視為沒設定。
+    """
+    return _trend_label_from_config(load())
+
+
+def set_trend_label_paths(workspace: str = "", python: str = "") -> Path:
+    """寫入 ``trend_label`` 段的兩個路徑並回傳設定檔路徑。
+
+    值只做 ``strip``（不展開 ``~`` 或環境變數，維持使用者原樣輸入）。傳空字串
+    等於刪掉該鍵（回到 ``DEFAULT_CONFIG`` 的預設值）；兩個都空、且段落裡沒有
+    其他鍵時整個 ``trend_label`` 段一併移除。其他段落（含 ``deepseek``）原樣
+    保留，所以先設好的金鑰不會被這裡蓋掉。
+    """
+    cfg = load()
+    section = cfg.get(_SECTION)
+    if not isinstance(section, dict):
+        section = {}
+
+    values = {
+        _FIELD_WORKSPACE: _clean_path(workspace),
+        _FIELD_PYTHON: _clean_path(python),
+    }
+    for field, value in values.items():
+        if value:
+            section[field] = value
+        else:
+            section.pop(field, None)
+
+    if section:
+        cfg[_SECTION] = section
+    else:
+        cfg.pop(_SECTION, None)
+
+    path = save(cfg)
+    log.debug("趨勢標注路徑已更新（workspace=%r, python=%r）→ %s",
+              values[_FIELD_WORKSPACE], values[_FIELD_PYTHON], path)
+    return path
+
+
+def resolve_trend_label_paths() -> dict:
+    """合併後的有效趨勢標注路徑。
+
+    優先序：使用者設定檔（非空值）> ``DEFAULT_CONFIG``（已含
+    ``FA_TREND_LABEL_WORKSPACE`` / ``FA_TREND_LABEL_PYTHON`` 的 import 時覆寫）。
+    回 ``{"workspace": str, "python": str, "source": {"workspace": "config"|"default",
+    "python": ...}}``，值一律是字串（預設值被覆寫成空也回空字串）。
+    """
+    # 延遲 import：模組頂層已經 import fa.config，這裡只是把 merge_config 拉進來，
+    # 放在函式內可避免日後 fa.config 反過來 import 本模組時形成循環。
+    from fa.config import merge_config
+
+    defaults = merge_config()
+    configured = _trend_label_from_config(load())
+
+    resolved: dict = {}
+    sources: dict = {}
+    for field, default_key in _DEFAULT_KEYS.items():
+        value = configured[field]
+        if value:
+            resolved[field] = value
+            sources[field] = "config"
+        else:
+            resolved[field] = _clean_path(defaults.get(default_key))
+            sources[field] = "default"
+    resolved["source"] = sources
+    return resolved
+
+
 # ---------------------------------------------------------------- 顯示 -----
 
 def masked_key(key: str | None) -> str:
@@ -339,13 +462,16 @@ __all__ = [
     "config_dir",
     "config_path",
     "get_api_key",
+    "get_trend_label_paths",
     "legacy_key_hint",
     "load",
     "masked_key",
     "normalise_api_key",
     "resolve_api_key",
+    "resolve_trend_label_paths",
     "save",
     "set_api_key",
+    "set_trend_label_paths",
     "source_label",
     "validate_api_key",
 ]

@@ -29,8 +29,21 @@ DEFAULT_CONFIG = {
     "benchmark":    ".NDX",
     "benchmark_market": "auto",
     "start_date":   None,
+    # 結束日期：None = 追蹤到資料最後一天；給定時只保留 <= 該日期的淨值
+    "end_date":     None,
     # 基金類型：auto = 依基金資料自動判斷；standard / qdii = 強制
     "fund_type":    "auto",
+    # 趨勢標注子專案（trends_recogniser）。GUI 的「趨勢標注」入口用它定位
+    # labeler.py 與人手標注資料；不在這裡硬編碼路徑，環境變數可覆寫。
+    "trend_label_workspace": os.environ.get(
+        "FA_TREND_LABEL_WORKSPACE",
+        r"C:\Users\user\Desktop\Finance\codes\trends_recogniser",
+    ),
+    # 執行 labeler 的解譯器：labeler 需要 numpy/scipy/matplotlib。
+    "trend_label_python": os.environ.get(
+        "FA_TREND_LABEL_PYTHON",
+        r"C:\Users\user\anaconda3\envs\machine_learning\python.exe",
+    ),
 }
 
 COLOR_MAP = {

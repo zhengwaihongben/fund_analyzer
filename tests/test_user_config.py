@@ -19,6 +19,8 @@ _ENV_KEYS = (
     "DEEPSEEK_API_KEY",
     "FA_CONFIG_DIR",
     "FA_DEEPSEEK_API_KEY_FILE",
+    "FA_TREND_LABEL_WORKSPACE",
+    "FA_TREND_LABEL_PYTHON",
 )
 
 _GOOD_KEY = "sk-abcdefghijklmnop1234"
@@ -262,6 +264,121 @@ class LegacyHintTests(_ConfigCase):
         legacy.write_bytes(b"\xff\xfe not a key \x80")
         with mock.patch.object(uc, "PROJECT_ROOT", self.config_dir):
             self.assertEqual(uc.legacy_key_hint(), str(legacy))
+
+
+class TrendLabelPathTests(_ConfigCase):
+    """``trend_label`` 段：使用者設定檔的 workspace / python。"""
+
+    _WORKSPACE = "C:/a/trends_recogniser"
+    _PYTHON = r"C:\a\envs\ml\python.exe"
+
+    def _merge_defaults(self):
+        from fa.config import merge_config
+
+        return merge_config()
+
+    def test_set_then_get_roundtrip_keeps_api_key(self):
+        uc.set_api_key(_GOOD_KEY)
+        path = uc.set_trend_label_paths(self._WORKSPACE, self._PYTHON)
+
+        self.assertEqual(path, uc.config_path())
+        self.assertEqual(uc.get_trend_label_paths(),
+                         {"workspace": self._WORKSPACE, "python": self._PYTHON})
+        saved = uc.load()
+        self.assertEqual(saved["trend_label"]["workspace"], self._WORKSPACE)
+        self.assertEqual(saved["trend_label"]["python"], self._PYTHON)
+        self.assertEqual(saved["deepseek"]["api_key"], _GOOD_KEY)
+
+    def test_values_are_stripped(self):
+        uc.set_trend_label_paths(f"  {self._WORKSPACE}  ", f"\t{self._PYTHON}\n")
+        self.assertEqual(uc.get_trend_label_paths(),
+                         {"workspace": self._WORKSPACE, "python": self._PYTHON})
+
+    def test_set_keeps_other_top_level_keys(self):
+        uc.save({"gui": {"theme": "深色"}})
+        uc.set_trend_label_paths(self._WORKSPACE, "")
+        saved = uc.load()
+        self.assertEqual(saved["gui"], {"theme": "深色"})
+        self.assertNotIn("python", saved["trend_label"])
+
+    def test_clearing_both_removes_section_but_keeps_deepseek(self):
+        uc.set_api_key(_GOOD_KEY)
+        uc.set_trend_label_paths(self._WORKSPACE, self._PYTHON)
+
+        uc.set_trend_label_paths("", "")
+
+        self.assertEqual(uc.get_trend_label_paths(),
+                         {"workspace": "", "python": ""})
+        self.assertNotIn("trend_label", uc.load())
+        self.assertEqual(uc.load()["deepseek"]["api_key"], _GOOD_KEY)
+
+    def test_clearing_one_key_keeps_the_other(self):
+        uc.set_trend_label_paths(self._WORKSPACE, self._PYTHON)
+        uc.set_trend_label_paths("", self._PYTHON)
+        self.assertEqual(uc.get_trend_label_paths(),
+                         {"workspace": "", "python": self._PYTHON})
+
+    def test_get_without_config_returns_empty_strings(self):
+        self.assertEqual(uc.get_trend_label_paths(),
+                         {"workspace": "", "python": ""})
+
+    def test_resolve_without_user_config_uses_defaults(self):
+        defaults = self._merge_defaults()
+        resolved = uc.resolve_trend_label_paths()
+
+        self.assertEqual(resolved["workspace"], defaults["trend_label_workspace"])
+        self.assertEqual(resolved["python"], defaults["trend_label_python"])
+        self.assertEqual(resolved["source"],
+                         {"workspace": "default", "python": "default"})
+        self.assertIsInstance(resolved["workspace"], str)
+        self.assertIsInstance(resolved["python"], str)
+
+    def test_resolve_prefers_user_config_per_field(self):
+        uc.set_trend_label_paths(self._WORKSPACE, "")
+        defaults = self._merge_defaults()
+        resolved = uc.resolve_trend_label_paths()
+
+        self.assertEqual(resolved["workspace"], self._WORKSPACE)
+        self.assertEqual(resolved["source"]["workspace"], "config")
+        self.assertEqual(resolved["python"], defaults["trend_label_python"])
+        self.assertEqual(resolved["source"]["python"], "default")
+
+    def test_resolve_reports_config_for_both_when_set(self):
+        uc.set_trend_label_paths(self._WORKSPACE, self._PYTHON)
+        resolved = uc.resolve_trend_label_paths()
+        self.assertEqual(resolved["workspace"], self._WORKSPACE)
+        self.assertEqual(resolved["python"], self._PYTHON)
+        self.assertEqual(resolved["source"],
+                         {"workspace": "config", "python": "config"})
+
+    def test_broken_json_is_tolerated(self):
+        uc.config_path().write_text("{這不是 JSON", encoding="utf-8")
+        with self.assertLogs("fa.config.user_config", level="WARNING"):
+            self.assertEqual(uc.get_trend_label_paths(),
+                             {"workspace": "", "python": ""})
+
+    def test_non_object_root_is_tolerated(self):
+        uc.config_path().write_text('["a"]', encoding="utf-8")
+        with self.assertLogs("fa.config.user_config", level="WARNING"):
+            self.assertEqual(uc.get_trend_label_paths(),
+                             {"workspace": "", "python": ""})
+
+    def test_non_object_section_is_tolerated(self):
+        uc.save({"trend_label": "C:/not-a-section"})
+        self.assertEqual(uc.get_trend_label_paths(),
+                         {"workspace": "", "python": ""})
+
+    def test_non_string_values_do_not_raise(self):
+        uc.save({"trend_label": {"workspace": 123, "python": None}})
+        self.assertEqual(uc.get_trend_label_paths(),
+                         {"workspace": "123", "python": ""})
+
+    def test_set_overwrites_bad_section_type(self):
+        uc.save({"trend_label": "壞掉的段落", "deepseek": {"api_key": _GOOD_KEY}})
+        uc.set_trend_label_paths(self._WORKSPACE, "")
+        saved = uc.load()
+        self.assertEqual(saved["trend_label"], {"workspace": self._WORKSPACE})
+        self.assertEqual(saved["deepseek"]["api_key"], _GOOD_KEY)
 
 
 if __name__ == "__main__":  # pragma: no cover
