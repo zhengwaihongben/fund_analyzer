@@ -858,15 +858,21 @@ class StoredModeReadOnlyTests(ServiceTestCase):
 
     def test_b2_4_08_no_migration_is_applied_and_no_table_is_created(self):
         self.store_run("run-1")
-        with sqlite3.connect(self.db) as con:
+        con = sqlite3.connect(self.db)
+        try:
             version_before = con.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
             tables_before = {row[0] for row in con.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            con.close()
         service.load_estimate("run-1", db_path=self.db, save_dir=self.save_dir)
-        with sqlite3.connect(self.db) as con:
+        con = sqlite3.connect(self.db)
+        try:
             version_after = con.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
             tables_after = {row[0] for row in con.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            con.close()
         self.assertEqual(version_after, version_before)
         self.assertEqual(tables_after, tables_before)
 
@@ -1165,11 +1171,14 @@ class HistoryReadOnlyRegressionTests(ServiceTestCase):
         self.assertEqual(json_path.read_bytes(), before_bytes)
 
     def _estimation_rows(self):
-        with sqlite3.connect(self.db) as con:
+        con = sqlite3.connect(self.db)
+        try:
             runs = [tuple(row) for row in con.execute(
                 "SELECT * FROM estimation_runs ORDER BY 1")]
             results = [tuple(row) for row in con.execute(
                 "SELECT * FROM estimation_results ORDER BY 1")]
+        finally:
+            con.close()
         return runs, results
 
 

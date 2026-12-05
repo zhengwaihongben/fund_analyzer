@@ -216,11 +216,19 @@ class Migration004SelfHealTests(unittest.TestCase):
                 self.assertEqual(_initialise_to(conn, 4), 4)
             finally:
                 conn.close()
-            columns = {
-                row[1] for row in sqlite3.connect(str(path)).execute(
-                    "PRAGMA table_info(strategy_backtest_runs)"
-                )
-            }
+            columns: set[int] = set()
+            # 這條連線必須關掉：Windows 上只要 handle 還開著，
+            # ``TemporaryDirectory.__exit__`` 的 rmtree 就會 PermissionError
+            # （WinError 32），失敗點因此看起來像 migration 壞掉。
+            probe = sqlite3.connect(str(path))
+            try:
+                columns = {
+                    row[1] for row in probe.execute(
+                        "PRAGMA table_info(strategy_backtest_runs)"
+                    )
+                }
+            finally:
+                probe.close()
             self.assertIn("anomalies_json", columns)
             self.assertEqual(_version(path), 4)
 

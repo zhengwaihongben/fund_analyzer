@@ -6,6 +6,7 @@ touches the production file or the network.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import shutil
 import tempfile
@@ -25,7 +26,13 @@ from fa.data.fx_pipeline import FxUpdateOutcome
 from fa.models.market_data import AvailabilitySource, FxSeries, PricePoint, PriceSeries
 from fa.utils.calendars import calendar_for
 
-NOW = dt.datetime.now(dt.timezone.utc)
+NOW = dt.datetime(2026, 12, 4, 23, 30, tzinfo=dt.timezone.utc)  # 2026-12-04 18:30 ET
+# 固定「閘門時刻」而不是 datetime.now()。原本用真實時鐘，TARGET 每天都不同；
+# 更糟的是跑到週末時 ``freshness.assess``（fa/data/freshness.py:446-451）會因為
+# 「當地在市場時區不是交易日、且沒有隔夜 session 在跑」直接回
+# ``not_expected:no-session``，於是十條刷新測試全部紅掉——那是測試對華爾街日曆的
+# 隱性依賴，不是產品行為。固定在週五收盤後（ET 18:30：已過 90 分鐘 grace，
+# 因而判 stale 而不是 delayed；FX bar 22:00Z 也已可見），TARGET 永遠是 2026-12-04。
 TARGET = refresh_gate.expected_session_for("US", "daily_price", now=NOW)
 if TARGET is None:  # pragma: no cover - only if the clock lands before any close
     TARGET = NOW.date() - dt.timedelta(days=3)
@@ -148,7 +155,14 @@ class RefreshCase(unittest.TestCase):
         self.fx_calls: list[tuple[str, dt.date, dt.date]] = []
 
     def _write_nav(self):
-        days = STALE_SESSIONS + [TARGET]
+        # 只公布到 TARGET 的前一個交易日。目標交易日的官方淨值還沒公告，估算才
+        # 真的需要價格，刷新閘門才有作用；若把 TARGET 的 NAV 也寫進來，
+        # ``resolve_valuation_dates`` 會正確地短路成 ``up-to-date``（產品行為
+        # 沒錯），本檔想驗的「下載決策」就永遠走不到。原本的 fixture 就是寫到
+        # TARGET，所以 12 條全部停在 up-to-date 早退。
+        # 另外要往後鋪足夠長的歷史：test_weekend/as_of 兩條回放要能只在
+        # ``as_of`` 之前找到官方淨值，否則會退化成 no-nav。
+        days = _sessions(20, ending=TARGET)
         pd.DataFrame({
             "Date": pd.to_datetime([day.isoformat() for day in days]),
             "NAV": [1.24 + index / 1000 for index in range(len(days))],
@@ -166,17 +180,20 @@ class RefreshCase(unittest.TestCase):
              fx_provider=None, portfolio=None):
         provider = price_provider if price_provider is not None else self._price_provider
         fx_provider = fx_provider if fx_provider is not None else self._fx_provider
+        moment = (mock.patch.object(nav_estimator, "_pit_moment", lambda _as_of: NOW)
+                  if as_of is None else contextlib.nullcontext())
         with mock.patch.multiple(
             "fa.analysis.nav_estimator",
             fetch_qdii_holdings=mock.DEFAULT,
             fetch_holding_prices=mock.DEFAULT,
             fetch_fx_rates=mock.DEFAULT,
-        ) as patched, \
+        ) as patched, moment, \
                 mock.patch.object(price_pipeline, "fetch_price_bars", provider), \
                 mock.patch.object(fx_pipeline, "fetch_fx_bars", fx_provider):
             patched["fetch_qdii_holdings"].return_value = portfolio or self.portfolio
             patched["fetch_holding_prices"].return_value = {}
             patched["fetch_fx_rates"].return_value = {}
+            self.patched = patched
             return estimate_qdii_nav(
                 "000369",
                 self.save,
@@ -229,14 +246,20 @@ class DownloadDecisionTests(RefreshCase):
         self.assertEqual(self.price_calls, [])
         self.assertFalse((record.get("refresh") or {}).get("enabled", False))
 
-    def test_untimed_series_is_not_refreshed(self):
-        # ``PricePoint`` stamps ``fetched_at`` on every row, so the legacy
-        # "no publication evidence" branch is exercised at its predicate.
+    def test_untimed_series_is_refetched_and_flagged(self):
+        # 舊契約（H3）：沒有時戳的舊列「不刷新」，理由是沒有出版證據就無從判斷
+        # 新舊；副作用是那筆髒資料永遠留著、每次估算都被跳過。現行契約（untimed
+        # 重抓，見 fa/analysis/nav_estimator.py:681-691、743-744）改成：仍然標成
+        # ``untimed`` 讓使用者看到「證據不足」，同時把 ticker 排進重抓清單，讓
+        # 下一次寫入補上 ``fetched_at``，閘門之後才判得動。``PricePoint`` 每列都
+        # 蓋 ``fetched_at``，所以這條分支只能從 predicate 打進來。
         with mock.patch.object(nav_estimator, "_has_timestamps", lambda series: False):
             record = self._run()
-        self.assertEqual(self.price_calls, [])
         self.assertEqual(self._status(record)["status"], "untimed")
         self.assertEqual(self._status(record)["reason"], "no-availability-evidence")
+        refetch = self.patched["fetch_holding_prices"]
+        self.assertTrue(refetch.called, "untimed 的列必須排進重抓")
+        self.assertIn("LLY", list(refetch.call_args.args[0]))
 
 
 class RefreshOutcomeTests(RefreshCase):

@@ -193,12 +193,23 @@ class ResolveFxTests(unittest.TestCase):
         from fa.data.database.connection import DatabaseError
 
         legacy = {"USD": pd.Series([7.0], index=pd.to_datetime(["2025-06-06"]))}
+        # ``now`` 必須給：Phase H3 以後 live 估算（as_of=None）先過 FX 下載閘門，
+        # 閘門時刻若落在資料窗之外（真實的「今天」與 2025-06 的 fixture 相差太遠），
+        # ``expected_session_for`` 回 not-expected、``needed`` 為空，
+        # ``update_fx`` 根本不會被呼叫，DatabaseError 這條 fallback 也就走不到。
+        # 把閘門時刻釘在資料附近，才真的測到 fallback 本身（而不是把期望改成
+        # pipeline-pit）。
+        report: dict = {}
         with mock.patch.object(nav_estimator, "update_fx", side_effect=DatabaseError("locked")):
             with mock.patch.object(nav_estimator, "fetch_fx_rates", return_value=legacy):
                 _, source, warnings = _resolve_fx(
                     ["USD"], StubRepository(), start=date(2025, 6, 1),
                     end=date(2025, 6, 9), as_of=None,
+                    now=datetime(2025, 6, 10, 12, 0, tzinfo=timezone.utc),
+                    report=report,
                 )
+        self.assertEqual(report["fx"]["needed"], ["USD"])
+        self.assertTrue(report["fx"]["attempted"])
         self.assertEqual(source, "legacy")
         self.assertTrue(any("改用舊下載路徑" in warning for warning in warnings))
 
