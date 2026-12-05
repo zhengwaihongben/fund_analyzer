@@ -829,15 +829,16 @@ class StoredModeReadOnlyTests(ServiceTestCase):
         finally:
             con.close()
 
-    def test_b2_4_08_initialise_runs_when_the_repository_opens(self):
+    def test_b2_4_08_a_read_never_runs_initialise(self):
+        """Reads open read-only: ``initialise`` (migration + write txn) never runs."""
         self.store_run("run-1")
         original = connection_mod.initialise
         with mock.patch.object(connection_mod, "initialise", wraps=original) as spy:
             service.load_estimate("run-1", db_path=self.db, save_dir=self.save_dir)
-        self.assertEqual(spy.call_count, 1)
+        self.assertEqual(spy.call_count, 0)
         with mock.patch.object(connection_mod, "initialise", wraps=original) as spy:
             service.list_estimates(db_path=self.db)
-        self.assertEqual(spy.call_count, 1)
+        self.assertEqual(spy.call_count, 0)
 
     def test_b2_4_08_initialise_leaves_schema_rows_and_versions_unchanged(self):
         self.store_run("run-1")
@@ -876,32 +877,57 @@ class StoredModeReadOnlyTests(ServiceTestCase):
         self.assertEqual(version_after, version_before)
         self.assertEqual(tables_after, tables_before)
 
-    def test_b2_4_08_a_read_opens_a_writable_connection_without_writing(self):
-        """Documents the honest boundary: stored mode is not a read-only handle.
-
-        ``Repository`` calls ``connect()``, which always runs ``initialise()``
-        and therefore opens a write transaction (``BEGIN IMMEDIATE``) even when
-        nothing is pending.  On an up-to-date database no row, table or version
-        changes (asserted above); on a stale database the same call *would*
-        migrate it — that is ``connect()``'s documented contract, not a write
-        performed by ``load_estimate()``.  A strictly read-only handle would
-        need a Repository change, which this batch may not make.
-        """
+    def test_b2_4_08_a_read_opens_a_read_only_connection(self):
+        """Reads open with ``read_only=True``; SQLite itself refuses writes."""
         self.store_run("run-1")
         before = self._db_fingerprint()
         seen = []
-        original = connection_mod.initialise
+        real_repository = service.Repository
 
-        def spy(conn, **kwargs):
-            seen.append(conn.execute("PRAGMA query_only").fetchone()[0])
-            return original(conn, **kwargs)
+        def spy(*args, **kwargs):
+            repository = real_repository(*args, **kwargs)
+            seen.append((
+                kwargs.get("read_only"),
+                repository.connection.execute("PRAGMA query_only").fetchone()[0],
+            ))
+            return repository
 
-        with mock.patch.object(connection_mod, "initialise", spy):
+        with mock.patch.object(service, "Repository", spy):
             service.load_estimate("run-1", db_path=self.db, save_dir=self.save_dir)
-        # `query_only = 0` means SQLite itself would accept a write on this
-        # handle: the connection is write-capable, not merely unused for writes.
-        self.assertEqual(seen, [0])
+        # `read_only=True` reaches the connection factory and `query_only = 1`
+        # proves the handle cannot write, not merely that it was not used.
+        self.assertEqual(seen, [(True, 1)])
         self.assertEqual(self._db_fingerprint(), before)
+
+    def test_a_stale_database_is_not_migrated_by_a_read(self):
+        self.store_run("run-1")
+        con = sqlite3.connect(self.db)
+        try:
+            con.execute(
+                "DELETE FROM schema_version WHERE version = ?",
+                (connection_mod.SCHEMA_VERSION,),
+            )
+            con.execute("CREATE TABLE legacy_marker (id INTEGER PRIMARY KEY)")
+            con.commit()
+            version_before = con.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+            tables_before = {row[0] for row in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            pragma_before = con.execute("PRAGMA schema_version").fetchone()[0]
+        finally:
+            con.close()
+        with self.assertRaises(connection_mod.DatabaseUpgradeRequired):
+            service.load_estimate("run-1", db_path=self.db, save_dir=self.save_dir)
+        con = sqlite3.connect(self.db)
+        try:
+            version_after = con.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+            tables_after = {row[0] for row in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            pragma_after = con.execute("PRAGMA schema_version").fetchone()[0]
+        finally:
+            con.close()
+        self.assertEqual(version_after, version_before)
+        self.assertEqual(tables_after, tables_before)
+        self.assertEqual(pragma_after, pragma_before)
 
 
 class NumericNormalisationTests(ServiceTestCase):

@@ -156,6 +156,18 @@ def run_estimate(
         repository.close()
 
 
+def _open_read_only(db_path: Path | str | None) -> Repository | None:
+    """唯讀開啟估值資料庫；檔案不存在時回 ``None``（視為空庫，且不建立任何檔案）。
+
+    讀取路徑不得遷移 schema、建表或寫入任何位元，因此「沒有資料庫」只能
+    以「沒有紀錄」呈現，不能像寫入路徑那樣順手把檔案建出來。
+    """
+    path = Path(db_path) if db_path else DEFAULT_DATABASE
+    if not path.exists():
+        return None
+    return Repository(path, read_only=True)
+
+
 def load_estimate(
     run_id: str,
     *,
@@ -166,7 +178,9 @@ def load_estimate(
     run_id = str(run_id).strip()
     if not run_id:
         raise ValueError("run_id 不可為空")
-    repository = Repository(Path(db_path) if db_path else DEFAULT_DATABASE, allow_production=True)
+    repository = _open_read_only(db_path)
+    if repository is None:
+        raise LookupError(f"找不到估值紀錄：{run_id}")
     try:
         summary = repository.load_estimation(run_id)
         if summary is None:
@@ -208,7 +222,9 @@ def list_estimates(
     db_path: Path | str | None = None,
 ) -> list[dict[str, Any]]:
     """歷史估值清單；排序與篩選完全交給 Repository。"""
-    repository = Repository(Path(db_path) if db_path else DEFAULT_DATABASE, allow_production=True)
+    repository = _open_read_only(db_path)
+    if repository is None:
+        return []
     try:
         try:
             size = int(limit)
