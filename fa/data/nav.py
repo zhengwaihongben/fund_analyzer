@@ -99,7 +99,7 @@ def _load_raw_nav(fund_code: str) -> pd.DataFrame:
 
 
 def fetch_nav(fund_code: str, save_dir: Path,
-              start_date: str = None) -> pd.DataFrame:
+              start_date: str = None, end_date: str = None) -> pd.DataFrame:
     log.info(f"[{fund_code}] 获取历史净值 ...")
     raw = _load_raw_nav(fund_code)
 
@@ -160,13 +160,37 @@ def fetch_nav(fund_code: str, save_dir: Path,
             before = len(raw)
             raw = raw[raw["Date"] >= sd].reset_index(drop=True)
             log.info(f"[{fund_code}] 按起始日期 {start_date} 筛选: {before} → {len(raw)} 条")
-            if raw.empty:
+            # 有 end_date 時不在此提前返回，交由下面的區間檢查給出整段區間訊息
+            if raw.empty and not end_date:
                 log.error(f"[{fund_code}] 起始日期 {start_date} 之后无数据，"
                           f"请检查日期是否晚于基金成立日")
                 return pd.DataFrame()
         except Exception as e:
             log.warning(f"[{fund_code}] 起始日期解析失败 '{start_date}': {e}，使用全部数据")
 
+    # ---------- 按结束日期筛选（闭区间 [start_date, end_date]） ----------
+    end_dt = None
+    if end_date:
+        try:
+            end_dt = pd.to_datetime(end_date)
+        except Exception as e:
+            log.warning(f"[{fund_code}] 结束日期解析失败 '{end_date}': {e}，视为未指定")
+            end_dt = None
+
+    if end_dt is not None:
+        data_last = raw["Date"].max() if not raw.empty else pd.NaT
+        before = len(raw)
+        raw = raw[raw["Date"] <= end_dt].reset_index(drop=True)
+        log.info(f"[{fund_code}] 按结束日期 {end_date} 筛选: {before} → {len(raw)} 条")
+        if raw.empty:
+            log.error(f"[{fund_code}] 指定區間 {start_date or '（未指定）'} ~ {end_date} "
+                      f"內沒有淨值資料")
+            return pd.DataFrame()
+        if pd.notna(data_last) and end_dt.normalize() > data_last.normalize():
+            log.info(f"[{fund_code}] 結束日期 {end_date} 晚於資料最後一天 "
+                     f"{data_last:%Y-%m-%d}，已截到 {data_last:%Y-%m-%d}")
+
+    # 這裡寫的是已截斷的區間（start/end 篩選後）；全量重建請清掉該檔再重抓。
     out = save_dir / f"{fund_code}_daily_nav.csv"
     raw.to_csv(out, index=False, encoding="utf-8-sig")
     log.info(f"[{fund_code}] 净值 {len(raw)} 条 → {out.name}")

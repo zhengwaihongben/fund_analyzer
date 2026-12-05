@@ -6,16 +6,23 @@ import json
 import os
 import sys
 
-from fa.config import PROJECT_ROOT
+from fa.config import PROJECT_ROOT, merge_config
 from fa.pipeline import analyze_fund
 from fa.utils.logging_setup import setup_logging
 from fa.utils.net import apply_default_timeout
 
-def main():
+BATCH_NAV_COMMAND = "batch-nav"
+
+
+def main(argv=None):
     os.chdir(PROJECT_ROOT)
 
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    if args_list and args_list[0] == BATCH_NAV_COMMAND:
+        return run_batch_nav(args_list[1:])
+
     parser = argparse.ArgumentParser(
-        description="Fund Analyzer — 输入基金代码，输出净值、持仓、技术指标、风险指标")
+        description="Fund Analyzer — 輸入基金代碼，輸出淨值、持倉、技術指標、風險指標")
     parser.add_argument("fund_code", help="基金代码（如 017436）")
     parser.add_argument("--output", default="output", help="输出根目录（默认 ./output）")
     parser.add_argument("--benchmark", default=".NDX",
@@ -27,6 +34,9 @@ def main():
                         help="年化无风险利率（默认 0.02）")
     parser.add_argument("--start-date", default=None,
                         help="起始追蹤日期（YYYY-MM-DD），留空则从成立日开始")
+    parser.add_argument("--end-date", default=None,
+                        help="結束追蹤日期（YYYY-MM-DD），留空則到資料最後一天；"
+                             "晚於最後一天會自動截到該日")
     parser.add_argument("--fund-type", default="auto", choices=["auto", "standard", "qdii"],
                         help="基金類型（auto=依基金資料自動判斷，qdii=強制啟用 QDII 淨值估算）")
     parser.add_argument("--qdii-as-of", default=None,
@@ -46,11 +56,11 @@ def main():
     parser.add_argument("--freshness-output", metavar="DIR", default=None,
                         help="新鮮度報告輸出目錄（寫出 freshness_report.md/.json）")
     parser.add_argument("--no-cache", action="store_true",
-                        help="忽略持仓缓存，强制重新拉取")
+                        help="忽略持倉快取，強制重新抓取")
     parser.add_argument("--show", action="store_true",
                         help="生成完成后用浏览器打开所有图表")
     parser.add_argument("-v", "--verbose", action="store_true", help="详细日志")
-    args = parser.parse_args()
+    args = parser.parse_args(args_list)
 
     setup_logging(args.verbose)
     apply_default_timeout()
@@ -67,6 +77,7 @@ def main():
         "benchmark":  args.benchmark or None,
         "benchmark_market": args.benchmark_market,
         "start_date": args.start_date,
+        "end_date":   args.end_date,
         "fund_type":  args.fund_type,
         "qdii_as_of": args.qdii_as_of,
         "qdii_strict_pit": args.qdii_strict_pit,
@@ -88,6 +99,69 @@ def main():
         from fa.analysis.estimation_backtest import run_backtest
         result = run_backtest(args.fund_code, Path(args.output) / args.fund_code)
         print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+def default_workspace_out() -> Path:
+    """Trend-labeling raw data dir derived from ``trend_label_workspace``."""
+    workspace = merge_config()["trend_label_workspace"]
+    return Path(workspace) / "data" / "non_labelled"
+
+
+def _parse_codes(raw: str) -> list[str]:
+    """Thin CLI-facing wrapper around :func:`normalize_codes`."""
+    from fa.data.nav_batch import normalize_codes
+
+    return normalize_codes(raw)
+
+
+def run_batch_nav(argv) -> int:
+    """``batch-nav`` subcommand: download NAV for several funds at once."""
+    from fa.data.nav_batch import batch_fetch_nav
+
+    parser = argparse.ArgumentParser(
+        prog="fund_analyzer.py batch-nav",
+        description="批量抓取净值：只下載 CSV，不產生圖表或報告")
+    parser.add_argument("--codes", required=True,
+                        help="逗號分隔的 6 位基金代碼（重複與空白會自動去除）")
+    parser.add_argument("--out", type=Path, default=Path("output"),
+                        help="分析輸出根目錄（默认 ./output），每檔寫到 <out>/<code>/")
+    parser.add_argument("--workspace-out", dest="workspace_out", type=Path,
+                        default=None,
+                        help="趨勢標注原始資料目錄（默认 <trend_label_workspace>/data/non_labelled）")
+    parser.add_argument("--force", action="store_true",
+                        help="即使目的檔已存在且行數足夠，也重新抓取並覆寫")
+    parser.add_argument("-v", "--verbose", action="store_true", help="详细日志")
+    args = parser.parse_args(list(argv))
+
+    setup_logging(args.verbose)
+    apply_default_timeout()
+
+    codes = _parse_codes(args.codes)
+    if not codes:
+        print("錯誤：--codes 沒有可用的基金代碼", file=sys.stderr)
+        return 2
+
+    workspace_out = args.workspace_out or default_workspace_out()
+    results = batch_fetch_nav(
+        codes, args.out, workspace_out, force=args.force, progress=print,
+    )
+
+    print(_render_batch_summary(results))
+    return 1 if any(r.status == "failed" for r in results) else 0
+
+
+def _render_batch_summary(results) -> str:
+    """Three-line summary: 成功 / 失敗 / 跳過."""
+    ok = [r.code for r in results if r.status == "ok"]
+    failed = [r for r in results if r.status == "failed"]
+    skipped = [r for r in results if r.status == "skipped"]
+
+    lines = [f"成功：{', '.join(ok)}"]
+    lines.append("失敗：" + ", ".join(
+        f"{r.code}（{r.message}）" for r in failed))
+    lines.append("跳過：" + ", ".join(
+        f"{r.code}（{r.message}）" for r in skipped))
+    return "\n".join(lines)
 
 
 def _run_freshness_report(args) -> int:

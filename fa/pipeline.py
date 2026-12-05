@@ -5,6 +5,8 @@ from pathlib import Path
 import json
 import webbrowser
 
+import pandas as pd
+
 from fa.analysis.nav_estimator import estimate_qdii_nav
 from fa.analysis.risk import compute_risk_metrics
 from fa.analysis.technical import compute_technical
@@ -60,13 +62,39 @@ def analyze_fund(fund_code: str, base_output: Path = Path("output"),
 
     # 1. 净值（硬依赖）
     start_date = cfg.get("start_date")
+    end_date = cfg.get("end_date")
     if start_date:
         log.info(f"[{fund_code}] 起始追蹤日期: {start_date}")
-    nav_df = fetch_nav(fund_code, save_dir, start_date=start_date)
+    if end_date:
+        log.info(f"[{fund_code}] 結束日期: {end_date}")
+    summary["end_date"] = end_date
+    summary["end_date_clamped"] = False
+    if end_date:
+        # 既有測試/呼叫端以 (fund_code, save_dir, start_date=...) 攔截 fetch_nav，
+        # 因此只有在真的有值時才多傳 end_date。
+        nav_df = fetch_nav(fund_code, save_dir, start_date=start_date, end_date=end_date)
+    else:
+        nav_df = fetch_nav(fund_code, save_dir, start_date=start_date)
     if nav_df.empty:
         log.error(f"[{fund_code}] 无净值数据，终止")
-        summary["error"] = "净值数据为空（可能基金代码错误、数据源异常，或起始日期晚于最新净值）"
+        range_note = ""
+        if start_date or end_date:
+            range_note = f"（區間 {start_date or '基金起始'} ~ {end_date or '最新'}）"
+        summary["error"] = ("净值数据为空（可能基金代码错误、数据源异常，"
+                            "或起始日期晚于最新净值）" + range_note)
         return summary
+    if end_date:
+        try:
+            last_date = nav_df["Date"].max()
+            if pd.notna(last_date) and (
+                pd.to_datetime(end_date).normalize() > last_date.normalize()
+            ):
+                summary["end_date_clamped"] = True
+                summary["data_last_date"] = f"{last_date:%Y-%m-%d}"
+                log.info(f"[{fund_code}] 結束日期 {end_date} 晚於資料最後一天 "
+                         f"{summary['data_last_date']}，已截到 {summary['data_last_date']}")
+        except Exception as exc:  # noqa: BLE001 - 只是摘要資訊，不影響分析
+            log.warning(f"[{fund_code}] 判斷結束日期是否被截斷失敗: {exc}")
     trend_html = plot_trend(nav_df, fund_code, save_dir)
 
     # 2. 持仓
