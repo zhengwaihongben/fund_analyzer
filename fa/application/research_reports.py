@@ -482,6 +482,14 @@ class BundleVerification:
 
 
 def _extract_zip(archive: Path, destination: Path) -> None:
+    """Extract a bundle zip into ``destination``, rejecting unsafe members.
+
+    This is a security boundary, not a convenience wrapper: every member name
+    is checked before ``extractall`` runs, so an entry that is absolute or
+    contains a ``..`` component aborts the whole extraction with
+    ``BundleIntegrityError`` instead of escaping the temporary directory.
+    Nothing is written when a member is rejected.
+    """
     with zipfile.ZipFile(archive) as source:
         for member in source.infolist():
             pure = PurePosixPath(member.filename)
@@ -493,7 +501,15 @@ def _extract_zip(archive: Path, destination: Path) -> None:
 
 def _snapshot_mismatches(manifest: bundle_module.BundleManifest,
                          snapshot: Mapping[str, Any]) -> list[str]:
-    """Compare the manifest's reference digests with a freshly rebuilt snapshot."""
+    """Compare the manifest's reference digests with a freshly rebuilt snapshot.
+
+    Contract strength: matching ``sha256`` is what makes two snapshots "the
+    same data"; ``rows`` is the cheap pre-check that lets a mismatch be
+    reported with a readable row count before/alongside the digest.  Both are
+    compared, but the digest is the authority — equal row counts alone never
+    prove equality.  A table or series present on only one side is a
+    mismatch, never an implicit agreement.
+    """
     problems: list[str] = []
     expected_tables = (manifest.data_snapshot or {}).get("tables") or {}
     actual_tables = snapshot.get("tables") or {}
@@ -560,8 +576,9 @@ def verify_research_bundle(path: str | Path, *, database_path: str | Path | None
                 ok=False, path=target, error=f"{type(exc).__name__}: {exc}")
         files = 1 + len(manifest.charts)
         ok = True
-        # F2 (P3 review): the dead ternary is gone.  A bundle without
-        # data_snapshot can only be "skipped"; the CLI prints the reason.
+        # A bundle that recorded no data_snapshot gives this function nothing
+        # to re-verify against the database, so the state stays "skipped"
+        # rather than "ok": an absent snapshot is not evidence of a match.
         snapshot_state = "skipped"
         error = ""
         if database_path is not None and manifest.data_snapshot:

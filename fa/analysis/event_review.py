@@ -157,6 +157,11 @@ def detect_episodes(
     global_std = _std(rets)
 
     # 每個交易日的滾動 sigma；None 代表「樣本不足或 sigma<=0，不判定」。
+    #
+    # 視窗刻意取 ``[index - vol_window:index]``——只含之前、**排除當日**。這是
+    # 刻意的設計，不是 off-by-one：sigma 是要拿來判斷「當天是否異常」的基準，
+    # 若把當天算進去，異常值會自己抬高基準、把 z 分數壓小（look-ahead），
+    # 越極端的日子反而越難觸發。請勿「順手修成」包含當日。
     sigmas: list[float | None] = [None] * size
     for index in range(size):
         window = rets[max(0, index - vol_window):index]
@@ -176,6 +181,14 @@ def detect_episodes(
             single[index] = 1 if rets[index] > 0 else -1
 
     # 三日觸發：最近三個交易日都沒有單日觸發時，才用三日合計補陰跌。
+    #
+    # 兩條規則是互補的，各有目的：
+    # * 已有單日觸發的區間（``single[index-2:index+1]`` 任一天非 0）直接跳過
+    #   三日判定——同一段行情不重複記一次，也避免一個單日大跌被稀釋成「三日
+    #   合計」後又觸發一次，讓同一個事件被計數兩次。
+    # * ``total != 0`` 用來補「陰跌」：連續三天各跌一點點、每天都不到 2.2σ，
+    #   合計卻很可觀的慢性下跌。排除 total 為 0 是為了不吃下「-1%、0、+1%」
+    #   這種來回震盪但淨變動為零的組合——那不是趨勢。
     triggers: list[tuple[int, int]] = []
     for index in range(size):
         sigma = sigmas[index]
@@ -217,6 +230,13 @@ def detect_episodes(
             curve = _cumulative_curve(segment)
         drawdown = _max_drawdown(curve)
         days = last_index - first_index + 1
+        # severity 是**純啟發式分數**，不是統計顯著性：
+        #   |區間累積報酬| × log(1 + 交易日數) × max(0.5, 區間σ / 全期σ)
+        # 三項分別代表「幅度」「持續時間」（取對數，避免長區間獨大）與「相對
+        # 波動」（下限 0.5，避免太安靜的區間被過度懲罰）。它只服務於事件排序與
+        # 每年／總數配額（下方 ``per_year``、``total_cap``），也會原樣寫進報告
+        # 給前端當「嚴重度」欄位排序；不要拿它做顯著性檢定、換算 p 值，或跨資料
+        # 集比較——換一組資料或窗口，數值就不可比。
         segment_std = _std(segment)
         if global_std > 0:
             factor = max(0.5, segment_std / global_std)

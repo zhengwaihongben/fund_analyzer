@@ -156,6 +156,12 @@ def _equity_totals(run) -> dict[date, float]:
 
 
 def _normalised(totals: dict[date, float], sessions: Sequence[date]):
+    """Rebase a total-value series to 100 on ``sessions[0]``.
+
+    A missing first day, or a non-positive base, yields ``None`` for the whole
+    series: there is no honest ratio to draw, and substituting 0 or 1 would
+    make a curve the run never produced.
+    """
     base = totals.get(sessions[0]) if sessions else None
     if base is None or base <= 0:
         return tuple(None for _ in sessions)
@@ -184,6 +190,10 @@ def compare_runs(left, right) -> RunComparison:
 
     left_benchmark = _spec_benchmark(left)
     right_benchmark = _spec_benchmark(right)
+    # 只比較基準貨幣「標籤」，兩邊的金額一律不換匯。這是有意的：此層只讀
+    # 既存的 run 資料，不重算、不改寫，換匯會讓金額與 F5 頁面上同一筆 run
+    # 的數字不一致。貨幣不同時以 CURRENCY_WARNING 揭露，交由讀者判斷，
+    # 而不是在此處默默換算。
     same_currency = (str(left.base_currency).upper()
                      == str(right.base_currency).upper())
     same_benchmark = left_benchmark == right_benchmark
@@ -216,6 +226,11 @@ def compare_runs(left, right) -> RunComparison:
     left_view = analyze_performance(left)
     right_view = analyze_performance(right)
 
+    # Equity curves are aligned on the intersection of both runs' trading
+    # days, then rebased to 100 on the first shared day.  The union is wrong
+    # here: a day one run never traded would need a filled or carried-forward
+    # value, i.e. a number the run did not produce.  With an empty
+    # intersection the series stay empty and NO_ALIGNED_WARNING says why.
     left_sessions = tuple(point.session for point in left.equity_curve)
     right_sessions = tuple(point.session for point in right.equity_curve)
     common = tuple(sorted(set(left_sessions) & set(right_sessions)))

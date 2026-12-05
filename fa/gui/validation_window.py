@@ -1,6 +1,11 @@
 # -*- coding: utf-8 -*-
 """策略驗證視窗：walk-forward 研究的建立、預檢、執行與結果檢視。
 
+這是研究結果的唯讀展示層：fold 指標、顯著性、摘要與靈敏度數字全部由
+:mod:`fa.application.validation` 算出後回傳，視窗本身不做統計、不寫檔案，
+也不自行開啟資料庫連線。它唯一的「寫入」動作是呼叫 service 建立／更新草稿、
+執行研究，以及匯出研究包／報告。
+
 The window only talks to :mod:`fa.application.validation` (and the read-only
 sensitivity helper); it never opens a database handle itself.
 """
@@ -473,6 +478,36 @@ class ValidationWindow(tk.Toplevel):
         self._set_walk_text(self._stability_lines(folds, metric))
 
     def _stability_lines(self, folds: list[Any], metric: str) -> list[str]:
+        """Format the per-fold stability block under the Walk-Forward charts.
+
+        ``folds`` are the study's fold records as returned by
+        :func:`fa.application.validation.fold_results` (persisted by the
+        validation service during preflight/run). This method performs no
+        statistics: it only picks fields and formats them.
+
+        Per fold, the numbers shown are:
+
+        * ``IS`` / ``OOS`` — ``fold.is_metrics[metric]`` and
+          ``fold.oos_metrics[metric]``, i.e. the in-sample (training window) and
+          out-of-sample (test window) value of the metric selected in the
+          toolbar combo (``sharpe`` by default). ``MISSING`` (``—``) when the
+          fold has not produced that metric yet.
+        * ``品質`` — ``fold.coverage["grade"]``: the data-coverage grade the
+          service assigned to that fold's test window.
+        * ``session 覆蓋`` — ``fold.coverage["coverage_ratio"]`` as a
+          percentage: share of the fold's expected test sessions that actually
+          had data.
+        * ``IS−OOS`` — ``is_value - oos_value`` computed here for display; a
+          positive gap means the metric degraded out of sample.
+        * ``狀態 failed`` — appended with ``fold.error`` when the fold itself
+          failed, so the chart and the text agree.
+
+        The trailing ``OOS 符號翻轉次數`` counts sign changes of the IS−OOS gap
+        across consecutive folds that have both values (again display-only:
+        computed in this loop, not by the service). The final line restates
+        that this is descriptive only — no significance test is performed
+        here, so it must not be read as a p-value.
+        """
         lines = []
         flips = 0
         previous: float | None = None
@@ -534,6 +569,25 @@ class ValidationWindow(tk.Toplevel):
 
     # -- editor ---------------------------------------------------------
     def _config(self) -> Any:
+        """Map the run-configuration form fields to ``WalkForwardConfig``.
+
+        Optional fields carry hidden defaults, so the form can look complete
+        while some values are implicit:
+
+        * ``train_sessions`` / ``test_sessions`` — required by the service, but
+          read as ``int(value or 0)``; a blank entry becomes ``0`` and is
+          rejected later by the service's validation rather than here.
+        * ``step_sessions`` — blank means ``None``, letting the service use the
+          test-window length as the step (the "步進（空白＝測試長度）" label).
+          A non-blank value must parse as an int.
+        * ``anchored`` — the checkbox; unchecked keeps a rolling (non-anchored)
+          start.
+        * ``selection_metric`` — the readonly combo box, defaulting to
+          ``sharpe`` (see ``experiment_service.SELECTION_METRICS``).
+
+        Raises ``ValueError`` if a numeric field holds non-numeric text; the
+        caller's ``except Exception`` reports it in the status line.
+        """
         step = self.step_var.get().strip()
         return self.service.WalkForwardConfig(
             train_sessions=int(self.train_var.get() or 0),
@@ -544,6 +598,26 @@ class ValidationWindow(tk.Toplevel):
         )
 
     def _definition(self) -> dict[str, Any]:
+        """Build the ``create_validation_study`` definition from form fields.
+
+        Required vs. defaulted fields:
+
+        * ``base_version_id`` — required. Taken from the window's
+          ``base_version_id`` (passed in by the caller) and otherwise from the
+          currently selected study; if neither exists this raises
+          :class:`ValidationError` for the status line. It is never edited in
+          the form.
+        * ``start`` / ``end`` — required, parsed with ``date.fromisoformat``;
+          invalid text raises ``ValueError``.
+        * ``name`` — blank falls back to ``"策略驗證"``.
+        * ``benchmark`` — blank becomes ``None`` (the service then skips the
+          benchmark-relative metrics).
+        * ``parameter_space`` — parsed from the multi-line axes box by
+          :func:`fa.gui.experiment_window.parse_axes`; its own ``ValueError``
+          surfaces through the caller.
+        * ``config`` — see :meth:`_config` for the implicit ``step``/``0``
+          defaults.
+        """
         version = self.base_version_id or (
             self._selected.base_version_id if self._selected else None)
         if not version:

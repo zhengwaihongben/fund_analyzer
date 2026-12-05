@@ -1,4 +1,29 @@
-"""Command-line entry point."""
+"""Headless command-line entry point for Fund Analyzer.
+
+Everything reachable from here runs without Tk: this module never imports
+``fa.gui``, so it stays usable on a server, in CI, or from a cron job. Each
+subcommand is a thin argument-parsing shell around one application/domain
+service; the CLI itself does no analysis, I/O or report rendering beyond
+printing what those services return.
+
+Entry points:
+
+* single-fund analysis (default, positional ``fund_code``) →
+  :func:`fa.pipeline.analyze_fund`; ``--show`` additionally opens the charts.
+* ``batch-nav`` → :func:`fa.data.nav_batch.batch_fetch_nav` (NAV CSV download
+  only, no charts or reports).
+* ``--freshness-report`` / ``--freshness-output`` →
+  :mod:`fa.application.freshness_report` (read-only data freshness report).
+* ``--qdii-evaluate`` (with ``--qdii-evaluation-output`` /
+  ``--qdii-evaluation-all-runs``) → :mod:`fa.application.reporting`
+  (read-only QDII estimate accuracy evaluation).
+* ``--qdii-backtest`` → :func:`fa.analysis.estimation_backtest.run_backtest`,
+  run after the normal analysis of the given fund.
+
+Dispatch order matters: the freshness report and QDII evaluation short-circuit
+before ``analyze_fund``, so the read-only modes never touch the network or the
+fund pipeline.
+"""
 
 from pathlib import Path
 import argparse
@@ -23,17 +48,17 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(
         description="Fund Analyzer — 輸入基金代碼，輸出淨值、持倉、技術指標、風險指標")
-    parser.add_argument("fund_code", help="基金代码（如 017436）")
-    parser.add_argument("--output", default="output", help="输出根目录（默认 ./output）")
+    parser.add_argument("fund_code", help="基金代碼（如 017436）")
+    parser.add_argument("--output", default="output", help="輸出根目錄（預設 ./output）")
     parser.add_argument("--benchmark", default=".NDX",
-                        help="基准指数代码（默认 .NDX，传空字符串跳过 IR）")
+                        help="基準指數代碼（預設 .NDX，傳空字串跳過 IR）")
     parser.add_argument("--benchmark-market", default="auto",
                         choices=["auto", "us", "cn", "hk"],
-                        help="基准市场（auto=自动判断，us=美股，cn=A股，hk=港股）")
+                        help="基準市場（auto=自動判斷，us=美股，cn=A股，hk=港股）")
     parser.add_argument("--risk-free", type=float, default=0.02,
-                        help="年化无风险利率（默认 0.02）")
+                        help="年化無風險利率（預設 0.02）")
     parser.add_argument("--start-date", default=None,
-                        help="起始追蹤日期（YYYY-MM-DD），留空则从成立日开始")
+                        help="起始追蹤日期（YYYY-MM-DD），留空則從成立日開始")
     parser.add_argument("--end-date", default=None,
                         help="結束追蹤日期（YYYY-MM-DD），留空則到資料最後一天；"
                              "晚於最後一天會自動截到該日")
@@ -58,8 +83,8 @@ def main(argv=None):
     parser.add_argument("--no-cache", action="store_true",
                         help="忽略持倉快取，強制重新抓取")
     parser.add_argument("--show", action="store_true",
-                        help="生成完成后用浏览器打开所有图表")
-    parser.add_argument("-v", "--verbose", action="store_true", help="详细日志")
+                        help="生成完成後用瀏覽器開啟所有圖表")
+    parser.add_argument("-v", "--verbose", action="store_true", help="詳細日誌")
     args = parser.parse_args(args_list)
 
     setup_logging(args.verbose)
@@ -102,7 +127,15 @@ def main(argv=None):
 
 
 def default_workspace_out() -> Path:
-    """Trend-labeling raw data dir derived from ``trend_label_workspace``."""
+    """Default ``--workspace-out`` for ``batch-nav``: the trend-labeling raw dir.
+
+    Resolves ``trend_label_workspace`` from :func:`fa.config.merge_config` and
+    appends ``data/non_labelled`` — i.e. the directory the trend-labeling
+    workspace reads unlabeled NAV CSVs from, not a general analysis output dir.
+    :func:`run_batch_nav` uses it only when ``--workspace-out`` is omitted; it
+    is unrelated to ``--out``/``--output``, which is the per-fund analysis
+    output root (``<out>/<code>/``).
+    """
     workspace = merge_config()["trend_label_workspace"]
     return Path(workspace) / "data" / "non_labelled"
 
@@ -120,17 +153,17 @@ def run_batch_nav(argv) -> int:
 
     parser = argparse.ArgumentParser(
         prog="fund_analyzer.py batch-nav",
-        description="批量抓取净值：只下載 CSV，不產生圖表或報告")
+        description="批次抓取淨值：只下載 CSV，不產生圖表或報告")
     parser.add_argument("--codes", required=True,
                         help="逗號分隔的 6 位基金代碼（重複與空白會自動去除）")
     parser.add_argument("--out", type=Path, default=Path("output"),
-                        help="分析輸出根目錄（默认 ./output），每檔寫到 <out>/<code>/")
+                        help="分析輸出根目錄（預設 ./output），每檔寫到 <out>/<code>/")
     parser.add_argument("--workspace-out", dest="workspace_out", type=Path,
                         default=None,
                         help="趨勢標注原始資料目錄（默认 <trend_label_workspace>/data/non_labelled）")
     parser.add_argument("--force", action="store_true",
                         help="即使目的檔已存在且行數足夠，也重新抓取並覆寫")
-    parser.add_argument("-v", "--verbose", action="store_true", help="详细日志")
+    parser.add_argument("-v", "--verbose", action="store_true", help="詳細日誌")
     args = parser.parse_args(list(argv))
 
     setup_logging(args.verbose)

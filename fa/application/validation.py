@@ -70,6 +70,15 @@ STUDY_STATUSES = ("draft", "ready", "running", "completed",
 FOLD_STATUSES = ("pending", "running", "completed", "failed", "cancelled")
 TRIAL_STATUSES = ("completed", "reused", "failed")
 DEFAULT_SELECTION_METRIC = "sharpe"
+# -- statistical parameters ---------------------------------------------------
+# 下列常數固定 walk-forward 與顯著性檢定的統計語義；改動會讓既有 study 的
+# 結果失去可比性。
+#   126 / 21：約半年的訓練窗與約一個月的測試窗（以每年 252 個交易日估算）。
+#   60 / 10 ：可接受的最小訓練／測試長度；樣本更短的 fold 不成立。
+#   10_000  ：bootstrap 與置換檢定的重抽樣次數，決定 CI 與 p 值的解析度。
+#   20260101：亂數種子，讓同一份資料重跑得到相同的 CI 與 p 值。
+#   0.05    ：Benjamini–Hochberg FDR 的容忍水準 q（不是單一檢定的 alpha）。
+#   30      ：宣稱顯著結論所需的最少觀測數；不足時只給 CI、不給 p 值。
 DEFAULT_TRAIN_SESSIONS = 126
 DEFAULT_TEST_SESSIONS = 21
 MIN_TRAIN_SESSIONS = 60
@@ -428,6 +437,24 @@ def _base_spec(repository: Repository, version_id: str) -> StrategySpec:
 # -- fold planning ------------------------------------------------------------
 def _plan_folds(spec: StrategySpec, config: WalkForwardConfig,
                 space: Sequence[ParameterAxis]) -> tuple[FoldPlan, ...]:
+    """Lay out the walk-forward folds over the grid's trading sessions.
+
+    ``offset`` advances by ``step_sessions`` each round and only drives the
+    test window; ``train_first`` / ``train_last`` pick between the two
+    geometries::
+
+        rolling (anchored=False):          anchored (anchored=True):
+        [==train==][test]                  [====train====][test]
+              [==train==][test]            [=====train=====][test]
+                    [==train==][test]      [======train======][test]
+              ^ offset ->                     ^ train starts at 0, test moves
+
+    ``train_last`` is the exclusive end of the training slice and the start of
+    the test slice, so training and test never share a session (there is no
+    leakage from the evaluation window into the fit).  The loop stops as soon
+    as either slice is shorter than its configured length, which is also why
+    the final partial fold is dropped rather than truncated.
+    """
     sessions = list(strategy_grid(spec))
     step = config.step_sessions or config.test_sessions
     if len(sessions) < config.train_sessions + config.test_sessions:
@@ -729,6 +756,13 @@ def preflight_validation_study(study_id: str, *,
 
 
 def _returns(curve: Sequence[Any]) -> list[float]:
+    """Daily simple returns of one fold's equity curve (base currency).
+
+    A step whose ``previous`` net value is ``<= 0`` is skipped entirely: the
+    ratio is undefined (or sign-flipped) there, so the day contributes no
+    observation instead of a fabricated return.  The series stays *daily*;
+    annualisation is a separate step in ``_significance``.
+    """
     totals = [float(point.total_base) for point in curve]
     out: list[float] = []
     for previous, current in zip(totals, totals[1:]):
@@ -739,6 +773,12 @@ def _returns(curve: Sequence[Any]) -> list[float]:
 
 def _bootstrap_ci(values: Sequence[float], *, draws: int,
                   seed: int) -> tuple[float | None, float | None]:
+    """Percentile bootstrap CI for the mean of ``values``.
+
+    ``draws`` resamples of the fold's daily returns (with replacement) give a
+    distribution of means; the interval is the 2.5% / 97.5% order statistics.
+    ``seed`` makes the sequence reproducible; no bias correction is applied.
+    """
     import random
 
     if not values:
@@ -747,11 +787,21 @@ def _bootstrap_ci(values: Sequence[float], *, draws: int,
     means = sorted(
         sum(rng.choices(values, k=len(values))) / len(values)
         for _ in range(draws))
+    # 取 int(p * draws) 的順位（不插值）；上界減 1 是因為索引從 0 起算。
     return means[int(0.025 * draws)], means[int(0.975 * draws) - 1]
 
 
 def _permutation_p(values: Sequence[float], observed: float, *,
                    draws: int, seed: int) -> float | None:
+    """Sign-flip permutation test for a zero-mean null hypothesis.
+
+    Each draw flips every return's sign with probability 0.5 and recomputes
+    the mean; ``p`` is the fraction of draws whose ``|mean|`` reaches
+    ``|observed|``.  ``seed + 1`` keeps this stream separate from the
+    bootstrap above.  The value is a raw p-value: it is not corrected for
+    multiple comparisons here (BH is applied later, see
+    ``_benjamini_hochberg``).
+    """
     import random
 
     if not values or observed is None:
@@ -777,6 +827,8 @@ def _significance(plan: FoldPlan, run: BacktestRun) -> dict[str, Any]:
     mean = sum(values) / len(values)
     std = (sum((value - mean) ** 2 for value in values)
            / (len(values) - 1)) ** 0.5 if len(values) > 1 else 0.0
+    # 以 fold 內「日報酬」年化：sqrt(252) 假設一年 252 個交易日，衡量的只是
+    # 該 fold 的日波動，不是整個 study 期間的年化值。
     sharpe = (mean / std * math.sqrt(252)) if std > 0 else None
     ci_low, ci_high = _bootstrap_ci(values, draws=BOOTSTRAP_DRAWS,
                                     seed=SIGNIFICANCE_SEED)
