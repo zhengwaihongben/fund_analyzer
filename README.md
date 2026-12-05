@@ -104,6 +104,11 @@ with the data that was *actually available* at the time.
   holdings across US / HK / JP markets, with an explicit coverage ratio, each
   holding's contribution, and a snapshot store that can be scored against the
   published NAV later.
+- **Nasdaq 23/5 sessions** — the US leg follows the five-session calendar
+  (overnight 21:00–04:00, pre-market, regular, post-market and the 20:00–21:00
+  maintenance pause). A session the quote source cannot serve is reported as a
+  named capability gap (`OVERNIGHT`) instead of an empty quote, and overnight
+  trades never change the 16:00 ET closing price the NAV is built on.
 - **Multi-market benchmarks** — US / CN / HK indices with auto-detection.
 - **Fast, dependency-light fetching** — NAV from the `pingzhongdata` blob (one
   request), AKShare only as fallback; holdings from the fund home page first,
@@ -203,6 +208,12 @@ with the data that was *actually available* at the time.
   what to refresh, downloads once per `(data_type, market, session)`, re-reads
   and withholds a ticker whose refresh failed instead of valuing it on stale
   data. Data is only ever appended through the price/FX pipelines.
+- **23/5 trade dates** — for US series the trading day of a bar comes from
+  `trade_date_for()`, so a 21:00–24:00 ET print belongs to the **next** trading
+  day. While that day has not passed its 16:00 ET close the gate reports it as
+  not yet published instead of treating the running session as fresh data, and
+  a closed market whose data is one session behind now reports
+  `stale:missed-update` rather than `not_expected`.
 - **Append-only refresh store** — `refresh_items`, `provider_health` and
   `freshness_policy_versions` (schema 13) record what was fetched, from which
   provider, and whether a fallback was used; update/delete are blocked by
@@ -261,8 +272,9 @@ with the data that was *actually available* at the time.
   資料預檢, 執行前檢查, 參數說明, 失敗原因.
 - Child windows: 策略管理 (list, detail, load/copy/delete) with a comparison
   window, 報告與歷史 with a 回測比較 window, the QDII estimate window, the
-  post-market monitor window (15 columns, sortable, coverage warning, refresh
-  back-off) and the read-only evaluation window.
+  post-market monitor window (17 columns, sortable, coverage warning, refresh
+  back-off; settlement and basis stay `--` until the close is final) and the
+  read-only evaluation window.
 
 ## System architecture
 
@@ -466,7 +478,7 @@ Key output fields (`<code>_qdii_estimate.json`):
 
 | Field | Meaning |
 | :--- | :--- |
-| `status` | `estimated` (100 % coverage), `partial` (normal case), `insufficient-data`, `up-to-date`, `invalid-target`, `no-nav`, `error` |
+| `status` | `estimated` (100 % coverage), `partial` (normal case), `awaiting-close` (the target trading day has not closed yet), `insufficient-data`, `up-to-date`, `invalid-target`, `no-nav`, `error` |
 | `target_nav_date` / `base_nav_date` | The NAV date being estimated and the last published NAV it builds on |
 | `estimated_nav` / `estimated_return` | Estimated NAV and its change |
 | `coverage_ratio` / `uncovered_weight` | Covered share of the whole fund and the unknown remainder |
@@ -484,6 +496,13 @@ The complete field list, statuses and persistence layout are in
 
 Rules the implementation follows:
 
+- **No estimate before the close is final.** A QDII estimate is built on the
+  official close only. When the target trading day has not passed its 16:00 ET
+  Closing Cross (plus the publication lag), the estimator returns
+  `status="awaiting-close"` with `bar_final_at`: no estimated NAV and no row
+  in `estimation_runs` / `estimation_results`. The CLI and the GUI both print
+  the deferred wording (「延後估算（目標交易日尚未收盤）」) instead of a number;
+  post-market and overnight prints are never substituted for a close.
 - **No look-ahead.** Only quarters disclosed on or before the target date are
   usable (`fa/data/qdii_holdings.py::select_point_in_time`); if none qualifies the
   estimate is refused rather than computed from future information. Historical
@@ -559,6 +578,65 @@ published NAV (`--fund-code`, `--store`, `--db`, `--save-dir`, `--min-samples`,
 `--json`, `--markdown`). See
 [`docs/guides/monitor_usage.md`](docs/guides/monitor_usage.md) and
 [`docs/development/monitor_m5_snapshot_evaluation.md`](docs/development/monitor_m5_snapshot_evaluation.md).
+
+Since the Nasdaq 23/5 change the window has **17 columns**: settlement price
+(`成交價`) and the basis it is measured against (`成交基準`) were added to the
+previous field set. Both stay empty (`--`) until the session's close is final,
+so an in-progress day never looks settled. See
+[Nasdaq 23/5 overnight trading](#nasdaq-235-overnight-trading).
+
+## Nasdaq 23/5 overnight trading
+
+Nasdaq opens a 23-hour, five-day week on **2026-12-06 21:00 ET** (2026-12-07
+10:00 Beijing time). The US calendar gains a fifth session and an explicit
+maintenance window; everything else about what a price *is* stays the same.
+
+| Session (ET) | State | Notes |
+| :--- | :--- | :--- |
+| 21:00–04:00 | `OVERNIGHT` | Opens the next trading day; Friday night goes back to `CLOSED` |
+| 04:00–09:30 | `PRE_MARKET` | Unchanged |
+| 09:30–16:00 | `REGULAR_SESSION` | Unchanged; the 13:00 ET early close is kept |
+| 16:00–20:00 | `POST_MARKET` | Unchanged |
+| 20:00–21:00 | `PAUSE` | Exchange maintenance window, Monday–Thursday only |
+
+- **The NAV anchor does not move.** The official NAV is still built on the
+  16:00 ET Closing Cross Official Closing Price. Overnight and post-market
+  prints are signal-layer observations: they never become the day's close and
+  are never substituted for it.
+- **Trade-date attribution has one source.** `trade_date_for()` is the only
+  authority: a fill in 21:00–24:00 ET belongs to the **next** trading day, the
+  00:00–04:00 tail belongs to that calendar day, and `session_date` keeps its
+  old meaning (the ET calendar day the session started). Bar dates, caches,
+  snapshots and the freshness gate all read the same function.
+- **A QDII estimate waits for the close.** When the target trading day has not
+  passed its 16:00 ET close, the estimator returns `awaiting-close` and
+  produces no number; the estimate appears only after the close is final.
+- **The monitor admits the gap.** The Yahoo intraday endpoint has no
+  21:00–04:00 bars, so the overnight segment reports
+  「行情來源不提供隔夜資料」 (`session_quotes_gap`,
+  `session-not-supported:OVERNIGHT`) instead of a fabricated price. An optional
+  free **Alpaca** data key (Blue Ocean ATS / BOATS feed, about 15 minutes
+  delayed) supplies overnight quotes once configured: enter it in 設定 →
+  Alpaca 隔夜報價, or set `FA_ALPACA_KEY_ID` / `FA_ALPACA_SECRET` (environment
+  variables win over the saved user config). Without a key nothing changes.
+- **Recorded, never scored.** Overnight and pause snapshots are still stored
+  (audit, charts, later research), but an explicit eligibility list
+  (`NON_SCORING_SESSION_STATES = {OVERNIGHT, PAUSE}`) keeps them out of
+  `sample_n`, MAE/ME, the per-session statistics and any predictive claim.
+- **17 columns.** The monitor window gained a settlement price (`成交價`) and
+  its basis (`成交基準`); both show `--` until the session's close is final.
+- **After go-live, calibrate — do not repair.** Four read-only probes:
+  `scripts/probe_235_live_check.py` (`--self-test` is the offline check, the
+  live run prints the six-item PASS/FAIL table), `scripts/probe_us_235_sessions.py`
+  (session model), `scripts/probe_qdii_235_close.py` (bar finality and `end`
+  trimming) and `scripts/probe_alpaca_235.py` (exit `0` = bars, `1` = key but
+  no data, `2` = no key). The pass/fail table, the three moments to run them
+  (plus a weekly re-run) and the rollback level of each item are in
+  [`docs/development/23_5_go_live_checklist.md`](docs/development/23_5_go_live_checklist.md).
+- **One switch.** Before the effective instant every rule falls back to the
+  old four-session behaviour (PIT replays stay reproducible);
+  `FA_US_OVERNIGHT_FROM` moves the instant and `FA_US_OVERNIGHT_ENABLED=0`
+  disables 23/5 entirely.
 
 ## Strategy backtesting
 
@@ -816,6 +894,9 @@ result = build_event_review("017436", "output/017436")   # -> dict, also writes 
 | `FA_PRICE_OVERLAP_SESSIONS` | `5` | Trading days re-downloaded before the last stored price |
 | `FA_PRICE_OVERLAP_CALENDAR_DAYS` | `12` | Calendar-day floor for that overlap |
 | `FA_PRICE_DEFAULT_YEARS` | `2` | Default history length for a first download |
+| `FA_US_OVERNIGHT_ENABLED` | `1` | `0` disables the 23/5 session model (back to the four-session calendar) |
+| `FA_US_OVERNIGHT_FROM` | `2026-12-06 21:00 ET` | Instant from which the 23/5 rules apply |
+| `FA_ALPACA_KEY_ID` / `FA_ALPACA_SECRET` | unset | Optional Alpaca data key for overnight (BOATS) quotes; wins over the value saved in 設定 |
 | `FA_BACKTEST_COMMISSION_BPS` | `5` | Commission in bps of gross notional |
 | `FA_BACKTEST_MIN_COMMISSION` | `0.0` | Minimum commission per order (CNY) |
 | `FA_BACKTEST_SLIPPAGE_BPS` | `10` | Adverse slippage in bps (recorded as a cost) |
@@ -1142,6 +1223,13 @@ five log files, and `python_path.txt` (optional interpreter override for
 | [`docs/development/monitor_m4_gui.md`](docs/development/monitor_m4_gui.md) | Monitor-M4: the post-market monitor window |
 | [`docs/development/monitor_m5_snapshot_evaluation.md`](docs/development/monitor_m5_snapshot_evaluation.md) | Monitor-M5: snapshot store and historical evaluation |
 | [`docs/development/monitor_m6_multi_market.md`](docs/development/monitor_m6_multi_market.md) | Monitor-M6: eight market profiles, provider gating, per-market FX |
+| [`docs/development/23_5_session.md`](docs/development/23_5_session.md) | 23/5: `OVERNIGHT`/`PAUSE` states, the trade-date rule, 2027 calendar |
+| [`docs/development/23_5_qdii.md`](docs/development/23_5_qdii.md) | 23/5: QDII `awaiting-close`, bar finality, `end` trimming, untimed rows |
+| [`docs/development/23_5_gate.md`](docs/development/23_5_gate.md) | 23/5: refresh gate, freshness and closed-market stale data |
+| [`docs/development/23_5_monitor.md`](docs/development/23_5_monitor.md) | 23/5: overnight quote capability gap, Alpaca hand-off, snapshot scoring rules |
+| [`docs/development/23_5_alpaca.md`](docs/development/23_5_alpaca.md) | 23/5: opt-in Alpaca BOATS provider, endpoints, credential precedence |
+| [`docs/development/23_5_go_live_checklist.md`](docs/development/23_5_go_live_checklist.md) | Go-live calibration: when to run the probes, pass/fail table, rollback level |
+| [`docs/development/23_5_readonly.md`](docs/development/23_5_readonly.md) | Read-only contract for stored estimates (`mode=ro`, no implicit migration) |
 | [`docs/development/qdii_monitor_e2e_acceptance.md`](docs/development/qdii_monitor_e2e_acceptance.md) | End-to-end acceptance matrix for the QDII and monitor scenarios |
 | [`docs/development/database_safety.md`](docs/development/database_safety.md) | Production-database guard, read-only rules and the schema-12 upgrade |
 | [`docs/development/test_runner.md`](docs/development/test_runner.md) | Parallel test runner, parity rules and the GUI serialisation requirement |

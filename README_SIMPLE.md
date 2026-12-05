@@ -38,6 +38,10 @@ from the portfolio that is already public, the overseas closes and the FX move.
   unsupported asset class, look-ahead risk, …).
 - The official NAV is never overwritten; each run stores a replayable input
   snapshot so it can be re-scored later.
+- **No estimate before the close** — if the target overseas trading day has not
+  passed its 16:00 ET close, the estimate returns `awaiting-close` and says so
+  (「延後估算（目標交易日尚未收盤）」) instead of printing a number; overnight
+  and post-market prices are never treated as that close.
 - **Accuracy evaluation** scores stored estimates against the published NAV
   (MAE / RMSE / bias / MAPE / P50–P95, coverage buckets, grouping) and refuses to
   claim predictive power on fewer than 20 samples.
@@ -51,7 +55,22 @@ holdings and shows what the fund is doing before the Chinese NAV is published.
 - Pre- and post-market quotes across **US / HK / JP** markets.
 - Coverage ratio, weighted contribution and per-holding status, so a low-coverage
   number is never presented as a whole-fund estimate.
-- Seven market sessions, FX contribution, and per-market freshness thresholds.
+- Freshness judged per session state (including `OVERNIGHT` and the maintenance
+  `PAUSE`), FX contribution, and per-market thresholds.
+- **Nasdaq 23/5** — since 2026-12-06 21:00 ET the US leg has five sessions:
+  overnight 21:00–04:00, pre-market, regular, post-market, and the 20:00–21:00
+  maintenance pause. A fill in 21:00–24:00 ET belongs to the **next** trading
+  day, yet the NAV anchor stays the 16:00 ET closing price — overnight trades
+  never move it.
+- **Overnight quotes are honestly missing** — the default quote source has no
+  21:00–04:00 bars, so the monitor says 「行情來源不提供隔夜資料」 instead of
+  inventing a price. An optional free Alpaca key (BOATS feed, about 15 minutes
+  delayed) can fill the gap; set it in 設定 or via `FA_ALPACA_KEY_ID` /
+  `FA_ALPACA_SECRET`.
+- **Recorded, never scored** — overnight and maintenance-pause snapshots are
+  still stored for audit but excluded from scoring by an explicit eligibility
+  list. The monitor window now has 17 columns (settlement price and basis
+  added; both `--` until the close is final).
 - Snapshots are stored in a separate cache database and can later be scored
   against the published NAV, so you can check whether the monitor was right.
 - Eight market profiles are defined; a venue whose holiday calendar cannot be
@@ -174,6 +193,8 @@ use the optional sector news report you also need a DeepSeek API key — press
   monitor marks them `blocked` rather than pretending to be exact.
 - Estimated and official NAV are kept strictly apart, and pre/post-market prices
   are never treated as a closing price.
+- Overnight trading is signal-layer only: a 23/5 overnight fill belongs to the
+  next trading day and never changes that day's official close.
 - Sector mapping can fail for thinly covered listings (for example some Korean or
   Swiss lines), which lowers the coverage ratio; the unmapped tickers are always
   listed rather than estimated.
@@ -191,6 +212,8 @@ use the optional sector news report you also need a DeepSeek API key — press
 | [`docs/guides/usage.md`](docs/guides/usage.md) | GUI walkthrough and CLI reference |
 | [`docs/guides/qdii_usage.md`](docs/guides/qdii_usage.md) | QDII estimation, data quality, evaluation, asset classes |
 | [`docs/guides/monitor_usage.md`](docs/guides/monitor_usage.md) | Post-market monitor usage |
+| [`README.md#nasdaq-235-overnight-trading`](README.md#nasdaq-235-overnight-trading) | Nasdaq 23/5 overnight sessions, QDII `awaiting-close`, monitor gap |
+| [`docs/development/23_5_go_live_checklist.md`](docs/development/23_5_go_live_checklist.md) | Post-go-live calibration probes and how to read them |
 | [`docs/development/data_freshness.md`](docs/development/data_freshness.md) | Data freshness: states, refresh gate/store, provider chain, CLI and GUI report |
 | [`BACKTEST_GUIDE.md`](BACKTEST_GUIDE.md) | Backtest manual: parameters, data needs, common errors |
 

@@ -88,6 +88,10 @@ Fund Analyzer 起初只是一個針對透過支付寶買入的基金、用來檢
 - **累積超額報酬** —— 基金對比所選基準，對齊共同交易日。
 - **盤後監控** —— 最新前 10 大持股在美／港／日市場的盤前／盤後價格，附明確的覆蓋率、
   各持股貢獻，以及之後可對照已公布 NAV 打分的快照儲存。
+- **Nasdaq 23/5 時段** —— 美股盤別改用五段日曆（隔夜 21:00–04:00、盤前、常規、
+  盤後，以及 20:00–21:00 維護空窗）。行情來源不支援的時段會回報成明確的能力
+  缺口（`OVERNIGHT`），而不是空報價；隔夜成交也永遠不會改變 NAV 所依據的
+  16:00 ET 收盤價。
 - **多市場基準** —— 美／中／港指數，自動偵測市場。
 - **快速、低依賴的抓取** —— NAV 取自 `pingzhongdata` blob（一次請求），AKShare 僅作
   fallback；持股先取基金首頁，再退到 archive API（含重試／退避），再退到 SQLite，
@@ -167,11 +171,15 @@ Fund Analyzer 起初只是一個針對透過支付寶買入的基金、用來檢
 - **要刷新，不要猜** —— 估算路徑讀取已儲存資料，向閘門詢問該刷新什麼，每個
   `(data_type, market, session)` 只下載一次，再重新讀取；刷新失敗的標的會被扣住，
   而不是用過期資料估價。資料一律只透過價格／匯率管線追加。
+- **23/5 交易日** —— 美股序列的 bar 交易日由 `trade_date_for()` 決定，因此
+  21:00–24:00 ET 的成交歸屬**下一個交易日**。在該日還沒走完 16:00 ET 收盤之前，
+  閘門會說它「還沒公布」，而不是把正在跑的 session 當成新鮮資料；休市且資料
+  落後一個 session 時回報 `stale:missed-update`，不再是 `not_expected`。
 - **Append-only 刷新儲存** —— `refresh_items`、`provider_health` 與
   `freshness_policy_versions`（schema 13）記錄抓了什麼、來自哪個供應商、是否用了
   fallback；update／delete 由 trigger 擋下。
 - **供應商契約與 fallback** —— `provider_protocol` / `provider_adapters` /
-  `provider_chain` 定義 15 欄位的回應、驗證新鮮度、basis 與可用性、退到次一個相容
+  `provider_chain` 定義 15 個欄位的回應、驗證新鮮度、basis 與可用性、退到次一個相容
   供應商，並把結果投影回舊有的 fetcher；`refresh_summary` 把結果收斂成一次執行。
 - **唯讀報告** —— `--freshness-report [--freshness-output DIR]` 輸出資產、市場、刷新
   歷史與供應商健康度；GUI 的 資料管理 視窗有第五個分頁 新鮮度，含相同列數加上一個
@@ -213,8 +221,8 @@ Fund Analyzer 起初只是一個針對透過支付寶買入的基金、用來檢
   成本來源, 權益曲線, 資產走勢, 交易明細, 異常, 調倉事件, 訂單明細, 資料品質,
   資料預檢, 執行前檢查, 參數說明, 失敗原因.
 - 子視窗：策略管理（清單、明細、載入／複製／刪除）含一個比較視窗，報告與歷史 含一個
-  回測比較 視窗、QDII 估算視窗、盤後監控視窗（15 欄、可排序、覆蓋率警告、刷新退避）
-  以及唯讀評估視窗。
+  回測比較 視窗、QDII 估算視窗、盤後監控視窗（17 欄、可排序、覆蓋率警告、刷新退避；
+  成交價與成交基準在收盤定稿前顯示 `--`）以及唯讀評估視窗。
 
 ## 系統架構
 
@@ -400,7 +408,7 @@ R = Σ wᵢ · [ (Pᵢ,T−1 / Pᵢ,T−2) × (FXᵢ,T−1 / FXᵢ,T−2) − 1 
 
 | 欄位 | 意義 |
 | :--- | :--- |
-| `status` | `estimated`（100 % 覆蓋）、`partial`（常態情況）、`insufficient-data`、`up-to-date`、`invalid-target`、`no-nav`、`error` |
+| `status` | `estimated`（100 % 覆蓋）、`partial`（常態情況）、`awaiting-close`（目標交易日尚未收盤）、`insufficient-data`、`up-to-date`、`invalid-target`、`no-nav`、`error` |
 | `target_nav_date` / `base_nav_date` | 被估算的 NAV 日期，以及它所依據的最後一筆已公布 NAV |
 | `estimated_nav` / `estimated_return` | 估算 NAV 及其變動 |
 | `coverage_ratio` / `uncovered_weight` | 涵蓋整個基金的比例，以及未知的其餘部分 |
@@ -418,6 +426,11 @@ R = Σ wᵢ · [ (Pᵢ,T−1 / Pᵢ,T−2) × (FXᵢ,T−1 / FXᵢ,T−2) − 1 
 
 實作遵守的規則：
 
+- **收盤未定稿就不估。** QDII 估算只採用官方收盤價。目標交易日還沒走完 16:00 ET
+  Closing Cross（加上公布延遲）時，估算器回 `status="awaiting-close"` 並附帶
+  `bar_final_at`：不給估算 NAV、也不寫估算紀錄（`estimation_runs` /
+  `estimation_results` 都沒有）。CLI 與 GUI 都顯示「延後估算（目標交易日尚未
+  收盤）」而不是估算數字；盤後與隔夜成交永遠不會被當成收盤價代入。
 - **沒有前視（no look-ahead）。** 只有目標日期當天或之前揭露的季度可用
   （`fa/data/qdii_holdings.py::select_point_in_time`）；若沒有符合的季度，估算會被
   拒絕，而不是用未來資訊計算。歷史季度來自 SQLite（由先前的執行存下），不是來自
@@ -483,6 +496,59 @@ archive 端點重新下載，因為該端點在許多網路上不可達。
 `--markdown`）。詳見
 [`docs/guides/monitor_usage.md`](docs/guides/monitor_usage.md) 與
 [`docs/development/monitor_m5_snapshot_evaluation.md`](docs/development/monitor_m5_snapshot_evaluation.md)。
+
+自 Nasdaq 23/5 之後，視窗共有 **17 欄**：在原有欄位之外新增成交價
+（`成交價`）與它所對照的成交基準（`成交基準`）兩欄。在該盤收盤定稿之前兩欄都留空
+（`--`），所以進行中的交易日不會看起來像已定稿。詳見
+[Nasdaq 23/5 隔夜交易](#nasdaq-235-隔夜交易)。
+
+## Nasdaq 23/5 隔夜交易
+
+Nasdaq 自 **2026-12-06 21:00 ET**（北京時間 2026-12-07 10:00）起把美股交易
+時段拉成 23 小時、每週五天。美股日曆因此多出第五個時段與一個明確的維護空窗；
+除此之外，「價格是什麼」完全沒有改變。
+
+| 時段（ET） | 狀態 | 備註 |
+| :--- | :--- | :--- |
+| 21:00–04:00 | `OVERNIGHT` | 開的是下一個交易日；週五夜回到 `CLOSED` |
+| 04:00–09:30 | `PRE_MARKET` | 不變 |
+| 09:30–16:00 | `REGULAR_SESSION` | 不變；13:00 ET 早收照舊 |
+| 16:00–20:00 | `POST_MARKET` | 不變 |
+| 20:00–21:00 | `PAUSE` | 交易所維護空窗，僅週一至週四 |
+
+- **淨值錨點不動。** 官方 NAV 仍然建立在 16:00 ET Closing Cross 的官方收盤價
+  （Official Closing Price）上。盤後與隔夜成交屬於信號層的觀測值：它們不會
+  成為當日收盤價，也永遠不會被拿來替代它。
+- **交易日歸屬只有一套口徑。** `trade_date_for()` 是唯一真相來源：21:00–24:00
+  ET 的成交歸屬**下一個交易日**，00:00–04:00 的尾巴歸當天，`session_date`
+  維持原意（session 開始的那個 ET 日曆日）。bar 日期、快取、快照與新鮮度
+  閘門全部讀同一個函式。
+- **QDII 估算等收盤。** 目標交易日還沒走完 16:00 ET 收盤時，估算器回
+  `awaiting-close`、不產生任何數字；只有收盤定稿之後才會產出估算。
+- **監控明說缺口。** Yahoo 的日內端點沒有 21:00–04:00 的 bar，所以隔夜段會
+  明確顯示「行情來源不提供隔夜資料」（`session_quotes_gap`、
+  `session-not-supported:OVERNIGHT`），而不是造假一個價格。設定一組免費的
+  **Alpaca** 資料 key（Blue Ocean ATS／BOATS feed，延遲約 15 分鐘）之後才會
+  取得隔夜報價：在「設定」→「Alpaca 隔夜報價」輸入，或設環境變數
+  `FA_ALPACA_KEY_ID` / `FA_ALPACA_SECRET`（環境變數優先於使用者設定檔）。
+  沒有 key 時行為完全不變。
+- **照樣記錄，但永不評分。** 隔夜與暫停時段的快照仍會寫入（稽核、圖表、事後
+  研究都要用），但一份明確的資格清單
+  （`NON_SCORING_SESSION_STATES = {OVERNIGHT, PAUSE}`）把它們擋在 `sample_n`、
+  MAE／ME、各時段統計與任何預測力宣稱之外。
+- **17 欄。** 盤後監控視窗新增成交價（`settlement`）與成交基準（`basis`）兩欄；
+  在該盤收盤定稿之前，兩欄都顯示 `--`。
+- **上線後是校準，不是修復。** 四支唯讀探針：`scripts/probe_235_live_check.py`
+  （`--self-test` 離線自檢，再跑活體六項 PASS/FAIL 判定表）、
+  `scripts/probe_us_235_sessions.py`（session 模型）、
+  `scripts/probe_qdii_235_close.py`（bar 定稿與 `end` 剪裁）、
+  `scripts/probe_alpaca_235.py`（exit `0` = 有 bar、`1` = 有 key 但沒資料、
+  `2` = 沒 key）。判定表、三個執行時機（外加每週一次的複跑）與每一項的回滾
+  等級寫在
+  [`docs/development/23_5_go_live_checklist.md`](docs/development/23_5_go_live_checklist.md)。
+- **一個開關。** 生效時點之前一律回到舊的四段行為（PIT 重放因此可重現）；
+  `FA_US_OVERNIGHT_FROM` 可移動生效時點，`FA_US_OVERNIGHT_ENABLED=0` 可整體
+  關閉 23/5。
 
 ## 策略回測
 
@@ -705,6 +771,9 @@ result = build_event_review("017436", "output/017436")   # -> dict, also writes 
 | `FA_PRICE_OVERLAP_SESSIONS` | `5` | 在最後一筆已儲存價格之前重新下載的交易日數 |
 | `FA_PRICE_OVERLAP_CALENDAR_DAYS` | `12` | 該重疊的日曆天下限 |
 | `FA_PRICE_DEFAULT_YEARS` | `2` | 首次下載的預設歷史長度 |
+| `FA_US_OVERNIGHT_ENABLED` | `1` | 設 `0` 可關閉 23/5 session 模型（回到四段日曆） |
+| `FA_US_OVERNIGHT_FROM` | `2026-12-06 21:00 ET` | 23/5 規則開始生效的即時 |
+| `FA_ALPACA_KEY_ID` / `FA_ALPACA_SECRET` | 未設 | 選用的 Alpaca 資料 key，用於隔夜（BOATS）報價；優先於「設定」中儲存的值 |
 | `FA_BACKTEST_COMMISSION_BPS` | `5` | 手續費，以名目金額的 bps 計 |
 | `FA_BACKTEST_MIN_COMMISSION` | `0.0` | 每筆訂單的最低手續費（人民幣） |
 | `FA_BACKTEST_SLIPPAGE_BPS` | `10` | 不利滑價，以 bps 計（記為成本） |
@@ -1012,6 +1081,13 @@ fund_analyzer/
 | [`docs/development/monitor_m4_gui.md`](docs/development/monitor_m4_gui.md) | Monitor-M4：盤後監控視窗 |
 | [`docs/development/monitor_m5_snapshot_evaluation.md`](docs/development/monitor_m5_snapshot_evaluation.md) | Monitor-M5：快照儲存與歷史評估 |
 | [`docs/development/monitor_m6_multi_market.md`](docs/development/monitor_m6_multi_market.md) | Monitor-M6：八個市場 profile、供應商閘門、逐市場匯率 |
+| [`docs/development/23_5_session.md`](docs/development/23_5_session.md) | 23/5：`OVERNIGHT`／`PAUSE` 狀態、交易日口徑、2027 行事曆 |
+| [`docs/development/23_5_qdii.md`](docs/development/23_5_qdii.md) | 23/5：QDII `awaiting-close`、bar 定稿、`end` 剪裁、untimed 列 |
+| [`docs/development/23_5_gate.md`](docs/development/23_5_gate.md) | 23/5：刷新閘門、新鮮度與休市落後資料 |
+| [`docs/development/23_5_monitor.md`](docs/development/23_5_monitor.md) | 23/5：隔夜報價能力缺口、Alpaca 接線、快照評分規則 |
+| [`docs/development/23_5_alpaca.md`](docs/development/23_5_alpaca.md) | 23/5：opt-in Alpaca BOATS provider、端點與憑證優先序 |
+| [`docs/development/23_5_go_live_checklist.md`](docs/development/23_5_go_live_checklist.md) | 上線後校準：何時跑探針、判定表、回滾等級 |
+| [`docs/development/23_5_readonly.md`](docs/development/23_5_readonly.md) | 已存估算的唯讀契約（`mode=ro`、不隱式 migration） |
 | [`docs/development/qdii_monitor_e2e_acceptance.md`](docs/development/qdii_monitor_e2e_acceptance.md) | QDII 與 monitor 情境的端到端驗收矩陣 |
 | [`docs/development/database_safety.md`](docs/development/database_safety.md) | 生產資料庫防護、唯讀規則與 schema-12 升級 |
 | [`docs/development/test_runner.md`](docs/development/test_runner.md) | 平行測試 runner、一致性規則與 GUI 序列化要求 |

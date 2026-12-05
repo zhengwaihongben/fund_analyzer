@@ -35,6 +35,9 @@ QDII 基金的 NAV 晚一天公布。估算器用已經公開的投資組合、�
   look-ahead 風險……）。
 - 官方 NAV 永遠不會被覆寫；每次執行都會存下一份可重放的輸入快照，之後能
   重新評分。
+- **收盤未定稿就不估** —— 目標海外交易日還沒走完 16:00 ET 收盤時，估算會回
+  `awaiting-close` 並明說「延後估算（目標交易日尚未收盤）」，而不是印出一個
+  數字；隔夜與盤後價格永遠不會被當成那個收盤價。
 - **準確度評估**會用已公布的 NAV 對儲存的估算打分（MAE / RMSE / bias /
   MAPE / P50–P95、覆蓋率分桶、分組），並且在樣本少於 20 筆時拒絕宣稱有
   預測力。
@@ -48,7 +51,19 @@ QDII 基金的 NAV 晚一天公布。估算器用已經公開的投資組合、�
 - 涵蓋 **US / HK / JP** 市場的盤前與盤後報價。
 - 覆蓋率、加權貢獻與逐檔持股狀態，讓低覆蓋率的數字永遠不會被當成整檔基金
   的估算來呈現。
-- 七個市場時段、匯率貢獻，以及各市場的資料新鮮度門檻。
+- 依 session 狀態判斷的資料新鮮度（含隔夜 `OVERNIGHT` 與維護空窗 `PAUSE`）、
+  匯率貢獻，以及各市場的資料新鮮度門檻。
+- **Nasdaq 23/5** —— 自 2026-12-06 21:00 ET 起，美股盤別有五段：隔夜
+  21:00–04:00、盤前、常規、盤後，以及 20:00–21:00 維護空窗。21:00–24:00 ET
+  的成交歸屬**下一個交易日**，但 NAV 錨點仍是 16:00 ET 收盤價——隔夜成交
+  永遠不會動到它。
+- **隔夜報價誠實地缺** —— 預設行情來源沒有 21:00–04:00 的 bar，所以監控會
+  顯示「行情來源不提供隔夜資料」，而不是造一個價格。選用的免費 Alpaca key
+  （BOATS feed，延遲約 15 分鐘）可以補上這個缺口；key 可在「設定」輸入，或
+  用 `FA_ALPACA_KEY_ID` / `FA_ALPACA_SECRET`。
+- **照樣記錄，但不計分** —— 隔夜與維護空窗的快照仍會存下來供稽核，但由一份
+  明確的資格清單排除在評分之外。監控視窗現在是 17 欄（新增成交價與成交
+  基準；收盤定稿前顯示 `--`）。
 - 快照存放在另一個快取資料庫，之後可以用已公布的 NAV 來評分，讓你檢查
   監控器當時判斷得對不對。
 - 定義了八種市場設定檔；無法驗證假期曆的交易所會標成 `blocked` /
@@ -156,6 +171,8 @@ python fund_analyzer.py 000369       # 從 CLI 執行分析
 - 有些交易所在本專案中沒有可驗證的假期曆，所以監控器會把它們標成
   `blocked`，而不是假裝精確。
 - 估算 NAV 與官方 NAV 嚴格分開，盤前/盤後價格永遠不會被當成收盤價。
+- 隔夜交易只屬信號層：23/5 的隔夜成交歸屬下一個交易日，永遠不會改變當日的
+  官方收盤價。
 - 覆蓋稀疏的標的可能無法完成板塊對應（例如某些韓國或瑞士個股），這會拉低
   覆蓋率；未對應的 tickers 一律列出，而不是用估算的。
 - 新聞報告是搜尋結果的摘要，不是經查證的事實庫，而且需要網路存取與付費
@@ -171,6 +188,8 @@ python fund_analyzer.py 000369       # 從 CLI 執行分析
 | [`docs/guides/usage.md`](docs/guides/usage.md) | GUI 操作說明與 CLI 參考 |
 | [`docs/guides/qdii_usage.md`](docs/guides/qdii_usage.md) | QDII 估算、資料品質、評估、資產類別 |
 | [`docs/guides/monitor_usage.md`](docs/guides/monitor_usage.md) | 盤後監控使用方式 |
+| [`README.zh-TW.md#nasdaq-235-隔夜交易`](README.zh-TW.md#nasdaq-235-隔夜交易) | Nasdaq 23/5 隔夜時段、QDII `awaiting-close`、監控缺口 |
+| [`docs/development/23_5_go_live_checklist.md`](docs/development/23_5_go_live_checklist.md) | 上線後校準探針與判讀方式 |
 | [`docs/development/data_freshness.md`](docs/development/data_freshness.md) | 資料新鮮度：狀態、refresh gate/store、provider 鏈、CLI 與 GUI 報告 |
 | [`BACKTEST_GUIDE.md`](BACKTEST_GUIDE.md) | 回測手冊：參數、資料需求、常見錯誤 |
 
