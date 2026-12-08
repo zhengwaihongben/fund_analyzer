@@ -76,6 +76,27 @@ The other tabs are described in [GUI overview](../../README.md#gui-overview).
 不存在時視窗會顯示可讀提示，不會崩潰。標注用 Python 需要 numpy／scipy／
 matplotlib。
 
+### AI 模型（LLM 供應商）
+
+板塊新聞與大事回顧用的 LLM 在 `設定` → **AI 模型** 切換：供應商下拉
+（DeepSeek / 智譜 GLM / Kimi / Qwen / OpenAI / Gemini）、API Key（留白＝不修改已
+儲存的金鑰）、模型（留空＝該家預設）、進階 Base URL（留空＝預設端點），右側是
+`儲存`、`測試連線`、`清除此供應商金鑰`。`儲存` 後立即生效，不必重啟；新聞檢索與
+事件歸因都改用該供應商。
+
+- 金鑰存在使用者設定檔（Windows `%APPDATA%\FundAnalyzer\config.json`，其他平台
+  `~/.config/fund_analyzer/config.json`，可用 `FA_CONFIG_DIR` 換位置），也可用
+  `FA_<ID>_API_KEY`（例如 `FA_GLM_API_KEY`、`FA_OPENAI_API_KEY`）覆寫；環境變數
+  優先。
+- 沒有搜尋能力的供應商（Qwen）或該家缺金鑰時，搜尋自動回退 DeepSeek；OpenAI
+  組織未完成驗證（403）也一樣。回退只影響搜尋，摘要仍用所選的供應商。
+- 換供應商會讓新聞快取失效（`news_searches.cache_key` 含供應商 id），因此會重新
+  搜尋一次。
+- 命令列 `python scripts/set_api_key.py --set` 只設定 DeepSeek。
+
+六家的預設模型、端點與完整回退規則見
+[README 的 AI 供應商一節](../../README.md#ai-provider-llm-and-api-keys)。
+
 ## Command line
 
 ```bash

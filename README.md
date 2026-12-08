@@ -56,7 +56,7 @@ report/history catalogue — all on one local SQLite database.
   are in [`docs/development/data_freshness.md`](docs/development/data_freshness.md).
 - **Sector news report (delivered 2026-12-03)** — an optional, button-triggered
   report that maps disclosed holdings to sectors, searches recent sector news
-  through the user's own DeepSeek key and summarises it with source links; see
+  through the configured AI provider key and summarises it with source links; see
   [Sector news report](#sector-news-report). Adds `fa/data/sectors.py`,
   `fa/data/news.py`, `fa/data/deepseek.py`, `fa/analysis/news_report.py`,
   `fa/viz/news.py`, the user-scoped key store `fa/config/user_config.py` (key in
@@ -128,8 +128,8 @@ with the data that was *actually available* at the time.
   must come from the retrieved items: Markdown links outside that allow-list are
   stripped from the model output before saving, and the citation list is rebuilt
   from the cleaned text. Numbers that do not appear in any retrieved snippet are
-  listed for review instead of being trusted. Needs your own DeepSeek key; it
-  only runs when you press `收集板塊新聞`.
+  listed for review instead of being trusted. Needs your own AI provider key
+  (DeepSeek by default); it only runs when you press `收集板塊新聞`.
 
 ### QDII NAV estimation (V2)
 - **One-day estimate** of the missing latest NAV from a point-in-time portfolio.
@@ -836,7 +836,7 @@ result = build_news_report("017436", "output/017436")   # -> dict, also writes f
    綜合報告; without a key or on any API error the button reports the reason and
    leaves the rest of the fund report untouched.
 
-A run costs roughly 5–9k tokens on `deepseek-flash` (a few US cents); every
+A run costs roughly 5–9k tokens on the default `deepseek-flash` (a few US cents); every
 prompt has thinking switched off (`thinking: {"type": "disabled"}`) because the
 task is extraction, not reasoning.
 
@@ -911,43 +911,97 @@ A `CostModel` embedded in a `StrategySpec` wins over the `FA_BACKTEST_*` cost
 defaults; the runtime values actually used are shown in the backtest window and
 are part of the run identity.
 
-### DeepSeek API key (sector news only)
+### AI provider (LLM) and API keys
 
-The key is user-supplied and stored per user, never in the repository:
+The sector-news report and the event review both need an LLM. You choose the
+provider; the key is user-supplied and kept in the per-user setting file, never
+in the repository. DeepSeek is the default.
+
+| Provider | id | Default model | Endpoint |
+| :--- | :--- | :--- | :--- |
+| DeepSeek | `deepseek` | `deepseek-flash` | `https://api.deepseek.com` |
+| 智譜 GLM | `glm` | `glm-4.5` | `https://open.bigmodel.cn/api/paas/v4` |
+| 月之暗面 Kimi | `kimi` | `kimi-k2` | `https://api.moonshot.ai/v1` |
+| 阿里雲通義千問 | `qwen` | `qwen-plus` | `https://dashscope.aliyuncs.com/compatible-mode/v1` |
+| OpenAI | `openai` | `gpt-4.1` | `https://api.openai.com/v1` |
+| Google Gemini | `gemini` | `gemini-2.5-pro` | `https://generativelanguage.googleapis.com/v1beta/openai/` |
+
+| Provider | Web search | Notes |
+| :--- | :--- | :--- |
+| `deepseek` | native search API + page fetch | default provider; also accepts the legacy env names |
+| `glm` | `/web_search` | key is `id.secret`, no `sk-` prefix is enforced |
+| `kimi` | `/tools/search` | |
+| `qwen` | none usable | news search falls back to DeepSeek |
+| `openai` | Responses `web_search` | the organisation must be verified, otherwise it falls back |
+| `gemini` | Google grounding | key is `AIza...`, no `sk-` prefix is enforced |
+
+The setting file holds the chosen provider plus one entry per provider:
+
+```json
+{"llm": {"provider": "deepseek",
+         "providers": {"deepseek": {"api_key": "...", "base_url": "...",
+                                    "model": "deepseek-flash"}}}}
+```
+
+`base_url` and `model` may be omitted (the preset above applies). A file that
+still only holds the old `{"deepseek": {"api_key": "..."}}` is read as
+`provider = deepseek`, so no manual edit is needed after upgrading.
 
 | Where | Path / name |
 | :--- | :--- |
 | Setting file | `%APPDATA%\FundAnalyzer\config.json` (Windows), `~/.config/fund_analyzer/config.json` (macOS/Linux) |
 | Override directory | `FA_CONFIG_DIR` |
-| Environment (wins) | `FA_DEEPSEEK_API_KEY`, then `DEEPSEEK_API_KEY` |
+| Environment (wins over the file) | `FA_<ID>_API_KEY`: `FA_DEEPSEEK_API_KEY`, `FA_GLM_API_KEY`, `FA_KIMI_API_KEY`, `FA_QWEN_API_KEY`, `FA_OPENAI_API_KEY`, `FA_GEMINI_API_KEY`; DeepSeek also accepts `DEEPSEEK_API_KEY` |
 
-Three ways to set it, all writing the same setting file:
+GUI: `設定` → **AI 模型**
 
-- **GUI** — the `設定` button opens the key dialog: paste the key, `測試連線`
-  calls `GET /v1/models` so a wrong key fails immediately, then `儲存`. The
-  dialog also shows the masked key, its source, and a `清除金鑰` button. Pressing
-  `收集板塊新聞` without a key opens this dialog instead of failing.
-- **CLI** — `python scripts/set_api_key.py --set`, or `--show` / `--test` /
-  `--clear`. `--test` performs a real `GET /v1/models` call.
-- **Environment** — export `FA_DEEPSEEK_API_KEY` for a one-off run or CI.
+1. Pick a provider in the dropdown. Switching only stages the inputs in memory.
+2. Paste the API key. Leaving it blank keeps the stored key.
+3. The model may stay blank (= the preset default); **Base URL** on the advanced
+   row overrides the endpoint (blank = the preset).
+4. `儲存` applies immediately, with no restart: the next news search and the next
+   event review use that provider.
+5. `測試連線` calls the provider's model list, so a wrong key fails at once;
+   `清除此供應商金鑰` deletes only that provider's key.
+
+Fallbacks, always logged rather than silent:
+
+- **No usable search** — `qwen` has no search endpoint in compatible mode, so the
+  search step uses DeepSeek while the summary still uses `qwen`.
+- **Missing key** — a provider with no key (neither the setting file nor the
+  environment) falls back to DeepSeek for search; with no DeepSeek key either the
+  report stops at that step and the message points at 設定 → AI 模型.
+- **OpenAI not enabled** — an organisation that has not completed verification
+  answers 403, which counts as an unavailable capability and falls back to
+  DeepSeek.
+
+Caching follows the provider: `news_searches.cache_key` includes the provider id,
+so switching providers searches again instead of reusing the previous provider's
+rows.
 
 The setting file is written atomically (`mkstemp` + `os.replace`, mode `0600`
-where the platform supports it) and the key is never logged, never rendered in
-an error message and never written into a report. If no key is configured, the
-news button, `python scripts/set_api_key.py --test` and any direct call to
-`build_news_report()` fail with a message pointing at the dialog.
+where the platform supports it) and no key is ever logged, rendered in an error
+message or written into a report.
 
-Additional variables for the news report:
+**CLI (DeepSeek only)** — the helper script still addresses DeepSeek alone:
+
+- `python scripts/set_api_key.py --set` (or `--show` / `--test` / `--clear`)
+  writes `llm.providers.deepseek.api_key` and mirrors the old `deepseek.api_key`
+  field. `--test` performs a real `GET /v1/models` call.
+- Exporting `FA_DEEPSEEK_API_KEY` covers a one-off run or CI.
+
+Additional variables for the news report (the three DeepSeek ones apply to the
+DeepSeek path only):
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `FA_NEWS_MODEL` | `deepseek-flash` | Model id for summaries |
+| `FA_NEWS_MODEL` | `deepseek-flash` | Model id for DeepSeek summaries (other providers use their configured or preset model) |
 | `FA_NEWS_WINDOW_DAYS` | `7` | News look-back window |
 | `FA_NEWS_MAX_SECTORS` | `5` | Sectors covered per report, by holding weight |
 | `FA_NEWS_THINKING` | off | `on` re-enables model thinking |
 | `FA_NEWS_DEBUG_PROMPTS` | off | `1` also writes `<code>_news_report.prompts.json` |
-| `FA_DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | Endpoint override |
-| `FA_DEEPSEEK_TIMEOUT` | `60` | Per-request timeout in seconds (5–300) |
+| `FA_DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | DeepSeek endpoint override |
+| `FA_DEEPSEEK_TIMEOUT` | `60` | DeepSeek per-request timeout in seconds (5–300) |
 
 ### Log files
 

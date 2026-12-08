@@ -8,6 +8,29 @@
 做什麼），再寫「注意」（容易踩到的情況或已知限制）。日期為 `YYYY-MM-DD`，新
 的日期接在最上面。
 
+## 2026-12-08
+
+### 可選擇 AI 供應商（DeepSeek / GLM / Kimi / Qwen / OpenAI / Gemini）
+
+**行為**
+
+- 新增：可選擇 AI 供應商（DeepSeek / GLM / Kimi / Qwen / OpenAI / Gemini），設定頁
+  可切換並測試連線；新聞檢索與事件歸因使用所選供應商，無搜尋能力或缺金鑰時自動
+  回退 DeepSeek。
+- 設定檔新增 `llm` 段：`{"llm": {"provider": "<id>", "providers": {"<id>":
+  {"api_key", "base_url", "model"}}}}`；舊的 `{"deepseek": {"api_key": ...}}`
+  仍可讀，升級後不必手改。
+- 金鑰環境變數改為 `FA_<ID>_API_KEY`（例如 `FA_GLM_API_KEY`、
+  `FA_OPENAI_API_KEY`）；DeepSeek 另接受 `FA_DEEPSEEK_API_KEY` /
+  `DEEPSEEK_API_KEY`。環境變數優先於設定檔。
+- 新聞快取 `news_searches.cache_key` 加入供應商 id，換供應商會重新搜尋。
+
+**注意**
+
+- `qwen` 在相容模式下沒有可用的搜尋端點：搜尋回退 DeepSeek，摘要仍用 `qwen`。
+- OpenAI 需組織完成驗證；未開通時回應 403，視為能力不可用並回退 DeepSeek。
+- 命令列 `python scripts/set_api_key.py` 仍只設定 DeepSeek；其他供應商請用設定頁。
+
 ## 2026-12-05
 
 ### 美股行事曆擴充到 2027

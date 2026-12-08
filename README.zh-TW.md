@@ -47,7 +47,7 @@ QDII NAV 估算、多市場盤後監控、point-in-time 策略回測，以及可
   **180 個模組 / 2,979 個測試，0 失敗，0 錯誤，1 略過**；各批次筆記位於
   [`docs/development/data_freshness.md`](docs/development/data_freshness.md)。
 - **板塊新聞報告（2026-12-03 交付）** —— 一個選用、由按鈕觸發的報告，把已揭露持股
-  對應到板塊、透過使用者自己的 DeepSeek key 搜尋近期板塊新聞，並附上來源連結做摘要；
+  對應到板塊、透過使用者設定的 AI 供應商金鑰（預設 DeepSeek）搜尋近期板塊新聞，並附上來源連結做摘要；
   請見[板塊新聞報告](#板塊新聞報告)。新增 `fa/data/sectors.py`、
   `fa/data/news.py`、`fa/data/deepseek.py`、`fa/analysis/news_report.py`、
   `fa/viz/news.py`、使用者範圍的 key 儲存 `fa/config/user_config.py`（key 存放於
@@ -107,7 +107,7 @@ Fund Analyzer 起初只是一個針對透過支付寶買入的基金、用來檢
 - **反幻覺寫在程式碼裡，不只在提示詞裡** —— 每個 URL 都必須來自抓回的項目：不在
   允許清單內的 Markdown 連結會在存檔前從模型輸出中剝除，引用清單則由清理後的文字
   重建。未出現在任何抓回片段裡的數字會被列出來待人工檢視，而不是直接採信。需要你
-  自己的 DeepSeek key；只有在你按下 `收集板塊新聞` 時才會執行。
+  自己的 AI 供應商金鑰（預設 DeepSeek）；只有在你按下 `收集板塊新聞` 時才會執行。
 
 ### QDII NAV 估算（V2）
 - 從 point-in-time 投資組合對缺漏的最新 NAV 做**單日估算**。
@@ -722,7 +722,7 @@ result = build_news_report("017436", "output/017436")   # -> dict, also writes f
    嵌入 綜合報告；沒有 key 或任何 API 錯誤時，按鈕會回報原因，且不影響基金報告的
    其餘部分。
 
-一次執行在 `deepseek-flash` 上約花 5–9k tokens（數美分）；每個提示詞都關閉思考
+一次執行在預設的 `deepseek-flash` 上約花 5–9k tokens（數美分）；每個提示詞都關閉思考
 （`thinking: {"type": "disabled"}`），因為這個任務是抽取，不是推理。
 
 ## 大事回顧
@@ -787,42 +787,88 @@ result = build_event_review("017436", "output/017436")   # -> dict, also writes 
 內嵌在 `StrategySpec` 中的 `CostModel` 優先於 `FA_BACKTEST_*` 的成本預設值；實際
 使用的執行時數值會顯示在回測視窗中，且屬於執行身分的一部分。
 
-### DeepSeek API key（僅板塊新聞）
+### AI 供應商（LLM）與 API Key
 
-key 由使用者提供、依使用者儲存，絕不進版控：
+板塊新聞與大事回顧都需要一個 LLM。供應商由你選，金鑰只存在本機使用者設定檔，
+不進版控；預設是 DeepSeek。
+
+| 供應商 | id | 預設模型 | 端點 |
+| :--- | :--- | :--- | :--- |
+| DeepSeek | `deepseek` | `deepseek-flash` | `https://api.deepseek.com` |
+| 智譜 GLM | `glm` | `glm-4.5` | `https://open.bigmodel.cn/api/paas/v4` |
+| 月之暗面 Kimi | `kimi` | `kimi-k2` | `https://api.moonshot.ai/v1` |
+| 阿里雲通義千問 | `qwen` | `qwen-plus` | `https://dashscope.aliyuncs.com/compatible-mode/v1` |
+| OpenAI | `openai` | `gpt-4.1` | `https://api.openai.com/v1` |
+| Google Gemini | `gemini` | `gemini-2.5-pro` | `https://generativelanguage.googleapis.com/v1beta/openai/` |
+
+| 供應商 | 搜尋能力 | 備註 |
+| :--- | :--- | :--- |
+| `deepseek` | 原生搜尋 API＋抓正文 | 預設供應商；另接受舊的環境變數名 |
+| `glm` | `/web_search` | 金鑰形如 `id.secret`，不檢查 `sk-` 前綴 |
+| `kimi` | `/tools/search` | |
+| `qwen` | 沒有可用的搜尋來源 | 新聞檢索自動回退 DeepSeek |
+| `openai` | Responses `web_search` | 組織需完成驗證，未開通時回退 |
+| `gemini` | Google grounding | 金鑰形如 `AIza...`，不檢查 `sk-` 前綴 |
+
+設定檔記住選定的供應商與每家的金鑰：
+
+```json
+{"llm": {"provider": "deepseek",
+         "providers": {"deepseek": {"api_key": "...", "base_url": "...",
+                                    "model": "deepseek-flash"}}}}
+```
+
+`base_url` 與 `model` 可省略（用上表的預設端點與預設模型）。舊檔只有
+`{"deepseek": {"api_key": "..."}}` 時會讀成 `provider = deepseek`，升級後不必手改。
 
 | 位置 | 路徑／名稱 |
 | :--- | :--- |
 | 設定檔 | `%APPDATA%\FundAnalyzer\config.json`（Windows）、`~/.config/fund_analyzer/config.json`（macOS/Linux） |
 | 覆寫目錄 | `FA_CONFIG_DIR` |
-| 環境變數（優先） | `FA_DEEPSEEK_API_KEY`，其次是 `DEEPSEEK_API_KEY` |
+| 環境變數（優先於設定檔） | `FA_<ID>_API_KEY`：`FA_DEEPSEEK_API_KEY`、`FA_GLM_API_KEY`、`FA_KIMI_API_KEY`、`FA_QWEN_API_KEY`、`FA_OPENAI_API_KEY`、`FA_GEMINI_API_KEY`；DeepSeek 另接受 `DEEPSEEK_API_KEY` |
 
-三種設定方式，全都寫入同一個設定檔：
+GUI：`設定` → **AI 模型**
 
-- **GUI** —— `設定` 按鈕開啟 key 對話框：貼上 key，`測試連線` 會呼叫
-  `GET /v1/models`，所以錯的 key 會立刻失敗，然後 `儲存`。對話框也會顯示遮蔽後的
-  key、它的來源，以及 `清除金鑰` 按鈕。沒有 key 時按 `收集板塊新聞` 會開啟這個
-  對話框，而不是直接失敗。
-- **CLI** —— `python scripts/set_api_key.py --set`，或 `--show` / `--test` /
-  `--clear`。`--test` 會真的發出一次 `GET /v1/models` 呼叫。
-- **環境變數** —— 為單次執行或 CI 匯出 `FA_DEEPSEEK_API_KEY`。
+1. 供應商下拉選一家；切換只把未存的輸入暫存在記憶體，按 `儲存` 才寫檔。
+2. 貼上 API Key。留白 = 不修改已儲存的金鑰。
+3. 模型可留空（＝該家預設模型）；進階列的 Base URL 留空 = 用預設端點。
+4. 按 `儲存` 立即生效，不必重啟：下一次新聞檢索與事件歸因就改用該供應商。
+5. `測試連線` 會打一次該家的模型清單，錯的金鑰當場失敗；`清除此供應商金鑰` 只刪
+   這一家的金鑰。
 
-設定檔以原子方式寫入（`mkstemp` + `os.replace`，平台支援時權限 `0600`），key 絕不
-寫入日誌、絕不render在錯誤訊息中、也絕不寫進報告。若未設定 key，新聞按鈕、
-`python scripts/set_api_key.py --test` 以及任何直接呼叫 `build_news_report()` 都會
-失敗，並附上指向該對話框的訊息。
+回退規則（都會寫一行日誌，不會靜默）：
 
-新聞報告的額外變數：
+- **沒有可用的搜尋** —— `qwen` 在相容模式下沒有搜尋端點，搜尋步驟改用 DeepSeek，
+  摘要仍用 `qwen`。
+- **缺金鑰** —— 該供應商在設定檔與環境變數都沒有金鑰時，搜尋回退 DeepSeek；連
+  DeepSeek 也沒有金鑰時，報告停在該步，訊息指向 `設定` → AI 模型。
+- **OpenAI 未開通** —— 組織未完成驗證時回應 403，視為「此能力不可用」並回退
+  DeepSeek。
+
+快取跟著供應商走：`news_searches.cache_key` 含供應商 id，換供應商會重新搜尋，不會
+沿用前一家的結果。
+
+設定檔以原子方式寫入（`mkstemp` + `os.replace`，平台支援時權限 `0600`）；金鑰
+不會寫進日誌、錯誤訊息或報告。
+
+**命令列（僅 DeepSeek）** —— 輔助腳本仍只處理 DeepSeek：
+
+- `python scripts/set_api_key.py --set`（或 `--show` / `--test` / `--clear`）寫的是
+  `llm.providers.deepseek.api_key`，並同步舊的 `deepseek.api_key` 欄位。`--test`
+  會真的發出一次 `GET /v1/models` 呼叫。
+- 單次執行或 CI 可匯出 `FA_DEEPSEEK_API_KEY`。
+
+新聞報告的其他變數（DeepSeek 專屬的三個只作用在 DeepSeek 路徑）：
 
 | 變數 | 預設 | 用途 |
 | :--- | :--- | :--- |
-| `FA_NEWS_MODEL` | `deepseek-flash` | 摘要使用的模型 id |
+| `FA_NEWS_MODEL` | `deepseek-flash` | DeepSeek 摘要使用的模型 id（其他供應商用設定檔的模型或預設） |
 | `FA_NEWS_WINDOW_DAYS` | `7` | 新聞回看視窗 |
 | `FA_NEWS_MAX_SECTORS` | `5` | 每份報告涵蓋的板塊數，依持股權重 |
 | `FA_NEWS_THINKING` | 關 | `on` 重新啟用模型思考 |
 | `FA_NEWS_DEBUG_PROMPTS` | 關 | `1` 另寫 `<code>_news_report.prompts.json` |
-| `FA_DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | 端點覆寫 |
-| `FA_DEEPSEEK_TIMEOUT` | `60` | 每次請求逾時秒數（5–300） |
+| `FA_DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | DeepSeek 端點覆寫 |
+| `FA_DEEPSEEK_TIMEOUT` | `60` | DeepSeek 每次請求逾時秒數（5–300） |
 
 ### 日誌檔
 
