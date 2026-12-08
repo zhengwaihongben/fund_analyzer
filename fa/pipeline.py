@@ -95,11 +95,19 @@ def analyze_fund(fund_code: str, base_output: Path = Path("output"),
                          f"{summary['data_last_date']}，已截到 {summary['data_last_date']}")
         except Exception as exc:  # noqa: BLE001 - 只是摘要資訊，不影響分析
             log.warning(f"[{fund_code}] 判斷結束日期是否被截斷失敗: {exc}")
-    trend_html = plot_trend(nav_df, fund_code, save_dir)
+    # 基金類型與名稱先解析：圖表標題與主報告要用名稱，所以必須在繪圖之前拿到。
+    # 這三行原本在 QDII 估算段（繪圖之後），只是上移，其餘行為不變。
+    fund_mode, fund_profile = resolve_fund_mode(fund_code, cfg.get("fund_type", "auto"))
+    summary["fund_profile"] = fund_profile
+    summary["analysis_mode"] = fund_mode
+    fund_name = fund_profile.get("name")
+
+    trend_html = plot_trend(nav_df, fund_code, save_dir, fund_name=fund_name)
 
     # 2. 持仓
     holdings = fetch_holdings(fund_code, save_dir, use_cache=use_cache, start_date=start_date)
-    holdings_html = plot_holdings(holdings, fund_code, save_dir) if not holdings.empty else None
+    holdings_html = plot_holdings(holdings, fund_code, save_dir,
+                                  fund_name=fund_name) if not holdings.empty else None
     if holdings.empty:
         # 避免下游模組讀到上一次分析遺留的舊持倉
         (save_dir / f"{fund_code}_holdings_clean.csv").unlink(missing_ok=True)
@@ -107,7 +115,7 @@ def analyze_fund(fund_code: str, base_output: Path = Path("output"),
     # 3. 技术指标
     tech_df = compute_technical(nav_df, cfg, save_dir, fund_code)
 
-    tech_html = plot_technical(tech_df, cfg, fund_code, save_dir)
+    tech_html = plot_technical(tech_df, cfg, fund_code, save_dir, fund_name=fund_name)
 
     # 4. 风险指标
     metrics = compute_risk_metrics(nav_df, cfg, fund_code,
@@ -118,6 +126,7 @@ def analyze_fund(fund_code: str, base_output: Path = Path("output"),
         nav_df, metrics, fund_code, save_dir,
         aum=aum_val,
         aum_date=aum_date,
+        fund_name=fund_name,
     ) if metrics else None
 
     # 5. 累计超额收益曲线（需要基准）
@@ -127,13 +136,11 @@ def analyze_fund(fund_code: str, base_output: Path = Path("output"),
             nav_df, fund_code, save_dir,
             benchmark=cfg["benchmark"],
             benchmark_market=cfg.get("benchmark_market", "auto"),
+            fund_name=fund_name,
         )
     
-    # 5. QDII 淨值估算（自動識別基金類型，可用 cfg["fund_type"] 覆蓋）
+    # 5. QDII 淨值估算（基金類型已在上方繪圖前解析，可用 cfg["fund_type"] 覆蓋）
     qdii_estimate = None
-    fund_mode, fund_profile = resolve_fund_mode(fund_code, cfg.get("fund_type", "auto"))
-    summary["fund_profile"] = fund_profile
-    summary["analysis_mode"] = fund_mode
     if fund_mode == "qdii":
         repository = _open_repository(cfg)
         try:

@@ -1,5 +1,6 @@
 """Plotly chart builders."""
 
+from html import escape
 from pathlib import Path
 
 from plotly.subplots import make_subplots
@@ -12,11 +13,19 @@ from fa.data.holdings import _clean_holdings, top_holdings
 from fa.utils.dates import latest_quarter_label
 from fa.utils.logging_setup import get_logger
 from fa.utils.zh import to_traditional
+from fa.viz.master import _report_label
 
 
 log = get_logger(__name__)
 
-def plot_trend(df: pd.DataFrame, fund_code: str, save_dir: Path) -> Path:
+
+def _title_label(fund_code: str, fund_name: str | None) -> str:
+    """圖表標題用的「代碼 名稱」，已做 HTML 轉義（Plotly 標題會當 HTML 渲染）。"""
+    return escape(_report_label(fund_code, fund_name))
+
+
+def plot_trend(df: pd.DataFrame, fund_code: str, save_dir: Path,
+               fund_name: str | None = None) -> Path:
     log.info(f"[{fund_code}] 生成淨值趨勢圖 ...")
     fig = go.Figure()
     fig.add_trace(go.Scatter(
@@ -27,7 +36,7 @@ def plot_trend(df: pd.DataFrame, fund_code: str, save_dir: Path) -> Path:
     ))
     fig.update_layout(
         title=dict(
-            text=f"{fund_code}",
+            text=_title_label(fund_code, fund_name),
             font=dict(size=18),
         ),
         xaxis=dict(
@@ -62,7 +71,8 @@ def _pie_label(name, code) -> str:
     return "{0} ({1})".format(name, code)
 
 
-def plot_holdings(holdings: pd.DataFrame, fund_code: str, save_dir: Path):
+def plot_holdings(holdings: pd.DataFrame, fund_code: str, save_dir: Path,
+                  fund_name: str | None = None):
     """最新季度持倉佔比餅圖（只輸出最新一季，不保留歷史持倉）。"""
     if holdings.empty:
         return None
@@ -118,7 +128,7 @@ def plot_holdings(holdings: pd.DataFrame, fund_code: str, save_dir: Path):
     )
     fig.update_layout(
         title=(
-            f"{fund_code} · 最新季度持倉（{latest_q}）"
+            f"{_title_label(fund_code, fund_name)} · 最新季度持倉（{latest_q}）"
             f"<br><sup>前十大合計 {total:.2f}%，其餘 {rest:.2f}% 為未披露持倉/其他資產</sup>"
         ),
         template="plotly_white", height=620, showlegend=False,
@@ -130,7 +140,8 @@ def plot_holdings(holdings: pd.DataFrame, fund_code: str, save_dir: Path):
     return out
 
 
-def _technical_figure(df: pd.DataFrame, cfg: dict, fund_code: str) -> go.Figure:
+def _technical_figure(df: pd.DataFrame, cfg: dict, fund_code: str,
+                      fund_name: str | None = None) -> go.Figure:
     """組出 5 列技術指標圖（只回傳 Figure，寫檔由 plot_technical 負責）。"""
     windows = cfg["sma_windows"]
 
@@ -143,7 +154,7 @@ def _technical_figure(df: pd.DataFrame, cfg: dict, fund_code: str) -> go.Figure:
         vertical_spacing=0.055,
         row_heights=[0.4, 0.15, 0.15, 0.15, 0.15], # 主圖 40%，其他各 15%
         subplot_titles=(
-            f"{fund_code} · NAV / SMA / BOLL",
+            f"{_title_label(fund_code, fund_name)} · NAV / SMA / BOLL",
             "MACD (12, 26, 9)",
             "RSI (14) & KDJ (9,3,3, NAV proxy)",
             "NAV 方向強度 (proxy: 非標準 ADX)",
@@ -213,7 +224,7 @@ def _technical_figure(df: pd.DataFrame, cfg: dict, fund_code: str) -> go.Figure:
                 dict(label="BOLL", method="update", args=[{"visible": visible_boll}]),
             ],
         )],
-        title=dict(text=f"{fund_code} · 綜合技術指標", font=dict(size=17)),
+        title=dict(text=f"{_title_label(fund_code, fund_name)} · 綜合技術指標", font=dict(size=17)),
         height=1420, # 5 列各自帶日期刻度列，高度比原本 1300 再放寬一點
         hovermode="x unified",
         template="plotly_white",
@@ -276,9 +287,10 @@ def _technical_figure(df: pd.DataFrame, cfg: dict, fund_code: str) -> go.Figure:
 
 
 def plot_technical(df: pd.DataFrame, cfg: dict,
-                   fund_code: str, save_dir: Path) -> Path:
+                   fund_code: str, save_dir: Path,
+                   fund_name: str | None = None) -> Path:
     log.info(f"[{fund_code}] 生成 SMA/BOLL/RSI/MACD/KDJ(proxy)/NAV_VOL/NAV_DX 交互图 ...")
-    fig = _technical_figure(df, cfg, fund_code)
+    fig = _technical_figure(df, cfg, fund_code, fund_name)
     out = save_dir / f"{fund_code}_nav_sma_boll.html"
     fig.write_html(out, include_plotlyjs="cdn")
     log.info(f"[{fund_code}] 綜合技術指標圖 → {out.name}")
@@ -287,7 +299,8 @@ def plot_technical(df: pd.DataFrame, cfg: dict,
 
 def plot_risk_metrics(df: pd.DataFrame, metrics: dict,
                       fund_code: str, save_dir: Path,
-                      aum: float = None, aum_date: str = None) -> Path:
+                      aum: float = None, aum_date: str = None,
+                      fund_name: str | None = None) -> Path:
     log.info(f"[{fund_code}] 生成風險指標圖 ...")
     df = df.copy()
     nav = df["NAV"]
@@ -341,7 +354,7 @@ def plot_risk_metrics(df: pd.DataFrame, metrics: dict,
 
     fig.update_layout(
         title=dict(
-            text=f"{fund_code}<br><sup>{sub}</sup>",
+            text=f"{_title_label(fund_code, fund_name)}<br><sup>{sub}</sup>",
             font=dict(size=17),
         ),
         height=700,
@@ -361,7 +374,8 @@ def plot_risk_metrics(df: pd.DataFrame, metrics: dict,
 
 
 def plot_excess_return(df: pd.DataFrame, fund_code: str, save_dir: Path,
-                       benchmark: str, benchmark_market: str = "auto") -> Path:
+                       benchmark: str, benchmark_market: str = "auto",
+                       fund_name: str | None = None) -> Path:
     """
     繪製基金相對基準的累計超額收益曲線。
 
@@ -457,7 +471,7 @@ def plot_excess_return(df: pd.DataFrame, fund_code: str, save_dir: Path,
     fig.update_layout(
         title=dict(
             text=(
-                f"{fund_code}"
+                f"{_title_label(fund_code, fund_name)}"
                 f"<br><sup>Cumulative Excess Return vs {benchmark}</sup>"
             ),
             font=dict(size=17),

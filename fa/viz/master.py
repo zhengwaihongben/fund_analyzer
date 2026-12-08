@@ -1,10 +1,21 @@
 """Composite HTML report that embeds the core charts."""
 
+from html import escape
 from pathlib import Path
 
 
-def generate_master_report(fund_code: str, save_dir: Path) -> Path:
-        """生成一個包含核心圖表的綜合 HTML 報告。"""
+def _report_label(fund_code: str, fund_name: str | None = None) -> str:
+    """報告標題用的「代碼 名稱」；沒有名稱時只回代碼。"""
+    name = str(fund_name).strip() if fund_name else ""
+    return f"{fund_code} {name}".strip()
+
+
+def generate_master_report(fund_code: str, save_dir: Path,
+                           fund_name: str | None = None) -> Path:
+        """生成一個包含核心圖表的綜合 HTML 報告。
+
+        fund_name 有值時標題顯示「代碼 名稱」；為 None 時輸出與舊版逐位元相同。
+        """
         charts = [
             f"{fund_code}_holdings_pie.html",
             f"{fund_code}_nav_sma_boll.html",
@@ -29,11 +40,14 @@ def generate_master_report(fund_code: str, save_dir: Path) -> Path:
                 '</iframe>\n'
             )
 
+        # 名稱直接進 HTML，先轉義；沒有名稱時 label 就是純代碼，輸出與舊版相同。
+        label = escape(_report_label(fund_code, fund_name))
+
         html_content = f"""<!DOCTYPE html>
         <html>
         <head>
             <meta charset="utf-8">
-            <title>{fund_code} · 綜合分析報告</title>
+            <title>{label} · 綜合分析報告</title>
             <style>
                 body {{
                     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -55,7 +69,7 @@ def generate_master_report(fund_code: str, save_dir: Path) -> Path:
         <body>
             <div class="container">
                 <div class="header">
-                    <h1>{fund_code} · 基金分析報告</h1>
+                    <h1>{label} · 基金分析報告</h1>
                 </div>
                 {iframes}
             </div>

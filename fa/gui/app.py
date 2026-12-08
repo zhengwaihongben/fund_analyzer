@@ -720,7 +720,10 @@ class FundAnalyzerGUI:
 
         from fa.viz.master import generate_master_report
 
-        master_path = generate_master_report(summary["fund_code"], out_dir)
+        master_path = generate_master_report(
+            summary["fund_code"], out_dir,
+            (summary.get("fund_profile") or {}).get("name"),
+        )
         self._master_report_path = master_path
 
         exts_order = {".html": 0, ".csv": 1, ".json": 2}
@@ -867,7 +870,19 @@ class FundAnalyzerGUI:
         try:
             from fa.viz.master import generate_master_report
 
-            self._master_report_path = generate_master_report(fund_code, out_dir)
+            # 名稱取自上次分析的 summary；讀不到就退回只顯示代碼。
+            fund_name = None
+            summary_file = out_dir / f"{fund_code}_summary.json"
+            if summary_file.exists():
+                try:
+                    import json
+
+                    saved = json.loads(summary_file.read_text(encoding="utf-8"))
+                    fund_name = (saved.get("fund_profile") or {}).get("name")
+                except Exception as exc:  # noqa: BLE001 - 名稱只是標題裝飾
+                    log.warning("讀取基金名稱失敗，標題只顯示代碼：%s", exc)
+
+            self._master_report_path = generate_master_report(fund_code, out_dir, fund_name)
         except Exception as exc:  # noqa: BLE001 - 報告失敗不應讓 GUI 崩潰
             log.warning("重新生成綜合報告失敗：%s", exc)
 
