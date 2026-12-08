@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """「大事回顧」的 AI 歸因與報告組裝。
 
 把 :mod:`fa.analysis.event_review` 偵測到的事件，接上新聞搜尋與 DeepSeek
@@ -32,7 +32,6 @@ from fa.analysis.news_report import (
     _clean_snippet,
     _host_of,
     _is_aggregator_item,
-    _load_deepseek,
     _normalise_url,
     _sanitise_url,
     _strip_urls,
@@ -47,7 +46,8 @@ __all__ = ["build_event_review"]
 
 QUERY_MAX_CHARS = 128
 ATTRIBUTION_VERSION = "event-attribution-v1"
-SEARCH_PROVIDER = "deepseek"
+# 最後手段的後備 id：客戶端沒有 ``provider_id``、設定檔又讀不到時才用它。
+EVENT_SEARCH_PROVIDER = "deepseek"
 MAX_EVENT_ITEMS = 5
 MAX_HOLDING_LABELS = 5
 EVENT_CHAT_ATTEMPTS = 3
@@ -392,6 +392,35 @@ def _select_items(results: Any, event: EventEpisode,
     return items[:MAX_EVENT_ITEMS]
 
 
+def _provider_of(client: Any) -> str:
+    """客戶端實際服務的供應商 id。
+
+    有 ``provider_id``（:class:`fa.llm.base.LLMClient` 的協定）就用它；測試替身
+    或舊模組沒有這個屬性時，退回 :func:`fa.llm.active_provider`。
+    """
+    provider = str(getattr(client, "provider_id", "") or "").strip().lower()
+    if provider:
+        return provider
+    try:
+        from fa import llm
+
+        return str(llm.active_provider() or EVENT_SEARCH_PROVIDER).strip().lower()
+    except Exception as exc:  # noqa: BLE001 - 設定檔壞掉時用後備 id
+        log.warning("讀取目前 LLM 供應商失敗：%s", exc)
+        return EVENT_SEARCH_PROVIDER
+
+
+def _default_client() -> Any:
+    """``fa.llm`` 的預設客戶端；建不起來時回 ``None``（只降級、不拋）。"""
+    try:
+        from fa import llm
+
+        return llm.default_client()
+    except Exception as exc:  # noqa: BLE001 - 客戶端不可用只降級
+        log.warning("無法建立 LLM 客戶端：%s", exc)
+        return None
+
+
 def _model_of(client: Any) -> str:
     resolver = getattr(client, "resolve_model", None)
     if callable(resolver):
@@ -610,6 +639,7 @@ def _search_items(
         return []
 
     cost["searches"] += 1
+    served = str(getattr(response, "provider", "") or _provider_of(client))
     items: list[dict] = []
     for result in getattr(response, "results", ()) or ():
         item = _event_item(result)
@@ -624,7 +654,7 @@ def _search_items(
         "query": query,
         "window_start": event.start.isoformat(),
         "window_end": event.end.isoformat(),
-        "provider": SEARCH_PROVIDER,
+        "provider": served.strip().lower(),
         "status": "ok" if items else "empty",
         "result_json": json.dumps(
             {"query": query, "items": items}, ensure_ascii=False
@@ -660,7 +690,8 @@ def _load_attribution_cache(repository: Any, key: str,
 def _save_attribution_cache(repository: Any, key: str, event: EventEpisode,
                             fund_code: str, summary: str, bullets: list[str],
                             citations: list[dict], created_at: str,
-                            warnings: list[str]) -> None:
+                            warnings: list[str],
+                            provider: str = EVENT_SEARCH_PROVIDER) -> None:
     record = {
         "search_id": f"srch_{key[:16]}",
         "cache_key": key,
@@ -669,7 +700,7 @@ def _save_attribution_cache(repository: Any, key: str, event: EventEpisode,
         "query": f"event:{event.start.isoformat()}:{event.end.isoformat()}",
         "window_start": event.start.isoformat(),
         "window_end": event.end.isoformat(),
-        "provider": SEARCH_PROVIDER,
+        "provider": str(provider or EVENT_SEARCH_PROVIDER).strip().lower(),
         "status": "ok",
         "result_json": json.dumps(
             {
@@ -770,12 +801,18 @@ def _attribute_event(
     model = _model_of(client)
 
     def _chat() -> Any:
+        kwargs = {"model": model, "temperature": 0.2, "max_tokens": 3000,
+                  "thinking": {"type": "disabled"}}
         try:
-            return client.chat(messages, model=model, temperature=0.2,
-                               max_tokens=3000)
+            return client.chat(messages, **kwargs)
         except TypeError:
-            # 只接受最小參數的替身；退回不帶 temperature/max_tokens。
-            return client.chat(messages, model=model)
+            # 不支援 thinking 的替身／舊模組：退回不帶 thinking 的呼叫。
+            kwargs.pop("thinking", None)
+            try:
+                return client.chat(messages, **kwargs)
+            except TypeError:
+                # 只接受最小參數的替身；退回不帶 temperature/max_tokens。
+                return client.chat(messages, model=model)
 
     def _chat_text(response: Any) -> str:
         text = getattr(response, "text", None)
@@ -833,13 +870,13 @@ def _attribute_event(
             )
         _save_attribution_cache(
             repository, cache_key, event, fund_code, "", [], [],
-            created_at, warnings,
+            created_at, warnings, _provider_of(client),
         )
         return {**empty, "queries": queries}
 
     _save_attribution_cache(
         repository, cache_key, event, fund_code, summary, bullets, citations,
-        created_at, warnings,
+        created_at, warnings, _provider_of(client),
     )
     return {
         "attribution_status": "attributed",
@@ -954,9 +991,10 @@ def build_event_review(
     labels = _holding_labels(rows)
     theme = _sector_theme(rows, repository)
 
+    # 注入的 client（或舊的 deepseek_module 參數）優先；沒有就用 fa.llm 門面。
     client = deepseek_module
     if client is None:
-        client = _load_deepseek()
+        client = _default_client()
 
     window_end = dates[-1]
     events: list[dict] = []

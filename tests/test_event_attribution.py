@@ -16,6 +16,7 @@ from fa.analysis.event_attribution import (
     build_event_review,
 )
 from fa.analysis.event_review import EventEpisode
+from fa.llm.base import ChatResult, SearchResponse
 
 TODAY = date.today()
 
@@ -45,17 +46,10 @@ class _Result:
         self.snippet = snippet
 
 
-class _SearchResponse:
-    def __init__(self, results) -> None:
-        self.results = tuple(results)
-
-
-class _ChatResult:
-    def __init__(self, text: str) -> None:
-        self.text = text
-
-
 class _FakeDeepSeek:
+    """符合 ``LLMClient`` 形狀的替身：回傳真的 ChatResult／SearchResponse。"""
+
+    provider_id = "deepseek"
     _DEFAULT_MODEL = "deepseek-flash"
 
     def __init__(self, results=(), chat_text: str = "",
@@ -67,20 +61,27 @@ class _FakeDeepSeek:
         self.search_calls: list[str] = []
         self.search_counts: list[int] = []
         self.chat_calls: list[list[dict]] = []
+        self.chat_kwargs: list[dict] = []
+
+    def api_key(self) -> str:
+        return "test-key"
 
     def search(self, query, *, count=10, need_content=False,
                ori_question=None, timeout=None):
         self.search_calls.append(query)
         self.search_counts.append(count)
-        return _SearchResponse(self.results)
+        return SearchResponse(query=query, results=tuple(self.results),
+                              provider=self.provider_id)
 
     def chat(self, messages, *, model, temperature=0.3, max_tokens=2000,
-             timeout=None, response_format=None):
+             timeout=None, response_format=None, thinking=None):
         self.chat_calls.append(messages)
+        self.chat_kwargs.append({"model": model, "thinking": thinking,
+                                 "max_tokens": max_tokens})
         if self.chat_texts:
             index = min(len(self.chat_calls) - 1, len(self.chat_texts) - 1)
-            return _ChatResult(self.chat_texts[index])
-        return _ChatResult(self.chat_text)
+            return ChatResult(text=self.chat_texts[index], model=model)
+        return ChatResult(text=self.chat_text, model=model)
 
     def resolve_model(self, preferred=None, allow_network=True) -> str:
         return "deepseek-flash"

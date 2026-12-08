@@ -306,9 +306,18 @@ def resolve_api_key() -> tuple[str | None, str]:
         if value:
             return value, "env"
 
-    key = _api_key_from_config(load())
+    cfg = load()
+    key = _api_key_from_config(cfg)
     if key:
         return key, "config"
+
+    # 新式設定（llm.providers.deepseek.api_key）也接受，讓使用者從新 UI 設定
+    # 後舊的 fa.data.deepseek 仍找得到金鑰；舊欄位優先序不變。
+    entry = _llm_entry(cfg, _KEY_SECTION)
+    if isinstance(entry, dict):
+        value = normalise_api_key(entry.get(_LLM_API_KEY))
+        if value:
+            return value, "config"
 
     return None, "none"
 
@@ -508,6 +517,322 @@ def resolve_alpaca_credentials() -> tuple[str, str, str]:
     return "", "", "none"
 
 
+# ---------------------------------------------------------------- LLM -----
+# 多供應商 LLM 設定段落：
+#   {"llm": {"provider": "deepseek",
+#            "providers": {"deepseek": {"api_key": "...", "base_url": "...",
+#                                       "model": "deepseek-flash"}}}}
+# 舊檔（只有 ``{"deepseek": {"api_key": ...}}``）不必改寫：讀取時由
+# :func:`get_llm_settings` 合成 ``llm.provider = "deepseek"`` 並帶入舊金鑰。
+# 為了讓既有 ``fa.data.deepseek`` 與 GUI 設定對話框仍看得到金鑰，
+# :func:`set_llm_api_key` / :func:`clear_llm_api_key` 對 deepseek 會同步維護舊的
+# ``deepseek.api_key``（單向鏡射，讀取時兩邊都吃）。
+
+_LLM_SECTION = "llm"
+_LLM_PROVIDER = "provider"
+_LLM_PROVIDERS = "providers"
+_LLM_API_KEY = "api_key"
+_LLM_BASE_URL = "base_url"
+_LLM_MODEL = "model"
+_LLM_FIELDS = (_LLM_API_KEY, _LLM_BASE_URL, _LLM_MODEL)
+_DEFAULT_LLM_PROVIDER = "deepseek"
+
+# 新式金鑰的粗略檢查（真正的規則由服務端決定）。
+_LLM_KEY_MIN_CHARS = 8
+_LLM_KEY_MAX_CHARS = 400
+
+
+def _llm_id(provider_id: str) -> str:
+    """供應商 id 的正規形式（小寫、去空白）；空值直接拒絕。"""
+    key = provider_id.strip().lower() if isinstance(provider_id, str) else ""
+    if not key:
+        raise ValueError("供應商 id 不能為空")
+    return key
+
+
+def _llm_preset(provider_id: str):
+    """延遲載入 preset（避免 fa.config ↔ fa.llm 的 import 循環）。"""
+    from fa.llm.registry import get_preset
+
+    return get_preset(provider_id)
+
+
+def _llm_entry(cfg: dict, provider_id: str) -> dict | None:
+    """取 ``llm.providers.<id>`` 這個 dict；不存在或型別不對回 ``None``。"""
+    section = cfg.get(_LLM_SECTION)
+    if not isinstance(section, dict):
+        return None
+    providers = section.get(_LLM_PROVIDERS)
+    if not isinstance(providers, dict):
+        return None
+    entry = providers.get(provider_id)
+    return entry if isinstance(entry, dict) else None
+
+
+def _llm_entry_for_write(cfg: dict, provider_id: str) -> dict:
+    """取得可寫入的 ``llm.providers.<id>``，必要時把整條路徑補成 dict。"""
+    section = cfg.get(_LLM_SECTION)
+    if not isinstance(section, dict):
+        section = {}
+    providers = section.get(_LLM_PROVIDERS)
+    if not isinstance(providers, dict):
+        providers = {}
+    entry = providers.get(provider_id)
+    if not isinstance(entry, dict):
+        entry = {}
+    providers[provider_id] = entry
+    section[_LLM_PROVIDERS] = providers
+    cfg[_LLM_SECTION] = section
+    return entry
+
+
+def _prune_llm(cfg: dict, provider_id: str) -> None:
+    """移除空白的 provider 條目／providers 段；``provider`` 鍵保留。"""
+    section = cfg.get(_LLM_SECTION)
+    if not isinstance(section, dict):
+        return
+    providers = section.get(_LLM_PROVIDERS)
+    if not isinstance(providers, dict):
+        return
+
+    entry = providers.get(provider_id)
+    if isinstance(entry, dict):
+        for field in _LLM_FIELDS:
+            if not _clean_path(entry.get(field)):
+                entry.pop(field, None)
+        if not entry:
+            providers.pop(provider_id, None)
+
+    if not providers:
+        section.pop(_LLM_PROVIDERS, None)
+    if not section:
+        cfg.pop(_LLM_SECTION, None)
+
+
+def _llm_settings_from_config(cfg: dict) -> dict:
+    """把設定 dict 正規化成 ``{provider, providers}``（不改動傳入的 dict）。"""
+    section = cfg.get(_LLM_SECTION)
+    raw = section if isinstance(section, dict) else {}
+
+    provider = _clean_path(raw.get(_LLM_PROVIDER)).lower() or _DEFAULT_LLM_PROVIDER
+
+    providers: dict[str, dict] = {}
+    raw_providers = raw.get(_LLM_PROVIDERS)
+    if isinstance(raw_providers, dict):
+        for name, entry in raw_providers.items():
+            if not isinstance(name, str) or not name.strip():
+                continue
+            if not isinstance(entry, dict):
+                continue
+            providers[name.strip().lower()] = {
+                _LLM_API_KEY: normalise_api_key(entry.get(_LLM_API_KEY)),
+                _LLM_BASE_URL: _clean_path(entry.get(_LLM_BASE_URL)),
+                _LLM_MODEL: _clean_path(entry.get(_LLM_MODEL)),
+            }
+
+    # 舊檔遷移（只在完全沒有 llm 段時合成，且不寫回檔案）。
+    legacy_key = _api_key_from_config(cfg)
+    if not raw and legacy_key:
+        provider = _DEFAULT_LLM_PROVIDER
+        providers.setdefault(
+            _DEFAULT_LLM_PROVIDER,
+            {_LLM_API_KEY: "", _LLM_BASE_URL: "", _LLM_MODEL: ""},
+        )
+        providers[_DEFAULT_LLM_PROVIDER][_LLM_API_KEY] = legacy_key
+
+    return {"provider": provider, "providers": providers}
+
+
+def get_llm_settings() -> dict:
+    """目前的多供應商設定：``{"provider": str, "providers": {id: {...}}}``。
+
+    只讀使用者設定檔（不看環境變數；金鑰的環境變數覆寫由
+    :func:`resolve_llm_api_key` 負責）。每個 provider 條目固定有
+    ``api_key`` / ``base_url`` / ``model`` 三個字串鍵，缺的給空字串。
+
+    舊檔相容：設定檔只有 ``deepseek.api_key`` 而沒有 ``llm`` 段時，這裡在
+    **讀取時**合成 ``provider="deepseek"`` 並帶入該金鑰，不寫入檔案。
+    """
+    return _llm_settings_from_config(load())
+
+
+def active_llm_provider() -> str:
+    """目前選用的供應商 id（``llm.provider``；預設 ``"deepseek"``）。"""
+    return get_llm_settings()["provider"]
+
+
+def set_llm_provider(provider_id: str) -> Path:
+    """把 ``llm.provider`` 設成 ``provider_id``（未知 id 拋 :class:`ValueError`）。"""
+    key = _llm_id(provider_id)
+    _llm_preset(key)  # 未知 id 在這裡拋，不寫壞值
+
+    cfg = load()
+    section = cfg.get(_LLM_SECTION)
+    if not isinstance(section, dict):
+        section = {}
+    section[_LLM_PROVIDER] = key
+    cfg[_LLM_SECTION] = section
+    return save(cfg)
+
+
+def get_llm_provider_settings(provider_id: str) -> dict:
+    """單一供應商的設定：``{"api_key": str, "base_url": str, "model": str}``。
+
+    ``api_key`` 是**明文**（只給內部客戶端用；GUI 請用
+    :func:`masked_llm_key`）。deepseek 條目缺金鑰時退回舊的
+    ``deepseek.api_key``，讓只升級一半的設定檔仍能運作。
+    """
+    key = _llm_id(provider_id)
+    cfg = load()
+    entry = _llm_entry(cfg, key) or {}
+    settings = {
+        _LLM_API_KEY: normalise_api_key(entry.get(_LLM_API_KEY)),
+        _LLM_BASE_URL: _clean_path(entry.get(_LLM_BASE_URL)),
+        _LLM_MODEL: _clean_path(entry.get(_LLM_MODEL)),
+    }
+    if key == _KEY_SECTION and not settings[_LLM_API_KEY]:
+        settings[_LLM_API_KEY] = _api_key_from_config(cfg)
+    return settings
+
+
+def masked_llm_key(provider_id: str) -> str:
+    """給 GUI 顯示的遮蔽金鑰（含環境變數覆寫）；沒設定回 ``（未設定）``。"""
+    key, _source = resolve_llm_api_key(provider_id)
+    return masked_key(key)
+
+
+def set_llm_api_key(provider_id: str, raw: str) -> Path:
+    """驗證後寫入 ``llm.providers.<id>.api_key``；deepseek 同步舊欄位。
+
+    不合格時 :func:`validate_llm_api_key` 的訊息以 :class:`ValueError` 拋出，
+    且不寫檔（既有設定不會被壞值蓋掉）。
+    """
+    key = _llm_id(provider_id)
+    value = normalise_api_key(raw)
+    problem = validate_llm_api_key(key, value)
+    if problem:
+        raise ValueError(problem)
+
+    cfg = load()
+    entry = _llm_entry_for_write(cfg, key)
+    entry[_LLM_API_KEY] = value
+
+    if key == _KEY_SECTION:
+        section = cfg.get(_KEY_SECTION)
+        if not isinstance(section, dict):
+            section = {}
+        section[_KEY_FIELD] = value
+        cfg[_KEY_SECTION] = section
+    return save(cfg)
+
+
+def clear_llm_api_key(provider_id: str) -> Path:
+    """刪掉該供應商的金鑰（其他欄位與其他供應商原樣保留）。"""
+    key = _llm_id(provider_id)
+    cfg = load()
+    entry = _llm_entry(cfg, key)
+    if entry is not None:
+        entry.pop(_LLM_API_KEY, None)
+
+    if key == _KEY_SECTION:
+        legacy = cfg.get(_KEY_SECTION)
+        if isinstance(legacy, dict):
+            legacy.pop(_KEY_FIELD, None)
+            if not legacy:
+                cfg.pop(_KEY_SECTION, None)
+
+    _prune_llm(cfg, key)
+    return save(cfg)
+
+
+def set_llm_model(provider_id: str, model: str) -> Path:
+    """設定 ``llm.providers.<id>.model``；傳空字串等於刪掉該鍵（回到 preset 預設）。"""
+    key = _llm_id(provider_id)
+    value = _clean_path(model)
+    cfg = load()
+    entry = _llm_entry_for_write(cfg, key)
+    if value:
+        entry[_LLM_MODEL] = value
+    else:
+        entry.pop(_LLM_MODEL, None)
+    _prune_llm(cfg, key)
+    return save(cfg)
+
+
+def set_llm_base_url(provider_id: str, url: str) -> Path:
+    """設定 ``llm.providers.<id>.base_url``；傳空字串等於刪掉該鍵（回到 preset）。"""
+    key = _llm_id(provider_id)
+    value = _clean_path(url)
+    cfg = load()
+    entry = _llm_entry_for_write(cfg, key)
+    if value:
+        entry[_LLM_BASE_URL] = value
+    else:
+        entry.pop(_LLM_BASE_URL, None)
+    _prune_llm(cfg, key)
+    return save(cfg)
+
+
+def _llm_env_key_name(provider_id: str) -> str:
+    """``glm`` → ``FA_GLM_API_KEY``；``foo-bar`` → ``FA_FOO_BAR_API_KEY``。"""
+    return f"FA_{provider_id.upper().replace('-', '_')}_API_KEY"
+
+
+def resolve_llm_api_key(provider_id: str) -> tuple[str | None, str]:
+    """實際要用的金鑰與來源：``(key, "env"|"config"|"none")``。
+
+    優先序：``FA_<ID>_API_KEY`` → （僅 deepseek）舊的
+    ``FA_DEEPSEEK_API_KEY`` / ``DEEPSEEK_API_KEY`` → 使用者設定檔。
+    回傳的 key 一律正規化過，可直接放進 ``Authorization``。
+    """
+    key = _llm_id(provider_id)
+
+    value = normalise_api_key(os.environ.get(_llm_env_key_name(key)) or "")
+    if value:
+        return value, "env"
+
+    if key == _KEY_SECTION:
+        for name in ENV_KEYS:
+            value = normalise_api_key(os.environ.get(name) or "")
+            if value:
+                return value, "env"
+
+    settings = get_llm_provider_settings(key)
+    if settings[_LLM_API_KEY]:
+        return settings[_LLM_API_KEY], "config"
+
+    return None, "none"
+
+
+def validate_llm_api_key(provider_id: str, raw: str) -> str | None:
+    """檢查某供應商的金鑰；合格回 ``None``，否則回繁體中文錯誤訊息。
+
+    驗證前先 :func:`normalise_api_key`（前後空白、成對引號、零寬字元不算錯）。
+    規則：不可為空、不可含空白、長度 8..400；只有 preset 宣告
+    ``key_prefix_ok`` 時才檢查前綴（GLM 與 Gemini 不套 ``sk-`` 規則）。
+    未知 id 由 :func:`fa.llm.registry.get_preset` 拋 :class:`ValueError`。
+    """
+    key = _llm_id(provider_id)
+    preset = _llm_preset(key)
+    value = normalise_api_key(raw)
+
+    if not value:
+        return f"{preset.label} 的 API key 是空的，請輸入金鑰。"
+    if any(char.isspace() for char in value):
+        return "金鑰中間不能有空白或換行，請確認只貼了金鑰本身。"
+    if len(value) < _LLM_KEY_MIN_CHARS:
+        return (f"金鑰長度只有 {len(value)} 字元，短於 {_LLM_KEY_MIN_CHARS} 字元，"
+                "請確認沒有漏貼。")
+    if len(value) > _LLM_KEY_MAX_CHARS:
+        return (f"金鑰長度 {len(value)} 字元，超過上限 {_LLM_KEY_MAX_CHARS} 字元，"
+                "請確認沒有多貼。")
+
+    prefix = preset.key_prefix_ok
+    if prefix and not value.startswith(prefix):
+        return f"{preset.label} 的金鑰必須以 {prefix} 開頭，請確認沒有貼到別的東西。"
+    return None
+
+
 # ---------------------------------------------------------------- 顯示 -----
 
 def masked_key(key: str | None) -> str:
@@ -553,25 +878,36 @@ __all__ = [
     "ALPACA_ENV_SECRET",
     "CONFIG_VERSION",
     "ENV_KEYS",
+    "active_llm_provider",
     "clear_alpaca_credentials",
     "clear_api_key",
+    "clear_llm_api_key",
     "config_dir",
     "config_path",
     "get_alpaca_credentials",
     "get_api_key",
+    "get_llm_provider_settings",
+    "get_llm_settings",
     "get_trend_label_paths",
     "legacy_key_hint",
     "load",
     "masked_key",
+    "masked_llm_key",
     "normalise_api_key",
     "resolve_alpaca_credentials",
     "resolve_api_key",
+    "resolve_llm_api_key",
     "resolve_trend_label_paths",
     "save",
     "set_alpaca_credentials",
     "set_api_key",
+    "set_llm_api_key",
+    "set_llm_base_url",
+    "set_llm_model",
+    "set_llm_provider",
     "set_trend_label_paths",
     "source_label",
     "validate_alpaca_value",
     "validate_api_key",
+    "validate_llm_api_key",
 ]

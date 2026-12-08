@@ -62,6 +62,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from fa import llm
 from fa.utils.logging_setup import get_logger
 
 try:  # 繁體轉換是顯示層的加分項；套件缺失時退回原字串，不讓報告產不出來
@@ -100,7 +101,6 @@ STATUS_OK = "ok"
 STATUS_UNAVAILABLE = "unavailable"
 STATUS_NO_SECTORS = "no_sectors"
 
-SEARCH_PROVIDER = "deepseek"
 SEARCH_COUNT = 8
 # 查詢字串在 v2 改成「政策 / 技術 / 公司」三軌；把版本號併進 cache_key，
 # 改版後才不會誤命中舊查詢留下的快取（同一組 key 的內容量級完全不同）。
@@ -471,14 +471,29 @@ def _resolve_item_date(raw_date: Any, title: str,
 # ---------------------------------------------------------------------------
 # 延遲載入：缺少 requests／模組時 GUI 仍可啟動
 # ---------------------------------------------------------------------------
-def _load_deepseek():
-    """載入 DeepSeek 客戶端；不可用時回傳 ``None``。"""
+def _load_llm_client():
+    """取得目前選定的 LLM 客戶端（``fa.llm.default_client()``）。
+
+    建立失敗（例如 ``fa.llm`` 的相依套件缺失）時回傳 ``None``，由呼叫端降級
+    成 ``unavailable`` 報告，不讓 GUI 崩潰。
+    """
     try:
-        from fa.data import deepseek
-    except Exception as exc:  # noqa: BLE001 - 缺套件時只降級，不讓呼叫端崩潰
-        log.warning("無法載入 fa.data.deepseek：%s", exc)
+        return llm.default_client()
+    except Exception as exc:  # noqa: BLE001 - 客戶端建不起來時只降級
+        log.warning("無法建立 LLM 客戶端：%s", exc)
         return None
-    return deepseek
+
+
+def _provider_id(client: Any) -> str:
+    """客戶端的供應商 id；沒有 ``provider_id`` 時退回目前選定的供應商。"""
+    provider = str(getattr(client, "provider_id", "") or "").strip().lower()
+    if provider:
+        return provider
+    try:
+        return str(llm.active_provider() or "deepseek").strip().lower()
+    except Exception as exc:  # noqa: BLE001 - 設定檔壞掉時用預設
+        log.warning("讀取目前 LLM 供應商失敗：%s", exc)
+        return "deepseek"
 
 
 def _load_sectors():
@@ -491,9 +506,9 @@ def _load_sectors():
     return sectors
 
 
-def _resolve_model(deepseek_module: Any) -> str:
+def _resolve_model(client: Any) -> str:
     """取得模型名稱；``allow_network=False`` 避免多打一次 models 端點。"""
-    resolver = getattr(deepseek_module, "resolve_model", None)
+    resolver = getattr(client, "resolve_model", None)
     if callable(resolver):
         try:
             return str(resolver(allow_network=False))
@@ -504,7 +519,8 @@ def _resolve_model(deepseek_module: Any) -> str:
                 log.warning("解析模型名稱失敗：%s", exc)
         except Exception as exc:  # noqa: BLE001 - 退回預設模型即可
             log.warning("解析模型名稱失敗：%s", exc)
-    return str(getattr(deepseek_module, "_DEFAULT_MODEL", "deepseek-flash"))
+    default = str(getattr(client, "_DEFAULT_MODEL", "") or "")
+    return default or "deepseek-flash"
 
 
 def _api_warning(exc: BaseException) -> str:
@@ -1057,9 +1073,10 @@ def _topics_summary(sector_entries: list[dict]) -> dict:
 # ---------------------------------------------------------------------------
 # 搜尋
 # ---------------------------------------------------------------------------
-def _cache_key(query: str, window_start: date, window_end: date) -> str:
+def _cache_key(provider: str, query: str, window_start: date,
+               window_end: date) -> str:
     raw = "|".join([
-        SEARCH_PROVIDER,
+        str(provider or "deepseek"),
         # 查詢字串改版時版本號會變，舊快取自然失效，不必手動清 news_searches。
         f"q{QUERY_VERSION}",
         query,
@@ -1535,33 +1552,41 @@ def _save_search(repository: Any, record: dict, warnings: list[str]) -> None:
             warnings.append(message)
 
 
-def _run_search(deepseek_module: Any, query: str, label: str,
-                budget: _Budget) -> list[dict]:
-    """跑一次搜尋並在回傳前補上主題分類。
+def _run_search(client: Any, query: str, label: str,
+                budget: _Budget) -> tuple[list[dict], str]:
+    """跑一次搜尋並在回傳前補上主題分類；回傳 ``(items, 實際供應商)``。
 
     ``label`` 只用在日誌（板塊名或「宏觀政策」），讓失敗訊息看得出是哪一軌。
     分類放在這裡而不是收集迴圈，是因為快取未命中的路徑也只有這個出口。
+
+    deepseek 直接走客戶端自己的 ``search``；其他供應商走 :func:`fa.llm.search`
+    門面（含能力偵測與回退），所以回傳的供應商 id 一定是**實際**回應的那一家。
     """
     if not budget.can_search():
-        return []
+        return [], ""
     budget.searches += 1
+    provider_id = _provider_id(client)
     try:
-        response = deepseek_module.search(query, count=SEARCH_COUNT)
+        if client is None or provider_id == "deepseek":
+            response = client.search(query, count=SEARCH_COUNT)
+        else:
+            response = llm.search(query, provider=provider_id, count=SEARCH_COUNT)
     except Exception as exc:  # noqa: BLE001 - 轉成受控的 unavailable 報告
-        log.warning("DeepSeek 搜尋失敗（%s / %s）：%s", label, query, exc)
+        log.warning("新聞搜尋失敗（%s / %s / %s）：%s", provider_id, label, query, exc)
         raise _ApiFailure(_api_warning(exc)) from exc
+    served = str(getattr(response, "provider", "") or provider_id or "deepseek")
     items: list[dict] = []
     for result in getattr(response, "results", ()) or ():
         item = _result_to_item(result)
         if item is not None:
             item["topic"] = _classify_topic(item)
             items.append(item)
-    return items
+    return items, served.strip().lower()
 
 
 def _search_one(
     *,
-    deepseek_module: Any,
+    client: Any,
     query: str,
     label: str,
     repository: Any,
@@ -1579,17 +1604,17 @@ def _search_one(
     """跑一條查詢（優先讀快取），回傳**原始** item 清單（尚未過濾）。
 
     ``cost["searches"]`` 只在真的呼叫 API 時累加，快取命中不算——否則重跑時
-    的成本數字會假性膨脹。快取 key 只由查詢字串＋視窗決定，因此同一條查詢在
-    「板塊三軌」與「補跑」兩條路徑上都只會付費一次。
+    的成本數字會假性膨脹。快取 key 只由（供應商＋）查詢字串＋視窗決定，因此
+    同一條查詢在「板塊三軌」與「補跑」兩條路徑上都只會付費一次。
     """
-    key = _cache_key(query, window_start, window_end)
+    key = _cache_key(_provider_id(client), query, window_start, window_end)
     cached = _load_cached_search(repository, key, use_cache)
     if cached is not None:
         log.info("[%s] 新聞命中快取（%s）：%s", fund_code, label,
                  sector_label or label)
         raw_items = cached
     else:
-        raw_items = _run_search(deepseek_module, query, label, budget)
+        raw_items, served_provider = _run_search(client, query, label, budget)
         cost["searches"] += 1
         record = {
             "search_id": f"srch_{key[:16]}",
@@ -1599,7 +1624,7 @@ def _search_one(
             "query": query,
             "window_start": window_start.isoformat(),
             "window_end": window_end.isoformat(),
-            "provider": SEARCH_PROVIDER,
+            "provider": served_provider or _provider_id(client),
             "status": "ok" if raw_items else "empty",
             "result_json": json.dumps(
                 {"query": query, "items": raw_items}, ensure_ascii=False),
@@ -1615,7 +1640,7 @@ def _search_one(
 
 def _collect_sector_items(
     *,
-    deepseek_module: Any,
+    client: Any,
     bucket: _SectorBucket,
     repository: Any,
     use_cache: bool,
@@ -1650,7 +1675,7 @@ def _collect_sector_items(
             log.info("已達搜尋次數上限，板塊 %s 只使用現有結果", bucket.sector)
             break
         raw_items = _search_one(
-            deepseek_module=deepseek_module,
+            client=client,
             query=query,
             label=bucket.sector,
             repository=repository,
@@ -1678,7 +1703,7 @@ def _collect_sector_items(
                     sector=bucket.sector, weight=bucket.weight,
                     queries=[fallback])
             raw_items = _search_one(
-                deepseek_module=deepseek_module,
+                client=client,
                 query=fallback,
                 label=bucket.sector,
                 repository=repository,
@@ -1717,7 +1742,7 @@ def _macro_market(selected: list[_SectorBucket],
 
 def _collect_macro_items(
     *,
-    deepseek_module: Any,
+    client: Any,
     sector_module: Any,
     selected: list[_SectorBucket],
     repository: Any,
@@ -1764,7 +1789,7 @@ def _collect_macro_items(
         所以寧可留空並由 warning 說明。
         """
         raw_items = _search_one(
-            deepseek_module=deepseek_module,
+            client=client,
             query=text,
             label=MACRO_SECTOR_LABEL,
             repository=repository,
@@ -2001,95 +2026,34 @@ def _write_prompts_file(path: Path, prompts: dict) -> None:
 # ---------------------------------------------------------------------------
 # chat 呼叫
 # ---------------------------------------------------------------------------
-@dataclass(frozen=True)
-class _ChatReply:
-    """與 ``deepseek.ChatResult`` 形狀相容的最小回覆物件。"""
-
-    text: str
-    model: str
-    citations: tuple
-    usage: dict
-    raw: dict
-
-
 def _chat_call(
-    deepseek_module: Any,
+    client: Any,
     messages: list[dict],
     model: str,
     max_tokens: int,
     *,
     thinking_disabled: bool,
 ) -> Any:
-    """呼叫 chat；關閉思考時把 ``thinking`` 欄位放進請求 body。
+    """呼叫 ``client.chat()``；關閉思考時帶上 ``thinking={"type": "disabled"}``。
 
-    ``deepseek.chat()`` 沒有開放額外欄位的參數，而 ``reasoning_effort``／
-    ``effort`` 都會被 API 靜默忽略；真正有效的是 body 裡的
-    ``thinking={"type": "disabled"}``。這裡在模組提供 ``_request`` 時直接組 body
-    送出（並用模組自己的解析函式還原回覆），否則退回一般 ``chat()``。
+    ``chat()`` 現在吃得到 ``thinking`` 參數（:class:`fa.llm.base.LLMClient`
+    的協定），所以不必再自己組 HTTP body，也不必借用客戶端的私有解析函式：
+    回覆一律是 :class:`fa.llm.base.ChatResult`（``text`` / ``citations`` /
+    ``usage`` 都在裡面）。不支援 ``thinking`` 的實作會忽略它。
     """
-    if not thinking_disabled:
-        return deepseek_module.chat(
-            messages, model=model, temperature=CHAT_TEMPERATURE,
-            max_tokens=max_tokens)
-    request = getattr(deepseek_module, "_request", None)
-    if not callable(request):
-        log.debug("DeepSeek 模組沒有 _request，退回 chat()：thinking 無法關閉")
-        return deepseek_module.chat(
-            messages, model=model, temperature=CHAT_TEMPERATURE,
-            max_tokens=max_tokens)
-    body = {
+    kwargs: dict = {
         "model": model,
-        "messages": [dict(message) for message in messages],
         "temperature": CHAT_TEMPERATURE,
         "max_tokens": max(_coerce_int(max_tokens), 1),
-        "thinking": {"type": "disabled"},
     }
-    payload = request("POST", "/v1/chat/completions", payload=body)
-    return _chat_result_from_payload(deepseek_module, payload, model)
-
-
-def _chat_result_from_payload(deepseek_module: Any, payload: Any,
-                              model: str) -> _ChatReply:
-    """把 chat/completions 的原始 payload 解析成 :class:`_ChatReply`。"""
-    data = payload if isinstance(payload, dict) else {}
-    choices = data.get("choices")
-    message: dict = {}
-    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
-        candidate = choices[0].get("message")
-        if isinstance(candidate, dict):
-            message = candidate
-    content = message.get("content")
-    extractor = getattr(deepseek_module, "_content_text", None)
-    if callable(extractor):
-        text = str(extractor(content) or "")
-    elif isinstance(content, str):
-        text = content
-    else:
-        text = ""
-    collector = getattr(deepseek_module, "_collect_citations", None)
-    citations: tuple = ()
-    if callable(collector):
-        try:
-            citations = tuple(collector(data))
-        except Exception as exc:  # noqa: BLE001 - 解析引用失敗不影響正文
-            log.debug("解析 chat 引用失敗：%s", exc)
-    usage = data.get("usage")
-    usage_dict = dict(usage) if isinstance(usage, dict) else {}
-    used_model = str(data.get("model") or model)
-    factory = getattr(deepseek_module, "ChatResult", None)
-    if callable(factory):
-        try:
-            return factory(text=text, model=used_model, citations=citations,
-                           usage=usage_dict, raw=data)
-        except TypeError as exc:
-            log.debug("ChatResult 建構失敗，改用內部回覆物件：%s", exc)
-    return _ChatReply(text=text, model=used_model, citations=citations,
-                      usage=usage_dict, raw=data)
+    if thinking_disabled:
+        kwargs["thinking"] = {"type": "disabled"}
+    return client.chat(messages, **kwargs)
 
 
 def _run_chat(
     *,
-    deepseek_module: Any,
+    client: Any,
     messages: list[dict],
     model: str,
     max_tokens: int,
@@ -2114,7 +2078,7 @@ def _run_chat(
         cost["chat_calls"] += 1
         try:
             result = _chat_call(
-                deepseek_module,
+                client,
                 messages,
                 model,
                 attempt_tokens,
@@ -2700,6 +2664,7 @@ def build_news_report(
     window_days: int = 14,
     max_sectors: int = 5,
     use_cache: bool = True,
+    llm_client: Any = None,
 ) -> dict:
     """收集板塊新聞並產生報告；任何供應商失敗都只降級、不往外拋。
 
@@ -2724,6 +2689,10 @@ def build_news_report(
         最多處理幾個板塊（依權重排序）。
     use_cache:
         ``False`` 時略過 ``news_searches`` 快取，重新搜尋但仍寫入快取。
+    llm_client:
+        注入的 LLM 客戶端（任何符合 :class:`fa.llm.base.LLMClient` 形狀的物件，
+        測試用的替身也可以）；``None`` 時用 :func:`fa.llm.default_client`。
+        注入後所有搜尋與對話都走這個物件，不再碰真實供應商。
     """
     code = str(fund_code or "").strip()
     out_dir = Path(save_dir)
@@ -2735,8 +2704,8 @@ def build_news_report(
     window_start = as_of_date - timedelta(days=days)
     run_id = uuid.uuid4().hex[:12]
 
-    deepseek_module = _load_deepseek()
-    if deepseek_module is None:
+    client = llm_client if llm_client is not None else _load_llm_client()
+    if client is None:
         report = _new_report(
             run_id=run_id,
             fund_code=code,
@@ -2746,11 +2715,11 @@ def build_news_report(
             window_end=window_end,
             model="",
             status=STATUS_UNAVAILABLE,
-            warnings=["找不到 DeepSeek 客戶端模組（fa.data.deepseek），無法收集新聞。"],
+            warnings=["找不到可用的 LLM 客戶端（fa.llm），無法收集新聞。"],
         )
         return report
 
-    model = _resolve_model(deepseek_module)
+    model = _resolve_model(client)
     report = _new_report(
         run_id=run_id,
         fund_code=code,
@@ -2776,7 +2745,7 @@ def build_news_report(
     )
 
     # 先確認 API key，避免做到一半才失敗。
-    api_key = getattr(deepseek_module, "api_key", None)
+    api_key = getattr(client, "api_key", None)
     if callable(api_key):
         try:
             api_key()
@@ -2866,7 +2835,7 @@ def build_news_report(
             log.info("[%s] 收集板塊新聞：%s（權重 %.2f%%）",
                      code, bucket.sector, bucket.weight * 100)
             items, undated_count = _collect_sector_items(
-                deepseek_module=deepseek_module,
+                client=client,
                 bucket=bucket,
                 repository=repository,
                 use_cache=use_cache,
@@ -2897,7 +2866,7 @@ def build_news_report(
             if items:
                 sectors_with_items += 1
                 result = _run_chat(
-                    deepseek_module=deepseek_module,
+                    client=client,
                     messages=[
                         {"role": "system", "content": _SYSTEM_PROMPT},
                         {"role": "user", "content": _sector_user_prompt(
@@ -2972,7 +2941,7 @@ def build_news_report(
         # 宏觀政策：一輪搜尋、不呼叫 chat，補上「利率／關稅／產業政策」這種
         # 不屬於單一板塊但會影響所有持股的背景。
         macro_items = _collect_macro_items(
-            deepseek_module=deepseek_module,
+            client=client,
             sector_module=sector_module,
             selected=selected,
             repository=repository,
@@ -2996,7 +2965,7 @@ def build_news_report(
 
         if any(sector.get("items") for sector in report["sectors"]):
             overall = _run_chat(
-                deepseek_module=deepseek_module,
+                client=client,
                 messages=[
                     {"role": "system", "content": _OVERALL_SYSTEM_PROMPT},
                     {"role": "user", "content": _overall_user_prompt(

@@ -14,6 +14,7 @@ import shutil
 import tempfile
 import unittest
 from datetime import date
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -25,6 +26,7 @@ from fa.analysis import news_report
 from fa.data.deepseek import DeepSeekUnavailableError
 from fa.data.holdings_service import HoldingRow, HoldingsView
 from fa.data.sectors import SectorMapping, SectorResolution
+from fa.llm.base import ChatResult, SearchResponse, UnsupportedCapability
 from fa.pipeline import analyze_fund
 from fa.viz.master import generate_master_report
 from fa.viz.news import generate_news_report_html
@@ -50,6 +52,19 @@ def make_result(title: str, url: str, published: str = "2026-11-30",
                 site: str = "Example News", snippet: str = "測試摘要") -> SimpleNamespace:
     return SimpleNamespace(title=title, url=url, snippet=snippet, summary="",
                            date=published, site_name=site)
+
+
+def make_chat_result(*, text: str, model: str = "deepseek-test",
+                     citations=(), usage=None) -> ChatResult:
+    """建構真正的 :class:`fa.llm.base.ChatResult`（不再用 dict 相容層）。"""
+    return ChatResult(
+        text=text,
+        model=model,
+        citations=tuple(citations),
+        usage=dict(usage or {"prompt_tokens": 10, "completion_tokens": 5,
+                             "total_tokens": 15}),
+        raw={},
+    )
 
 
 def make_view() -> HoldingsView:
@@ -133,7 +148,13 @@ class FakeRepository:
 
 
 class FakeDeepSeek:
-    """假的 DeepSeek client：記錄呼叫、可注入錯誤。"""
+    """假的 LLM client（符合 ``fa.llm.base.LLMClient`` 形狀）：記錄呼叫、可注入錯誤。
+
+    回傳的是真的 :class:`~fa.llm.base.ChatResult` 與
+    :class:`~fa.llm.base.SearchResponse`，所以生產程式碼不必再為測試留相容層。
+    """
+
+    provider_id = "deepseek"
 
     def __init__(self, *, results=None, chat_text="這是板塊摘要。",
                  citations=None, search_error=None, chat_error=None):
@@ -151,27 +172,29 @@ class FakeDeepSeek:
     def resolve_model(self, preferred=None, *, allow_network=True):
         return "deepseek-test"
 
-    def search(self, query, *, count=10):
+    def search(self, query, *, count=10, need_content=False, timeout=None,
+               **kwargs):
         self.search_calls.append({"query": query, "count": count})
         if self.search_error is not None:
             raise self.search_error
-        return SimpleNamespace(results=tuple(self.results))
+        return SearchResponse(query=query, results=tuple(self.results),
+                              provider=self.provider_id)
 
-    def chat(self, messages, *, model, temperature=0.3, max_tokens=2000):
-        self.chat_calls.append({
+    def chat(self, messages, *, model, temperature=0.3, max_tokens=2000,
+             timeout=None, response_format=None, thinking=None):
+        call = {
             "messages": messages,
             "model": model,
             "max_tokens": max_tokens,
-        })
+            "temperature": temperature,
+        }
+        if thinking is not None:
+            call["thinking"] = thinking
+        self.chat_calls.append(call)
         if self.chat_error is not None:
             raise self.chat_error
-        return SimpleNamespace(
-            text=self.chat_text,
-            citations=tuple(self.citations),
-            usage={"prompt_tokens": 10, "completion_tokens": 5,
-                   "total_tokens": 15},
-            model=model,
-        )
+        return make_chat_result(text=self.chat_text, model=model,
+                                citations=tuple(self.citations))
 
 
 class EmptyFirstChatDeepSeek(FakeDeepSeek):
@@ -181,18 +204,19 @@ class EmptyFirstChatDeepSeek(FakeDeepSeek):
         super().__init__(**kwargs)
         self._records: list[dict] = []
 
-    def chat(self, messages, *, model, temperature=0.3, max_tokens=2000):
+    def chat(self, messages, *, model, temperature=0.3, max_tokens=2000,
+             **kwargs):
         self.chat_calls.append({"messages": messages, "model": model,
                                 "max_tokens": max_tokens})
         self._records.append({"max_tokens": max_tokens})
         if len(self.chat_calls) == 1:
-            return SimpleNamespace(
+            return make_chat_result(
                 text="", citations=(),
                 usage={"prompt_tokens": 7, "completion_tokens": 3000,
                        "total_tokens": 3007},
                 model=model,
             )
-        return SimpleNamespace(
+        return make_chat_result(
             text="這是重試後正常的板塊摘要，長度足以通過檢查。",
             citations=tuple(self.citations),
             usage={"prompt_tokens": 10, "completion_tokens": 5,
@@ -204,10 +228,11 @@ class EmptyFirstChatDeepSeek(FakeDeepSeek):
 class AlwaysEmptyChatDeepSeek(FakeDeepSeek):
     """每次都回空字串：板塊層重試後仍空，整份報告應降級。"""
 
-    def chat(self, messages, *, model, temperature=0.3, max_tokens=2000):
+    def chat(self, messages, *, model, temperature=0.3, max_tokens=2000,
+             **kwargs):
         self.chat_calls.append({"messages": messages, "model": model,
                                 "max_tokens": max_tokens})
-        return SimpleNamespace(
+        return make_chat_result(
             text="", citations=(),
             usage={"prompt_tokens": 7, "completion_tokens": 3000,
                    "total_tokens": 3007},
@@ -218,10 +243,11 @@ class AlwaysEmptyChatDeepSeek(FakeDeepSeek):
 class LinkedChatDeepSeek(FakeDeepSeek):
     """模型只把來源寫成 Markdown 連結、不回傳 citations 標註。"""
 
-    def chat(self, messages, *, model, temperature=0.3, max_tokens=2000):
+    def chat(self, messages, *, model, temperature=0.3, max_tokens=2000,
+             **kwargs):
         self.chat_calls.append({"messages": messages, "model": model,
                                 "max_tokens": max_tokens})
-        return SimpleNamespace(
+        return make_chat_result(
             text="- 重點：[報導](https://example.com/a)；另有來路不明的 "
                  "[連結](https://evil.example/x)。",
             citations=(),
@@ -234,10 +260,11 @@ class LinkedChatDeepSeek(FakeDeepSeek):
 class MessyLinksChatDeepSeek(FakeDeepSeek):
     """模型把錨點、括號寫進網址，並重複同一標題。"""
 
-    def chat(self, messages, *, model, temperature=0.3, max_tokens=2000):
+    def chat(self, messages, *, model, temperature=0.3, max_tokens=2000,
+             **kwargs):
         self.chat_calls.append({"messages": messages, "model": model,
                                 "max_tokens": max_tokens})
-        return SimpleNamespace(
+        return make_chat_result(
             text="- 要點：[報導](https://example.com/a#1)；"
                  "[壞掉](http://aastocks.example/sc/(Z(@@x))；"
                  "[同樣標題 | SiteA](https://example.com/b)；"
@@ -254,14 +281,15 @@ class MessyLinksChatDeepSeek(FakeDeepSeek):
 class UnlinkedSectorChatDeepSeek(FakeDeepSeek):
     """板塊摘要有一個沒帶連結的要點；整體摘要正常帶連結。"""
 
-    def chat(self, messages, *, model, temperature=0.3, max_tokens=2000):
+    def chat(self, messages, *, model, temperature=0.3, max_tokens=2000,
+             **kwargs):
         self.chat_calls.append({"messages": messages, "model": model,
                                 "max_tokens": max_tokens})
         if len(self.chat_calls) == 1:
             text = "- [公司] 半導體需求回升，但沒有標註來源。"
         else:
             text = "- [技術] 晶片焦點：[報導](https://example.com/a)"
-        return SimpleNamespace(
+        return make_chat_result(
             text=text,
             citations=(),
             usage={"prompt_tokens": 10, "completion_tokens": 5,
@@ -275,7 +303,7 @@ class MacroEmptyDeepSeek(FakeDeepSeek):
 
     _MACRO_MARKERS = ("最新政策 利率", "經濟政策 最新消息")
 
-    def search(self, query, *, count=10):
+    def search(self, query, *, count=10, **kwargs):
         self.search_calls.append({"query": query, "count": count})
         if any(marker in query for marker in self._MACRO_MARKERS):
             return SimpleNamespace(results=())
@@ -285,7 +313,7 @@ class MacroEmptyDeepSeek(FakeDeepSeek):
 class MacroUndatedPrimaryDeepSeek(FakeDeepSeek):
     """宏觀主查詢只回沒有日期的 PDF（現場狀況），備援查詢才回得出有日期的報導。"""
 
-    def search(self, query, *, count=10):
+    def search(self, query, *, count=10, **kwargs):
         self.search_calls.append({"query": query, "count": count})
         if "最新政策 利率" in query:
             return SimpleNamespace(results=(
@@ -308,31 +336,36 @@ class MissingKeyDeepSeek(FakeDeepSeek):
 
 
 class RequestRecordingDeepSeek(FakeDeepSeek):
-    """走 ``_request`` 路徑的假 client：記錄實際送出的請求 body。"""
+    """記錄 ``chat()`` 收到的參數（等同過去記錄送出的請求 body）。
+
+    關閉思考時把整份 payload 記進 ``request_bodies``；沒關思考就不記，模擬
+    「一般 chat() 呼叫、不多送 thinking 欄位」的兩種路徑。
+    """
 
     def __init__(self, *, text="這是板塊摘要，內容長度足以代表正常回覆。",
                  **kwargs):
         super().__init__(chat_text=text, **kwargs)
         self.request_bodies: list[dict] = []
-        self._payload_text = text
 
-    def _request(self, method, path, *, payload=None, timeout=None):
-        self.request_bodies.append(
-            {"method": method, "path": path, "payload": payload})
-        return {
-            "model": "deepseek-test",
-            "choices": [{"message": {"content": self._payload_text}}],
-            "usage": {"prompt_tokens": 11, "completion_tokens": 7,
-                      "total_tokens": 18},
+    def chat(self, messages, *, model, temperature=0.3, max_tokens=2000,
+             timeout=None, response_format=None, thinking=None):
+        call = {
+            "method": "POST",
+            "path": "/v1/chat/completions",
+            "payload": {
+                "model": model,
+                "messages": messages,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            },
         }
-
-    @staticmethod
-    def _content_text(content):
-        return content if isinstance(content, str) else ""
-
-    @staticmethod
-    def _collect_citations(payload):
-        return ()
+        if thinking is not None:
+            call["payload"]["thinking"] = thinking
+            self.request_bodies.append(call)
+        self.chat_calls.append({"messages": messages, "model": model,
+                                "max_tokens": max_tokens})
+        return make_chat_result(text=self.chat_text, model=model,
+                                citations=tuple(self.citations))
 
 
 class NewsReportTests(unittest.TestCase):
@@ -349,15 +382,15 @@ class NewsReportTests(unittest.TestCase):
                use_cache=True, max_sectors=5, view=None):
         repository = repository if repository is not None else FakeRepository()
         sector_module = sector_module or make_sector_module()
-        with mock.patch.object(news_report, "_load_deepseek", lambda: fake), \
-                mock.patch.object(news_report, "_load_sectors",
-                                  lambda: sector_module):
+        with mock.patch.object(news_report, "_load_sectors",
+                               lambda: sector_module):
             report = news_report.build_news_report(
                 "017436", self.save_dir, view or self.view,
                 as_of=date(2026, 12, 1),
                 repository=repository,
                 use_cache=use_cache,
                 max_sectors=max_sectors,
+                llm_client=fake,
             )
         return report, repository
 
@@ -861,7 +894,8 @@ class NewsReportTests(unittest.TestCase):
             self.assertEqual(body["payload"]["thinking"],
                              {"type": "disabled"})
             self.assertEqual(body["payload"]["max_tokens"], 2500)
-        self.assertEqual(fake.chat_calls, [])
+        # 兩次 chat 都經過同一個 client，只是關閉思考時多帶 thinking 欄位。
+        self.assertEqual(len(fake.chat_calls), 2)
         self.assertEqual(report["cost"]["chat_calls"], 2)
 
     def test_thinking_on_does_not_send_thinking_field(self):
@@ -871,7 +905,7 @@ class NewsReportTests(unittest.TestCase):
             report, _repo = self._build(fake)
 
         self.assertEqual(report["status"], "ok")
-        # thinking=on 走一般 chat()，不經 _request，也不會多送 thinking 欄位。
+        # thinking=on 時不帶 thinking 欄位，chat() 收到的參數裡不該出現它。
         self.assertEqual(fake.request_bodies, [])
         self.assertEqual(len(fake.chat_calls), 2)
         for call in fake.chat_calls:
@@ -1109,13 +1143,13 @@ class UrlSanitisingTests(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _build(self, fake):
-        with mock.patch.object(news_report, "_load_deepseek", lambda: fake), \
-                mock.patch.object(news_report, "_load_sectors",
-                                  lambda: make_sector_module()):
+        with mock.patch.object(news_report, "_load_sectors",
+                               lambda: make_sector_module()):
             report = news_report.build_news_report(
                 "017436", self.save_dir, make_view(),
                 as_of=date(2026, 12, 1),
                 repository=FakeRepository(),
+                llm_client=fake,
             )
         return report, None
 
@@ -1185,13 +1219,13 @@ class ItemOrderingTests(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _build(self, fake):
-        with mock.patch.object(news_report, "_load_deepseek", lambda: fake), \
-                mock.patch.object(news_report, "_load_sectors",
-                                  lambda: make_sector_module()):
+        with mock.patch.object(news_report, "_load_sectors",
+                               lambda: make_sector_module()):
             return news_report.build_news_report(
                 "017436", self.save_dir, make_view(),
                 as_of=date(2026, 12, 1),
                 repository=FakeRepository(),
+                llm_client=fake,
             )
 
     def test_order_items_sorts_dated_desc_and_appends_undated(self):
@@ -1628,7 +1662,7 @@ class NoSiteFallbackDeepSeek(FakeDeepSeek):
     新聞），用這個特徵把它和公司動態查詢區分開。
     """
 
-    def search(self, query, *, count=10):
+    def search(self, query, *, count=10, **kwargs):
         self.search_calls.append({"query": query, "count": count})
         if "新聞" in query:
             return SimpleNamespace(results=tuple(self.results))
@@ -1647,14 +1681,14 @@ class NewsQualityRegressionTests(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _build(self, fake, sector_module=None):
-        with mock.patch.object(news_report, "_load_deepseek", lambda: fake), \
-                mock.patch.object(
-                    news_report, "_load_sectors",
-                    lambda: sector_module or make_sector_module()):
+        with mock.patch.object(
+                news_report, "_load_sectors",
+                lambda: sector_module or make_sector_module()):
             return news_report.build_news_report(
                 "017436", self.save_dir, make_view(),
                 as_of=date(2026, 12, 1),
                 repository=FakeRepository(),
+                llm_client=fake,
             )
 
     def test_aggregator_page_is_dropped_from_items(self):
@@ -1967,13 +2001,13 @@ class SnippetDateWindowTests(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _build(self, fake):
-        with mock.patch.object(news_report, "_load_deepseek", lambda: fake), \
-                mock.patch.object(news_report, "_load_sectors",
-                                  lambda: make_sector_module()):
+        with mock.patch.object(news_report, "_load_sectors",
+                               lambda: make_sector_module()):
             return news_report.build_news_report(
                 "017436", self.save_dir, make_view(),
                 as_of=date(2026, 12, 1),
                 repository=FakeRepository(),
+                llm_client=fake,
             )
 
     def test_snippet_dated_item_before_window_is_dropped(self):
@@ -2092,13 +2126,13 @@ class CrossSectorDedupeTests(unittest.TestCase):
         )
 
     def _build(self, fake, resolution):
-        with mock.patch.object(news_report, "_load_deepseek", lambda: fake), \
-                mock.patch.object(news_report, "_load_sectors",
-                                  lambda: make_sector_module(resolution)):
+        with mock.patch.object(news_report, "_load_sectors",
+                               lambda: make_sector_module(resolution)):
             return news_report.build_news_report(
                 "017436", self.save_dir, make_view(),
                 as_of=date(2026, 12, 1),
                 repository=FakeRepository(),
+                llm_client=fake,
             )
 
     def test_duplicate_url_keeps_only_first_sector(self):
@@ -2160,6 +2194,105 @@ class CrossSectorDedupeTests(unittest.TestCase):
             "https://example.com/a#1", "https://example.com/b"])
         self.assertEqual(removed, 1)
         self.assertEqual(removed_undated, 1)
+
+
+class LlmFacadeTests(unittest.TestCase):
+    """``fa.llm`` 門面的接線：注入 client、非 deepseek provider、回退與 thinking。"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.save_dir = self.tmp / "017436"
+        self.save_dir.mkdir(parents=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _build(self, fake, repository=None):
+        repository = repository if repository is not None else FakeRepository()
+        with mock.patch.object(news_report, "_load_sectors",
+                               lambda: make_sector_module()):
+            report = news_report.build_news_report(
+                "017436", self.save_dir, make_view(),
+                as_of=date(2026, 12, 1),
+                repository=repository,
+                llm_client=fake,
+            )
+        return report, repository
+
+    def test_non_deepseek_provider_goes_through_facade_and_records_id(self):
+        results = [make_result("晶片需求回升", "https://example.com/a",
+                              "2026-11-28")]
+        fake = FakeDeepSeek(results=results)
+        fake.provider_id = "glm"
+        facade = mock.Mock(
+            side_effect=lambda query, **kwargs: SearchResponse(
+                query=query, results=tuple(results), provider="glm"))
+
+        with mock.patch.object(import_module("fa.llm.search"), "search", facade), \
+                mock.patch("fa.config.user_config.get_llm_provider_settings",
+                           return_value={"base_url": ""}), \
+                mock.patch("fa.config.user_config.resolve_llm_api_key",
+                           return_value=("test-key", "config")):
+            report, repository = self._build(fake)
+
+        self.assertEqual(report["status"], "ok")
+        self.assertTrue(facade.called, "非 deepseek provider 必須走 fa.llm.search")
+        self.assertEqual(facade.call_args.kwargs["provider"], "glm")
+        # 注入 client 自己的 search() 不該被用到。
+        self.assertEqual(fake.search_calls, [])
+        self.assertEqual({row["provider"] for row in repository.saved_searches},
+                         {"glm"})
+
+    def test_unsupported_capability_falls_back_to_deepseek(self):
+        results = [make_result("晶片需求回升", "https://example.com/a",
+                              "2026-11-28")]
+        fake = FakeDeepSeek(results=results)
+        fake.provider_id = "glm"
+        calls: list[str] = []
+
+        def _search_once(provider, query, count, need_content, timeout):
+            calls.append(provider)
+            if provider == "glm":
+                raise UnsupportedCapability("glm 不支援搜尋")
+            return SearchResponse(query=query, results=tuple(results),
+                                  provider="deepseek")
+
+        with mock.patch("fa.llm._search_once", side_effect=_search_once):
+            report, repository = self._build(fake)
+
+        self.assertEqual(report["status"], "ok")
+        self.assertEqual(calls[:2], ["glm", "deepseek"])
+        self.assertTrue(all(calls[index] == "glm" and calls[index + 1] == "deepseek"
+                            for index in range(0, len(calls), 2)))
+        # 回傳的 provider 反映實際服務者，DB 也記 deepseek。
+        self.assertEqual({row["provider"] for row in repository.saved_searches},
+                         {"deepseek"})
+
+    def test_injected_client_never_reaches_real_deepseek(self):
+        results = [make_result("晶片需求回升", "https://example.com/a",
+                              "2026-11-28")]
+        fake = FakeDeepSeek(results=results)
+        boom = AssertionError("注入 client 時不該碰真實 fa.llm/fa.data.deepseek")
+
+        with mock.patch("fa.llm.default_client", side_effect=boom), \
+                mock.patch("fa.data.deepseek.chat", side_effect=boom), \
+                mock.patch("fa.data.deepseek.search", side_effect=boom):
+            report, _repo = self._build(fake)
+
+        self.assertEqual(report["status"], "ok")
+        self.assertEqual(len(fake.search_calls), 4)  # 3 條板塊查詢 ＋ 宏觀 1 條
+        self.assertEqual(len(fake.chat_calls), 2)
+
+    def test_chat_sends_thinking_disabled(self):
+        results = [make_result("晶片需求回升", "https://example.com/a",
+                              "2026-11-28")]
+        fake = FakeDeepSeek(results=results)
+        report, _repo = self._build(fake)
+
+        self.assertEqual(report["status"], "ok")
+        self.assertEqual(len(fake.chat_calls), 2)
+        for call in fake.chat_calls:
+            self.assertEqual(call["thinking"], {"type": "disabled"})
 
 
 if __name__ == "__main__":

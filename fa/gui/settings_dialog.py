@@ -1,9 +1,15 @@
 # -*- coding: utf-8 -*-
-"""「設定」對話框：DeepSeek API Key、Alpaca 憑證與趨勢標注路徑。
+"""「設定」對話框：AI 模型供應商、Alpaca 憑證與趨勢標注路徑。
 
-金鑰區只做三件事：顯示目前金鑰狀態、儲存／清除金鑰、用 ``list_models``
-打一次連線測試。金鑰本身不會出現在訊息列、日誌或例外文字裡——例外訊息
-會先經過 :func:`_scrub_secret` 把金鑰換成遮罩值。
+AI 模型區可切換 DeepSeek／智譜 GLM／Kimi／Qwen／OpenAI／Gemini，填該家的
+API Key、模型與 Base URL，並可打一次 ``list_models`` 測連線。切換供應商
+只把未存的輸入暫存在記憶體，按「儲存」才寫檔。若這台安裝還沒有多供應商
+設定 API（``fa.config.user_config`` 的 ``*_llm_*`` 系列與
+``fa.llm.registry``），整個區塊退回原本的 DeepSeek 單一金鑰介面，行為與
+舊版一致。
+
+金鑰本身不會出現在訊息列、日誌或例外文字裡——例外訊息會先經過
+:func:`_scrub_secret` 把金鑰換成遮罩值。
 
 Alpaca 區塊（隔夜報價，選填）管理 ``fa.data.alpaca_provider`` 需要的 APCA
 Key ID 與 Secret：憑證只寫進使用者設定檔，provider 端本來就是「有憑證才
@@ -78,6 +84,7 @@ from fa.utils.logging_setup import get_logger
 
 __all__ = [
     "SettingsDialog",
+    "_ai_status_text",
     "_alpaca_detail_text",
     "_alpaca_env_warning",
     "_alpaca_inputs",
@@ -85,13 +92,20 @@ __all__ = [
     "_alpaca_status_text",
     "_alpaca_test_pair",
     "_clean_path_inputs",
+    "_format_models_message",
     "_format_test_error",
     "_format_test_result",
     "_is_dir",
     "_is_file",
+    "_list_provider_models",
+    "_load_llm_api",
     "_masked_secret",
+    "_model_choices",
     "_paths_status_text",
+    "_pid_from_choice",
     "_probe_alpaca",
+    "_provider_catalog",
+    "_provider_choice",
     "_scrub_alpaca",
     "_transport_hint",
 ]
@@ -106,6 +120,7 @@ COLOR_WARN = "#9a5b00"
 
 DIALOG_WIDTH = 640
 DIALOG_MIN_HEIGHT = 300
+SCREEN_MARGIN = 24
 MSG_MAX_CHARS = 160
 MODEL_LIST_LIMIT = 4
 PATH_ENTRY_WIDTH = 52
@@ -113,6 +128,27 @@ _SECRET_MIN_CHARS = 8
 
 # 趨勢標注路徑 API 的快取：None = 還沒問過，False = 問過但不存在。
 _PATHS_API = None
+
+
+def _usable_screen_height() -> int:
+    """可用畫面高度（Windows 扣掉工作列）；問不到就退回螢幕高度。"""
+    try:
+        import ctypes
+
+        class _Rect(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                        ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+        rect = _Rect()
+        # SPI_GETWORKAREA = 0x0030
+        if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0,
+                                                      ctypes.byref(rect), 0):
+            height = int(rect.bottom - rect.top)
+            if height > 200:
+                return height
+    except Exception:
+        pass
+    return 0
 
 _SOURCE_LABELS = {
     "config": "使用者設定",
@@ -143,6 +179,234 @@ def _load_paths_api():
     _PATHS_API = (get_trend_label_paths, resolve_trend_label_paths,
                   set_trend_label_paths)
     return _PATHS_API
+
+
+# ------------------------------------------------------------ AI 模型 -----
+# 多供應商設定 API（``fa.config.user_config`` 的 ``*_llm_*`` 系列）與
+# ``fa.llm.registry`` 由另一支分支提供，這裡同樣延遲載入並快取。兩者都
+# 沒有時，:meth:`SettingsDialog._build` 會退回原本的 DeepSeek 單一金鑰
+# 區塊——舊安裝不必跟著改。
+
+_LLM_API_NAMES = (
+    "get_llm_settings",
+    "set_llm_provider",
+    "get_llm_provider_settings",
+    "set_llm_api_key",
+    "clear_llm_api_key",
+    "set_llm_model",
+    "set_llm_base_url",
+    "resolve_llm_api_key",
+    "validate_llm_api_key",
+    "masked_llm_key",
+)
+
+#: 有的版本把「目前生效的供應商」放在 ``fa.llm.active_provider()``，有的放在
+#: ``user_config.active_llm_provider()``；兩邊都認，缺一個不算沒 API。
+_LLM_ACTIVE_NAMES = ("active_llm_provider",)
+
+_LLM_API = None
+_LLM_REGISTRY = None
+_GET_CLIENT = None
+
+#: registry 還沒合併時的墊檔：六家供應商的名字、預設端點與預設模型。
+#: 只影響下拉選單先顯示什麼；真正呼叫 API 一律走 registry 的 preset。
+_AI_FALLBACK_PRESETS = (
+    ("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
+    ("glm", "智譜 GLM", "https://open.bigmodel.cn/api/paas/v4", "glm-4.5"),
+    ("kimi", "Kimi", "https://api.moonshot.cn/v1", "kimi-k2-0711-preview"),
+    ("qwen", "Qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1",
+     "qwen-plus"),
+    ("openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
+    ("gemini", "Gemini",
+     "https://generativelanguage.googleapis.com/v1beta/openai",
+     "gemini-2.0-flash"),
+)
+_FALLBACK_BY_ID = {row[0]: row for row in _AI_FALLBACK_PRESETS}
+LLM_MODEL_LIMIT = 60
+AI_HINT_TEXT = ("金鑰只存在本機使用者設定檔。API Key 留白 = 不修改已儲存的"
+                "金鑰；Base URL 留白 = 使用該供應商預設。")
+
+
+def _load_llm_api():
+    """取得多供應商設定 API（dict：函式名 → 函式）；沒有就回 ``None``。"""
+    global _LLM_API
+    if _LLM_API is not None:
+        return _LLM_API or None
+    try:
+        from fa.config import user_config as uc
+    except ImportError:
+        _LLM_API = False
+        return None
+    api = {}
+    for name in _LLM_API_NAMES:
+        func = getattr(uc, name, None)
+        if func is None:
+            _LLM_API = False
+            return None
+        api[name] = func
+    for name in _LLM_ACTIVE_NAMES:
+        func = getattr(uc, name, None)
+        if func is not None:
+            api[name] = func
+    _LLM_API = api
+    return api
+
+
+def _load_registry():
+    """取得 ``(available_providers, get_preset)``；沒有就回 ``None``。"""
+    global _LLM_REGISTRY
+    if _LLM_REGISTRY is not None:
+        return _LLM_REGISTRY or None
+    try:
+        from fa.llm.registry import available_providers, get_preset
+    except ImportError:
+        _LLM_REGISTRY = False
+        return None
+    _LLM_REGISTRY = (available_providers, get_preset)
+    return _LLM_REGISTRY
+
+
+def _load_get_client():
+    """取得 ``fa.llm.get_client``；沒有就回 ``None``（退回 DeepSeek 舊路徑）。"""
+    global _GET_CLIENT
+    if _GET_CLIENT is not None:
+        return _GET_CLIENT or None
+    try:
+        from fa.llm import get_client
+    except ImportError:
+        _GET_CLIENT = False
+        return None
+    _GET_CLIENT = get_client
+    return get_client
+
+
+def _provider_catalog():
+    """回 ``[(pid, label, base_url, default_model), …]``。
+
+    registry 在就用它的 preset；任何一段失敗都退回 :data:`_AI_FALLBACK_PRESETS`，
+    寧可顯示墊檔值也不要讓設定視窗開不起來。
+    """
+    registry = _load_registry()
+    if registry is None:
+        return list(_AI_FALLBACK_PRESETS)
+    available, get_preset = registry
+    try:
+        ids = [str(pid).strip() for pid in (available() or ())]
+    except Exception:  # noqa: BLE001 - registry 壞掉時退回墊檔
+        log.warning("讀取 LLM 供應商清單失敗", exc_info=True)
+        return list(_AI_FALLBACK_PRESETS)
+
+    catalog = []
+    for pid in ids:
+        if not pid:
+            continue
+        fallback = _FALLBACK_BY_ID.get(pid, (pid, pid, "", ""))
+        label, base_url, model = fallback[1], fallback[2], fallback[3]
+        try:
+            preset = get_preset(pid)
+        except Exception:  # noqa: BLE001 - 單一 preset 壞掉不影響其他家
+            log.warning("讀取 LLM preset 失敗：%s", pid, exc_info=True)
+        else:
+            label = str(getattr(preset, "label", "") or label)
+            base_url = str(getattr(preset, "base_url", "") or base_url)
+            model = str(getattr(preset, "default_model", "") or model)
+        catalog.append((pid, label, base_url, model))
+    return catalog or list(_AI_FALLBACK_PRESETS)
+
+
+def _preset_row(pid: str | None) -> tuple[str, str, str, str]:
+    """單一供應商的 ``(pid, label, base_url, default_model)``。
+
+    ``pid`` 不在清單裡（設定檔留了舊值）時退回墊檔的第一筆，避免 UI 空掉。
+    """
+    wanted = str(pid or "").strip()
+    catalog = _provider_catalog()
+    for row in catalog:
+        if row[0] == wanted:
+            return row
+    return catalog[0]
+
+
+def _provider_choice(row: tuple[str, str, str, str]) -> str:
+    """下拉選單的顯示字串：中文名 + id。
+
+    >>> _provider_choice(("glm", "智譜 GLM", "", ""))
+    '智譜 GLM（glm）'
+    """
+    return f"{row[1]}（{row[0]}）"
+
+
+def _pid_from_choice(choice: str | None) -> str | None:
+    """把下拉選單的字串換回供應商 id；認不出來回 ``None``。"""
+    text = str(choice or "").strip()
+    if not text:
+        return None
+    for row in _provider_catalog():
+        if text == _provider_choice(row):
+            return row[0]
+    # 也接受使用者直接打 id（可編輯的情況）或中文名。
+    lowered = text.lower()
+    for row in _provider_catalog():
+        if lowered == row[0].lower() or text == row[1]:
+            return row[0]
+    return None
+
+
+def _model_choices(models: Iterable[Any] | None,
+                   limit: int = LLM_MODEL_LIMIT) -> list[str]:
+    """把 ``list_models`` 的回傳值整理成下拉選項（去重、保序）。"""
+    names: list[str] = []
+    for item in models or ():
+        if isinstance(item, dict):
+            name = item.get("id") or item.get("name")
+        else:
+            name = item
+        name = str(name).strip() if name else ""
+        if name and name not in names:
+            names.append(name)
+        if len(names) >= limit:
+            break
+    return names
+
+
+def _format_models_message(models: Iterable[Any] | None, seconds: float) -> str:
+    """一次成功的模型清單查詢，寫成一句話。
+
+    >>> _format_models_message([{"id": "a"}, {"id": "b"}], 0.5)
+    '連線成功 · 0.50s · 2 個模型'
+    """
+    names = _model_choices(models)
+    elapsed = f"{max(0.0, float(seconds)):.2f}s"
+    return f"連線成功 · {elapsed} · {len(names)} 個模型"
+
+
+def _ai_status_text(label: str, masked: str, source: str,
+                    active_label: str = "") -> str:
+    """AI 區塊的狀態列：「目前使用」＋這一頁的供應商與遮罩金鑰。
+
+    正在看的供應商就是實際生效的那家時只講一次，避免同一句話出現兩遍。
+    """
+    origin = _SOURCE_LABELS.get(str(source or ""), "預設值")
+    key = str(masked or "").strip() or "（未設定）"
+    if not active_label or active_label == label:
+        return f"目前使用：{label}（{origin}） · 金鑰：{key}"
+    return f"目前使用：{active_label} · 本頁：{label}（{origin}） · 金鑰：{key}"
+
+
+def _list_provider_models(provider_id: str, key: str) -> Iterable[Any] | None:
+    """用指定金鑰列出某家供應商的模型。
+
+    ``fa.llm.get_client`` 在就用它；還沒合併時，DeepSeek 走既有的
+    :func:`_call_list_models`，其他家則講清楚「這個版本還不支援」，而不是
+    假裝連線失敗。
+    """
+    factory = _load_get_client()
+    if factory is not None:
+        return factory(provider_id).list_models(api_key=key)
+    if provider_id == "deepseek":
+        return _call_list_models(key)
+    raise DeepSeekError(
+        f"目前的版本還不支援 {_preset_row(provider_id)[1]} 的連線測試，請更新程式。")
 
 
 # ---------------------------------------------------------------- 純函式 -----
@@ -244,6 +508,13 @@ def _format_test_error(exc: BaseException, key: str | None = None) -> str:
     if isinstance(exc, DeepSeekError):
         detail = _scrub_secret(str(exc), key).strip()
         return f"連線失敗：{detail or exc.__class__.__name__}"
+    # fa.llm 的例外刻意不在模組層 import（舊安裝沒有這個套件），用名字判斷
+    # 就足以把最常見的兩種講清楚。
+    name = exc.__class__.__name__
+    if name == "AuthError":
+        return "金鑰無效或已被停用"
+    if name == "MissingApiKeyError":
+        return "尚未設定金鑰"
     # requests 的連線／逾時錯誤沒有共同基底類別，一律當網路問題。
     detail = _scrub_secret(str(exc), key).strip() or exc.__class__.__name__
     return f"連線失敗：{detail}"
@@ -471,10 +742,11 @@ def _probe_alpaca(key_id: str, secret: str, *, fetch: Callable[..., Any] | None 
 # ---------------------------------------------------------------- 對話框 -----
 
 class SettingsDialog(tk.Toplevel):
-    """Modal 的設定視窗：DeepSeek API Key、Alpaca 憑證與趨勢標注路徑。
+    """Modal 的設定視窗：AI 模型供應商、Alpaca 憑證與趨勢標注路徑。
 
-    ``on_saved`` 只在 DeepSeek「儲存」成功後呼叫；清除金鑰、以及 Alpaca
-    與路徑的儲存都不呼叫，避免把非 DeepSeek 的變動誤報成「API Key 已更新」。
+    ``on_saved`` 只在「AI 模型」儲存成功後呼叫；切換供應商、清除金鑰、
+    以及 Alpaca 與路徑的儲存都不呼叫，避免把無關的變動誤報成「API Key
+    已更新」。
     """
 
     def __init__(self, parent: tk.Misc, on_saved: Callable[[], None] | None = None):
@@ -483,6 +755,7 @@ class SettingsDialog(tk.Toplevel):
         self._on_saved = on_saved
         self._busy = False
         self._alpaca_busy = False
+        self._ai_busy = False
         self._closed = False
 
         self.title("設定")
@@ -500,6 +773,19 @@ class SettingsDialog(tk.Toplevel):
         self.source_var = tk.StringVar(value="")
         self.legacy_var = tk.StringVar(value="")
         self.message_var = tk.StringVar(value="")
+
+        # AI 模型：供應商、金鑰、模型、Base URL（未存的輸入暫存在記憶體）
+        self.provider_var = tk.StringVar(value="")
+        self.ai_key_var = tk.StringVar(value="")
+        self.ai_show_var = tk.BooleanVar(value=False)
+        self.ai_model_var = tk.StringVar(value="")
+        self.ai_base_url_var = tk.StringVar(value="")
+        self.ai_status_var = tk.StringVar(value="")
+        self.ai_message_var = tk.StringVar(value="")
+        self.ai_frame = None
+        self.ai_buttons = ()
+        self._ai_pid: str | None = None
+        self._ai_drafts: dict[str, dict[str, str]] = {}
 
         # Alpaca 隔夜報價憑證（選填；憑證存在才會登記 provider）
         self.alpaca_key_var = tk.StringVar(value="")
@@ -521,6 +807,7 @@ class SettingsDialog(tk.Toplevel):
         self.browse_buttons = ()
 
         self._build()
+        self._refresh_ai()
         self._refresh_status()
         self._refresh_alpaca()
         self._refresh_paths()
@@ -532,8 +819,24 @@ class SettingsDialog(tk.Toplevel):
 
     # ---- layout ------------------------------------------------------
     def _build(self) -> None:
-        outer = ttk.Frame(self, padding=PAD_CARD)
-        outer.pack(fill="both", expand=True)
+        # 區塊一個接一個長，1366×768 的筆電上會比螢幕還高。內容放進 Canvas，
+        # 需要時才出現捲軸：視窗高度封頂在可用範圍，底部按鈕因此一定按得到。
+        body = ttk.Frame(self)
+        body.pack(fill="both", expand=True)
+        self._body_view = body
+        self._scrollbar = ttk.Scrollbar(body, orient="vertical")
+        self._body = tk.Canvas(body, borderwidth=0, highlightthickness=0,
+                               background=BG_APP, yscrollincrement=24)
+        self._body.configure(yscrollcommand=self._scrollbar.set)
+        self._scrollbar.configure(command=self._body.yview)
+        self._body.pack(side="left", fill="both", expand=True)
+
+        outer = ttk.Frame(self._body, padding=PAD_CARD)
+        self._outer = outer
+        self._body_window = self._body.create_window((0, 0), window=outer,
+                                                     anchor="nw")
+        outer.bind("<Configure>", self._sync_body, add="+")
+        self._body.bind("<Configure>", self._sync_body, add="+")
 
         # 標題列已經寫著「設定 DeepSeek API Key」，內文不再重複一次，
         # 直接從一句信任說明進到狀態區。
@@ -579,7 +882,95 @@ class SettingsDialog(tk.Toplevel):
         )
         self.legacy_path.pack(fill="x", pady=(2, 0))
 
-        # 2) DeepSeek 金鑰輸入列（按鈕留在自己的區塊裡，跟下面 Alpaca 對稱）
+        # 2) AI 模型：有多供應商設定 API 就用新區塊；舊安裝（或分支還沒
+        #    合併）退回原本的 DeepSeek 單一金鑰區塊，行為與舊版一致。
+        if _load_llm_api() is not None:
+            self._build_ai_section(outer)
+        else:
+            self._build_deepseek_section(outer)
+
+        # 3) Alpaca 隔夜報價憑證（選填；自己的按鈕列與訊息列）
+        self._build_alpaca_section(outer)
+
+        # 4) 趨勢標注路徑（沒有對應的設定 API 時整段不出現）
+        self._build_paths_section(outer)
+
+        # 5) 只有「關閉」留在最底部：各區塊的動作都待在自己的區塊裡，
+        #    免得三組「儲存」混在同一列分不清作用對象。
+        buttons = ttk.Frame(outer)
+        buttons.pack(fill="x", pady=(PAD_SECTION, 0))
+        self.close_btn = ttk.Button(buttons, text="關閉", command=self.close)
+        self.close_btn.pack(side="right")
+
+        # 6) 訊息列（單行，成功／失敗用顏色區分）
+        self.message_label = ttk.Label(outer, textvariable=self.message_var,
+                                       anchor="w", justify="left")
+        self.message_label.pack(fill="x", pady=(PAD_SECTION - 2, 0))
+
+        self._bind_wheel(outer)
+
+    def _bind_wheel(self, widget: tk.Misc) -> None:
+        """把滾輪綁在每個子元件上（不影響其他視窗的 bind_all）。"""
+        try:
+            widget.bind("<MouseWheel>", self._on_body_wheel, add="+")
+            for child in widget.winfo_children():
+                self._bind_wheel(child)
+        except tk.TclError:
+            pass
+
+    def _sync_body(self, _event=None) -> None:
+        """內容或視窗尺寸變了：更新捲動範圍、內寬與捲軸。"""
+        try:
+            self._body.configure(scrollregion=self._body.bbox("all"))
+            width = self._body.winfo_width()
+            if width > 1:
+                self._body.itemconfigure(self._body_window, width=width)
+        except tk.TclError:
+            return
+        self._sync_scrollbar()
+
+    def _sync_scrollbar(self) -> None:
+        """只有內容比視窗高時才把捲軸排進來，內容剛好時畫面不多一條。"""
+        try:
+            needed = self._outer.winfo_reqheight() > self._body.winfo_height() + 1
+            shown = self._scrollbar.winfo_ismapped()
+        except tk.TclError:
+            return
+        try:
+            if needed and not shown:
+                self._scrollbar.pack(side="right", fill="y", before=self._body)
+            elif not needed and shown:
+                self._scrollbar.pack_forget()
+                self._body.yview_moveto(0)
+        except tk.TclError:
+            pass
+
+    def _on_body_wheel(self, event) -> None:
+        """滾輪只在內容溢出、而且游標真的在這個視窗裡時才捲動。"""
+        try:
+            if not self._scrollbar.winfo_ismapped():
+                return
+        except tk.TclError:
+            return
+        widget = getattr(event, "widget", None)
+        while widget is not None:
+            if widget is self:
+                break
+            widget = getattr(widget, "master", None)
+        else:
+            return
+        step = -1 if getattr(event, "delta", 0) > 0 else 1
+        try:
+            self._body.yview_scroll(step, "units")
+        except tk.TclError:
+            pass
+
+    def _build_deepseek_section(self, outer: ttk.Frame) -> None:
+        """舊版介面：只有 DeepSeek 一把金鑰。
+
+        只有拿不到多供應商設定 API 時才會用到；行為與舊版完全相同，連
+        按鈕順序都沒動，讓舊安裝不必跟著升級。
+        """
         entry_box = ttk.LabelFrame(outer, text=" DeepSeek API Key ",
                                    style="Section.TLabelframe")
         entry_box.pack(fill="x", pady=(PAD_SECTION, 0))
@@ -606,24 +997,90 @@ class SettingsDialog(tk.Toplevel):
         self.test_btn = ttk.Button(deepseek_buttons, text="測試連線",
                                    command=self._on_test)
         self.test_btn.pack(side="right", padx=(0, 6))
+        self.ai_buttons = ()
 
-        # 3) Alpaca 隔夜報價憑證（選填；自己的按鈕列與訊息列）
-        self._build_alpaca_section(outer)
+    def _build_ai_section(self, outer: ttk.Frame) -> None:
+        """AI 模型區：供應商、API Key、模型、Base URL 與自己的動作列。
 
-        # 4) 趨勢標注路徑（沒有對應的設定 API 時整段不出現）
-        self._build_paths_section(outer)
+        四列欄位靠左對齊，標籤在欄 0、控制項從欄 1 起；按鈕與訊息留在區塊
+        內，跟下面的 Alpaca 區對稱，免得幾組同名按鈕混在視窗底部。
+        """
+        frame = ttk.LabelFrame(outer, text=" AI 模型 ", style="Section.TLabelframe")
+        frame.pack(fill="x", pady=(PAD_SECTION, 0))
+        frame.columnconfigure(1, weight=1)
+        self.ai_frame = frame
+        wrap = DIALOG_WIDTH - 2 * PAD_CARD - 2 * PAD_SECTION - 8
 
-        # 5) 只有「關閉」留在最底部：各區塊的動作都待在自己的區塊裡，
-        #    免得三組「儲存」混在同一列分不清作用對象。
-        buttons = ttk.Frame(outer)
-        buttons.pack(fill="x", pady=(PAD_SECTION, 0))
-        self.close_btn = ttk.Button(buttons, text="關閉", command=self.close)
-        self.close_btn.pack(side="right")
+        ttk.Label(frame, text="供應商:", style="Hint.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 8))
+        self.provider_box = ttk.Combobox(
+            frame, textvariable=self.provider_var, state="readonly", width=28,
+            values=[_provider_choice(row) for row in _provider_catalog()])
+        self.provider_box.grid(row=0, column=1, sticky="w")
+        self.provider_box.bind("<<ComboboxSelected>>", self._on_provider_change)
 
-        # 6) 訊息列（單行，成功／失敗用顏色區分）
-        self.message_label = ttk.Label(outer, textvariable=self.message_var,
-                                       anchor="w", justify="left")
-        self.message_label.pack(fill="x", pady=(PAD_SECTION - 2, 0))
+        ttk.Label(frame, text="API Key:", style="Hint.TLabel").grid(
+            row=1, column=0, sticky="w", padx=(0, 8), pady=(PAD_COMPACT, 0))
+        key_row = ttk.Frame(frame)
+        key_row.grid(row=1, column=1, columnspan=2, sticky="we",
+                     pady=(PAD_COMPACT, 0))
+        self.ai_key_entry = ttk.Entry(key_row, textvariable=self.ai_key_var,
+                                      show="•", width=36)
+        self.ai_key_entry.pack(side="left", fill="x", expand=True)
+        self.ai_show_check = ttk.Checkbutton(
+            key_row, text="顯示", variable=self.ai_show_var,
+            command=self._toggle_ai_show)
+        self.ai_show_check.pack(side="left", padx=(8, 0))
+
+        ttk.Label(frame, text="模型:", style="Hint.TLabel").grid(
+            row=2, column=0, sticky="w", padx=(0, 8), pady=(PAD_COMPACT, 0))
+        self.model_box = ttk.Combobox(frame, textvariable=self.ai_model_var,
+                                      state="normal", width=28)
+        self.model_box.grid(row=2, column=1, sticky="w", pady=(PAD_COMPACT, 0))
+
+        ttk.Label(frame, text="Base URL:", style="Hint.TLabel").grid(
+            row=3, column=0, sticky="w", padx=(0, 8), pady=(PAD_COMPACT, 0))
+        self.ai_base_url_entry = ttk.Entry(
+            frame, textvariable=self.ai_base_url_var, width=44)
+        self.ai_base_url_entry.grid(row=3, column=1, columnspan=2, sticky="we",
+                                    pady=(PAD_COMPACT, 0))
+
+        ttk.Label(frame, text=AI_HINT_TEXT, style="Faint.TLabel",
+                  wraplength=wrap, justify="left").grid(
+            row=4, column=0, columnspan=3, sticky="w", pady=(PAD_COMPACT, 0))
+
+        self.ai_status_label = ttk.Label(frame, textvariable=self.ai_status_var,
+                                         style="Faint.TLabel", wraplength=wrap,
+                                         justify="left")
+        self.ai_status_label.grid(row=5, column=0, columnspan=3, sticky="w",
+                                  pady=(PAD_COMPACT, 0))
+
+        button_row = ttk.Frame(frame)
+        button_row.grid(row=6, column=0, columnspan=3, sticky="e",
+                        pady=(PAD_SECTION - 2, 0))
+        self.ai_clear_btn = ttk.Button(button_row, text="清除此供應商金鑰",
+                                       command=self._on_ai_clear_key)
+        self.ai_clear_btn.pack(side="right")
+        self.ai_test_btn = ttk.Button(button_row, text="測試連線",
+                                      command=self._on_ai_test)
+        self.ai_test_btn.pack(side="right", padx=(0, 6))
+        self.ai_save_btn = ttk.Button(button_row, text="儲存",
+                                      command=self._on_ai_save)
+        self.ai_save_btn.pack(side="right", padx=(0, 6))
+
+        self.ai_message_label = ttk.Label(
+            frame, textvariable=self.ai_message_var, style="Faint.TLabel",
+            wraplength=wrap, justify="left")
+        self.ai_message_label.grid(row=7, column=0, columnspan=3, sticky="w",
+                                   pady=(PAD_COMPACT, 0))
+
+        # 對外沿用舊名稱：底部「關閉」以外的共用邏輯（busy 切換、焦點）
+        # 不必知道這次畫的是新區塊還是舊區塊。
+        self.key_entry = self.ai_key_entry
+        self.test_btn = self.ai_test_btn
+        self.save_btn = self.ai_save_btn
+        self.clear_btn = self.ai_clear_btn
+        self.ai_buttons = (self.ai_save_btn, self.ai_test_btn, self.ai_clear_btn)
 
     def _build_alpaca_section(self, outer: ttk.Frame) -> None:
         """Alpaca 憑證區：狀態、Key ID／Secret、自己的按鈕列與訊息列。
@@ -824,12 +1281,13 @@ class SettingsDialog(tk.Toplevel):
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
         state = "disabled" if busy else "normal"
-        buttons = [self.test_btn, self.save_btn, self.clear_btn]
-        if self.save_paths_btn is not None:
-            buttons.append(self.save_paths_btn)
+        # 新舊兩種主區塊的按鈕都用同名屬性指向，這裡只需去重後統一切換。
+        buttons = [b for b in (self.test_btn, self.save_btn, self.clear_btn,
+                               self.save_paths_btn) if b is not None]
         buttons.extend(self.browse_buttons)
         buttons.extend(self.alpaca_buttons)
-        for button in buttons:
+        buttons.extend(self.ai_buttons)
+        for button in dict.fromkeys(buttons):
             try:
                 button.configure(state=state)
             except tk.TclError:
@@ -905,6 +1363,295 @@ class SettingsDialog(tk.Toplevel):
         self._show_message(f"已儲存（來源：{source_label('config')}）", "ok")
         log.info("已儲存 DeepSeek API Key（來源：使用者設定檔）")
         self._notify_saved()
+
+    # ---- AI 模型 ------------------------------------------------------
+    def _current_pid(self) -> str | None:
+        """這一頁正在看的供應商 id。"""
+        return _pid_from_choice(self.provider_var.get())
+
+    def _active_pid(self) -> str | None:
+        """設定檔裡實際生效的供應商 id；讀不到就回 ``None``。"""
+        api = _load_llm_api()
+        if api is None:
+            return None
+        func = api.get("active_llm_provider")
+        if func is None:
+            try:
+                from fa.llm import active_provider as func  # type: ignore[no-redef]
+            except ImportError:
+                return None
+        try:
+            pid = str(func() or "").strip()
+        except Exception:  # noqa: BLE001 - 設定檔壞掉不該讓對話框開不起來
+            log.warning("讀取目前 LLM 供應商失敗", exc_info=True)
+            return None
+        return pid or None
+
+    def _refresh_ai(self) -> None:
+        """開窗時把生效的供應商填進下拉，並載入它已存的設定。"""
+        api = _load_llm_api()
+        if api is None or self.ai_frame is None:
+            return
+        pid = self._active_pid() or _provider_catalog()[0][0]
+        self._ai_pid = pid
+        self.provider_var.set(_provider_choice(_preset_row(pid)))
+        self._load_provider_into_ui(pid)
+        self._refresh_ai_status()
+
+    def _refresh_ai_status(self) -> None:
+        """重算「目前使用：…」與遮罩金鑰；切換、儲存、清除後都呼叫。"""
+        api = _load_llm_api()
+        if api is None or self.ai_frame is None:
+            return
+        pid = self._current_pid() or self._active_pid()
+        if not pid:
+            self.ai_status_var.set("目前使用：（尚未設定供應商）")
+            return
+        label = _preset_row(pid)[1]
+        try:
+            _key, source = api["resolve_llm_api_key"](pid)
+        except Exception:  # noqa: BLE001
+            log.warning("讀取 LLM 金鑰狀態失敗（%s）", pid, exc_info=True)
+            _key, source = None, ""
+        try:
+            masked = str(api["masked_llm_key"](pid) or "")
+        except Exception:  # noqa: BLE001
+            log.warning("遮罩 LLM 金鑰失敗（%s）", pid, exc_info=True)
+            masked = "（無法讀取）"
+        active = self._active_pid()
+        active_label = _preset_row(active)[1] if active else ""
+        self.ai_status_var.set(_clip(
+            _ai_status_text(label, masked, str(source or ""), active_label)))
+
+    def _store_ai_draft(self) -> None:
+        """把這一頁還沒存的輸入暫存在記憶體（切換供應商前呼叫，不寫檔）。"""
+        pid = self._ai_pid
+        if not pid:
+            return
+        self._ai_drafts[pid] = {
+            "api_key": self.ai_key_var.get().strip(),
+            "model": self.ai_model_var.get().strip(),
+            "base_url": self.ai_base_url_var.get().strip(),
+        }
+
+    def _load_provider_into_ui(self, pid: str) -> None:
+        """把某家供應商的已存設定（或暫存草稿）填進四個欄位。
+
+        金鑰一律不從設定檔讀回輸入框：留白代表「不修改」，這比把原文再
+        顯示一次安全，也免得多踩一次遮罩的路徑。
+        """
+        api = _load_llm_api()
+        _pid, _label, base_url, default_model = _preset_row(pid)
+        stored: dict[str, Any] = {}
+        if api is not None:
+            try:
+                stored = api["get_llm_provider_settings"](pid) or {}
+            except Exception:  # noqa: BLE001 - 讀不到就當沒存過
+                log.warning("讀取 LLM 供應商設定失敗（%s）", pid, exc_info=True)
+                stored = {}
+        draft = self._ai_drafts.get(pid, {})
+
+        self.ai_show_var.set(False)
+        try:
+            self.ai_key_entry.configure(show="•")
+        except tk.TclError:
+            pass
+        self.ai_key_var.set(draft.get("api_key", ""))
+        self.ai_model_var.set(
+            draft.get("model") or str(stored.get("model") or "") or default_model)
+        self.ai_base_url_var.set(
+            draft.get("base_url") or str(stored.get("base_url") or "") or base_url)
+        try:
+            self.model_box.configure(values=_model_choices(
+                [self.ai_model_var.get(), default_model]))
+        except tk.TclError:
+            pass
+
+    def _on_provider_change(self, _event=None) -> None:
+        """換供應商：先記住這一頁的輸入，再載入新那家的值。"""
+        if self._ai_busy:
+            return
+        pid = self._current_pid()
+        if not pid or pid == self._ai_pid:
+            return
+        self._store_ai_draft()
+        self._ai_pid = pid
+        self._load_provider_into_ui(pid)
+        self._refresh_ai_status()
+        self._show_ai_message("已切換供應商；按「儲存」才會寫入設定。", "muted")
+
+    def _toggle_ai_show(self) -> None:
+        self.ai_key_entry.configure(show="" if self.ai_show_var.get() else "•")
+
+    def _show_ai_message(self, text: str, kind: str = "info") -> None:
+        colour = {
+            "ok": COLOR_OK,
+            "error": COLOR_ERROR,
+            "busy": TEXT_MUTED,
+        }.get(kind, TEXT_MUTED)
+        self.ai_message_var.set(_clip(text))
+        try:
+            self.ai_message_label.configure(foreground=colour)
+        except tk.TclError:
+            pass
+
+    def _set_ai_busy(self, busy: bool) -> None:
+        self._ai_busy = busy
+        state = "disabled" if busy else "normal"
+        for button in self.ai_buttons:
+            try:
+                button.configure(state=state)
+            except tk.TclError:
+                pass
+        # 測試與儲存互斥：連線中不該再按一次儲存把金鑰換掉。
+        try:
+            self.provider_box.configure(state="disabled" if busy else "readonly")
+        except tk.TclError:
+            pass
+
+    def _on_ai_test(self) -> None:
+        """測試連線：主執行緒擋掉明顯錯誤，網路丟背景執行緒。"""
+        api = _load_llm_api()
+        if api is None or self._ai_busy:
+            return
+        pid = self._current_pid()
+        if not pid:
+            self._show_ai_message("請先選擇供應商", "error")
+            return
+        raw = self.ai_key_var.get().strip()
+        key = raw
+        if not key:
+            try:
+                key = str(api["resolve_llm_api_key"](pid)[0] or "").strip()
+            except Exception:  # noqa: BLE001 - 讀不到就當未設定
+                key = ""
+        if not key:
+            self._show_ai_message(
+                "尚未設定金鑰：請填入 API Key，或先儲存一次再測試", "error")
+            return
+        if raw:
+            problem = api["validate_llm_api_key"](pid, raw)
+            if problem:
+                self._show_ai_message(_scrub_secret(str(problem), raw), "error")
+                return
+
+        self._set_ai_busy(True)
+        self._show_ai_message("正在連線…", "busy")
+        threading.Thread(target=self._ai_test_worker, args=(pid, key),
+                         name="llm-connection-test", daemon=True).start()
+
+    def _ai_test_worker(self, pid: str, key: str) -> None:
+        """背景執行緒：只碰網路，不碰 Tk；結果交回主執行緒。"""
+        started = time.perf_counter()
+        try:
+            models = _list_provider_models(pid, key)
+        except Exception as exc:  # noqa: BLE001 - 任何失敗都要變成一句訊息
+            self._post(self._finish_ai_test, False, _format_test_error(exc, key), [])
+            return
+        elapsed = time.perf_counter() - started
+        self._post(self._finish_ai_test, True,
+                   _format_models_message(models, elapsed),
+                   _model_choices(models))
+
+    def _finish_ai_test(self, ok: bool, text: str, names=()) -> None:
+        if self._closed or not self.winfo_exists():
+            return
+        self._set_ai_busy(False)
+        if ok and names:
+            pid = self._current_pid()
+            preset_model = _preset_row(pid)[3] if pid else ""
+            try:
+                self.model_box.configure(values=list(names))
+            except tk.TclError:
+                pass
+            # 只在使用者還沒挑模型時才換成清單第一筆，避免蓋掉自己的選擇。
+            if not self.ai_model_var.get().strip() or \
+                    self.ai_model_var.get().strip() == preset_model:
+                self.ai_model_var.set(names[0])
+        self._show_ai_message(text, "ok" if ok else "error")
+
+    def _on_ai_save(self) -> None:
+        """儲存：先驗金鑰，再依序寫供應商／金鑰／模型／Base URL。"""
+        api = _load_llm_api()
+        if api is None or self._busy:
+            return
+        pid = self._current_pid()
+        if not pid:
+            self._show_ai_message("請先選擇供應商", "error")
+            return
+        key = self.ai_key_var.get().strip()
+        model = self.ai_model_var.get().strip()
+        base_url = self.ai_base_url_var.get().strip()
+        if key:
+            problem = api["validate_llm_api_key"](pid, key)
+            if problem:
+                self._show_ai_message(_scrub_secret(str(problem), key), "error")
+                return
+
+        try:
+            api["set_llm_provider"](pid)
+            if key:
+                api["set_llm_api_key"](pid, key)
+            if model:
+                api["set_llm_model"](pid, model)
+            # 輸入框裡還是預設端點時寫空字串：設定檔留白，之後 preset 換了
+            # 才跟著換，不會被今天抄下來的網址綁住。
+            stored_url = "" if base_url == _preset_row(pid)[2] else base_url
+            api["set_llm_base_url"](pid, stored_url)
+        except ValueError as exc:
+            self._show_ai_message(_scrub_secret(str(exc), key), "error")
+            return
+        except Exception as exc:  # noqa: BLE001 - I/O 失敗留在訊息列
+            self._show_ai_message(
+                "儲存失敗：" + _scrub_secret(str(exc), key), "error")
+            return
+
+        if pid == "deepseek":  # 舊的模型快取只屬於 DeepSeek 客戶端
+            _reset_model_cache()
+        # 輸入框清空並重新上鎖，避免明文金鑰留在畫面上。
+        self.ai_key_var.set("")
+        self.ai_show_var.set(False)
+        try:
+            self.ai_key_entry.configure(show="•")
+        except tk.TclError:
+            pass
+        self._ai_drafts[pid] = {"api_key": "", "model": model,
+                                "base_url": base_url}
+        self._refresh_ai_status()
+        self._show_ai_message(f"已儲存 · 目前使用：{_preset_row(pid)[1]}", "ok")
+        log.info("已儲存 LLM 設定（provider=%s, model=%s）",
+                 pid, model or "（預設）")
+        self._notify_saved()
+
+    def _on_ai_clear_key(self) -> None:
+        """只清這一家已儲存的金鑰，不動其他家與供應商選擇。"""
+        api = _load_llm_api()
+        if api is None or self._ai_busy:
+            return
+        pid = self._current_pid()
+        if not pid:
+            self._show_ai_message("請先選擇供應商", "error")
+            return
+        label = _preset_row(pid)[1]
+        if not messagebox.askyesno(
+            "清除金鑰",
+            f"確定要清除 {label} 已儲存的金鑰嗎？\n"
+            "清除後若沒有環境變數的備援金鑰，該供應商將無法使用。",
+            parent=self,
+        ):
+            return
+        try:
+            api["clear_llm_api_key"](pid)
+        except Exception as exc:  # noqa: BLE001
+            self._show_ai_message(
+                "清除失敗：" + _scrub_secret(str(exc), None), "error")
+            return
+
+        self.ai_key_var.set("")
+        self._ai_drafts.pop(pid, None)
+        self._refresh_ai_status()
+        self._show_ai_message(f"已清除 {label} 的使用者設定金鑰", "ok")
+        log.info("已清除 LLM 金鑰（provider=%s）", pid)
 
     # ---- Alpaca 憑證 --------------------------------------------------
     def _refresh_alpaca(self) -> None:
@@ -1167,7 +1914,12 @@ class SettingsDialog(tk.Toplevel):
     def _place_over_parent(self) -> None:
         self.update_idletasks()
         width = DIALOG_WIDTH
-        height = max(DIALOG_MIN_HEIGHT, self.winfo_reqheight())
+        # 高度跟內容走，但不出工作區：超過就靠捲軸捲，底部按鈕不會被工作列
+        # 蓋掉（原本用 winfo_reqheight() 會撐到 790px 以上）。
+        desired = self._outer.winfo_reqheight()
+        room = (_usable_screen_height() or self.winfo_screenheight()) - SCREEN_MARGIN
+        height = max(DIALOG_MIN_HEIGHT, min(desired, room))
+        self._sync_scrollbar()
         parent = self._parent
         x = y = None
         try:
@@ -1181,6 +1933,9 @@ class SettingsDialog(tk.Toplevel):
         if x is None or y is None:
             x = max(0, (self.winfo_screenwidth() - width) // 2)
             y = max(0, (self.winfo_screenheight() - height) // 2)
+        # 置中到父視窗可能把對話框推出工作區，往下夾回來。
+        y = max(0, min(y, max(0, (_usable_screen_height()
+                                  or self.winfo_screenheight()) - height)))
         self.geometry(f"{width}x{height}+{x}+{y}")
 
     def _grab(self) -> None:
