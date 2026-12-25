@@ -169,6 +169,20 @@ class RepositoryGuardTests(unittest.TestCase):
             self.assertTrue(copy.exists())
 
 
+class ServiceEntryPointTests(unittest.TestCase):
+    """The GUI backtest service must be allowed to open the production file.
+
+    Regression 2026-12-10: ``run_strategy`` built its repository without
+    ``allow_production=True``, so every 「執行回測」 died in ``connect`` with
+    ``ProductionDatabaseError`` even though backfilling the same file worked.
+    """
+
+    def test_default_factory_opens_production_for_writing(self) -> None:
+        from fa.application import backtesting as service
+
+        self.assertEqual(service.count_runs(PRODUCTION), 0)
+
+
 class ScriptGuardTests(unittest.TestCase):
     """Every writer must refuse production without ``--allow-production``."""
 

@@ -84,12 +84,26 @@ def _database_path(value: Path | str | None) -> Path:
     return Path(value) if value is not None else DEFAULT_DATABASE
 
 
+def _open_repository(path: Path) -> Repository:
+    """Open a service-level repository, production database included.
+
+    Every GUI entry point of this service targets
+    ``data/database/fund_analyzer.db`` explicitly (see
+    ``fa.gui.app._make_backtest_window``).  The 2026-11-29 production-db guard
+    hardened *scripts and probes*, not the application's own write path: the
+    other services (strategies, experiments, validation, data management)
+    already pass ``allow_production=True``.  Tests and callers that want a copy
+    still inject their own ``repository_factory``.
+    """
+    return Repository(path, allow_production=True)
+
+
 def preflight_momentum(
     spec: StrategySpec,
     repository_path: str | Path | None = None,
     *,
     now: datetime | None = None,
-    repository_factory: Callable[..., Repository] = Repository,
+    repository_factory: Callable[..., Repository] = _open_repository,
 ) -> MomentumPreflight:
     """Inspect warm-up history for every instrument **without** running a backtest.
 
@@ -249,7 +263,7 @@ def run_strategy(
     force: bool = False,
     now: datetime | None = None,
     strategy_version_id: str | None = None,
-    repository_factory: Callable[[Path], Repository] = Repository,
+    repository_factory: Callable[[Path], Repository] = _open_repository,
     runner: Callable[..., tuple[BacktestRun, bool]] = run_backtest,
 ) -> BacktestRunResult:
     """Run one strategy through a short-lived repository.
@@ -281,7 +295,7 @@ def load_run(
     repository_path: Path | str | None = None,
     *,
     read_only: bool = False,
-    repository_factory: Callable[[Path], Repository] = Repository,
+    repository_factory: Callable[[Path], Repository] = _open_repository,
 ) -> BacktestRun:
     """Read a persisted run; ``LookupError`` when the id is unknown.
 
@@ -308,7 +322,7 @@ def load_run(
 def count_runs(
     repository_path: Path | str | None = None,
     *,
-    repository_factory: Callable[[Path], Repository] = Repository,
+    repository_factory: Callable[[Path], Repository] = _open_repository,
 ) -> int:
     repository = repository_factory(_database_path(repository_path))
     try:
