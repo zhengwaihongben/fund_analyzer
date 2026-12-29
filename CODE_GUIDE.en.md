@@ -107,7 +107,7 @@ Windows shortcut / command line
 | `data/` | Main SQLite database, cache, backups |
 | `config/` | Holds **backtest example configs only** (`config/backtests/*.json`); the real defaults live in `fa/config/` |
 | `scripts/` | One-off maintenance/probe scripts |
-| `README.md` / `README_SIMPLE.md` | Features and the user manual (more about "how to use" than this document) |
+| `README.md` / `README_DETAILED.md` | Short overview and full reference (more about "how to use" than this document) |
 | `CONTRIBUTING.md` | Development conventions (comment language, AGPL header, how to run tests) |
 
 ### 4.2 `fa/` subpackages

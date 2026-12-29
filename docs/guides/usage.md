@@ -1,8 +1,9 @@
 # Usage
 
 How to run Fund Analyzer from the GUI or the command line. Installation and the
-analysis reference live in the [README](../../README.md); backtest commands are in
-the README section [Strategy backtesting](../../README.md#strategy-backtesting).
+analysis reference live in the [full reference](../../README_DETAILED.md); backtest
+commands are in the README section
+[Strategy backtesting](../../README_DETAILED.md#strategy-backtesting).
 
 本檔是操作入口：GUI 快速開始、CLI 摘要與其他功能（研究包、多組比較、實證迴圈）。
 專題說明已拆成獨立 guide：
@@ -29,7 +30,7 @@ python fund_analyzer_gui.py
    **「盘后监控」** for the session-aware post-market monitor,
    **「QDII 淨值估算」** for the handover estimate, or double-click any result file.
 
-The other tabs are described in [GUI overview](../../README.md#gui-overview).
+The other tabs are described in [GUI overview](../../README_DETAILED.md#gui-overview).
 
 ### 結束日期
 
@@ -71,7 +72,7 @@ The other tabs are described in [GUI overview](../../README.md#gui-overview).
 路徑與解譯器由 `trend_label_workspace`、`trend_label_python` 決定，優先序是
 「GUI 設定對話框（`設定` → 趨勢標注）> 環境變數 `FA_TREND_LABEL_WORKSPACE`、
 `FA_TREND_LABEL_PYTHON` > 內建預設值（預設見
-[README 的環境變數表](../../README.md#environment-variables)）」。設定對話框的
+[README 的環境變數表](../../README_DETAILED.md#environment-variables)）」。設定對話框的
 兩個欄位留空即回復預設值，填了會存在使用者設定檔，下一輪標注立刻生效。路徑
 不存在時視窗會顯示可讀提示，不會崩潰。標注用 Python 需要 numpy／scipy／
 matplotlib。
@@ -95,7 +96,7 @@ matplotlib。
 - 命令列 `python scripts/set_api_key.py --set` 只設定 DeepSeek。
 
 六家的預設模型、端點與完整回退規則見
-[README 的 AI 供應商一節](../../README.md#ai-provider-llm-and-api-keys)。
+[README 的 AI 供應商一節](../../README_DETAILED.md#ai-provider-llm-and-api-keys)。
 
 ## Command line
 
@@ -151,7 +152,7 @@ python fund_analyzer.py batch-nav --codes 000369 --force
 - 有任一檔失敗時結束碼為 1；`--codes` 沒有可用代碼時結束碼為 2。
 
 Strategy backtests, stored-report rendering and data maintenance have their own
-scripts — see [Strategy backtesting](../../README.md#strategy-backtesting).
+scripts — see [Strategy backtesting](../../README_DETAILED.md#strategy-backtesting).
 
 Read-only tools open the database with SQLite `mode=ro` and never checkpoint it.
 A copy that keeps a non-empty `-wal` but drops `-shm` is refused rather than

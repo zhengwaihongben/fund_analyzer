@@ -662,7 +662,7 @@ AMGN,US,USD
 
 ## 15. 相關文件
 
-- `README.md`：專案總覽與安裝
+- `README_DETAILED.md`：專案總覽與安裝
 - `docs/guides/usage.md`：一般使用說明
 - `docs/guides/troubleshooting.md`：常見問題
 - `docs/technical_specification/V2/10_v232_backtest_engine.md`：回測引擎規格

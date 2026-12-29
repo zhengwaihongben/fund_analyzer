@@ -4,8 +4,10 @@
 
 所有連結皆為相對於本檔（`docs/guides/document_index.md`）的路徑。
 
-若只想先看一份文件：操作看 [usage.md](usage.md)，專案總覽看
-[README.md](../../README.md)，回測看 [BACKTEST_GUIDE.md](../../BACKTEST_GUIDE.md)，
+若只想先看一份文件：操作看 [usage.md](usage.md)，簡短總覽看
+[README.md](../../README.md)，完整參考看
+[README_DETAILED.md](../../README_DETAILED.md)，回測看
+[BACKTEST_GUIDE.md](../../BACKTEST_GUIDE.md)，
 專案現況與交接看
 [fund_analyzer_project_overview.md](../development/fund_analyzer_project_overview.md)。
 
@@ -30,8 +32,8 @@
 
 | 文件 | 內容 |
 |---|---|
-| [../../README.md](../../README.md) | 專案總覽、安裝、架構、功能導覽、文件總表 |
-| [../../README_SIMPLE.md](../../README_SIMPLE.md) | 英文短版概觀（給第一次接觸的人，約 5 分鐘） |
+| [../../README.md](../../README.md) / [../../README.zh-TW.md](../../README.zh-TW.md) | 五個模組的簡短概覽（英文／繁體中文） |
+| [../../README_DETAILED.md](../../README_DETAILED.md) / [../../README_DETAILED.zh-TW.md](../../README_DETAILED.zh-TW.md) | 完整參考：架構、各模組、設定與實作（英文／繁體中文） |
 | [../../BACKTEST_GUIDE.md](../../BACKTEST_GUIDE.md) | 回測引擎、參數、資料覆蓋、補齊流程與已知限制 |
 
 ## 技術規格（`../technical_specification/V2/`）

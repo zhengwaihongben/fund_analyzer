@@ -107,7 +107,7 @@ Windows 快捷方式 / 命令列
 | `data/` | SQLite 主庫、快取、備份 |
 | `config/` | 只放**回測範例設定**（`config/backtests/*.json`），真正的預設在 `fa/config/` |
 | `scripts/` | 一次性維運/探針腳本 |
-| `README.md` / `README_SIMPLE.md` | 功能與操作手冊（比本文件更偏「怎麼用」） |
+| `README.md` / `README_DETAILED.md` | 簡短概覽與完整功能參考（比本文件更偏「怎麼用」） |
 | `CONTRIBUTING.md` | 開發約定（註解語言、AGPL 標頭、測試方式） |
 
 ### 4.2 `fa/` 子套件

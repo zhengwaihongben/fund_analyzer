@@ -1,1336 +1,234 @@
 <div align="right">
-  <strong>English</strong> · <a href="README.zh-TW.md">繁體中文</a>
+  <strong>English</strong> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README_DETAILED.md">Full reference</a>
 </div>
 
-# Fund Analyzer
+# Fund Analyzer — a short overview
 
-A desktop research tool for Chinese public funds (公募基金): fund and holdings
-analysis, QDII NAV estimation with accuracy evaluation, a multi-market
-post-market monitor, point-in-time strategy backtesting, and a persistent
-report/history catalogue — all on one local SQLite database.
+A local desktop tool for Chinese public funds (公募基金). It reads data from
+public sources into one SQLite database, then answers questions about a fund,
+estimates a QDII fund's missing NAV, monitors overseas holdings around the clock,
+and backtests a rule-based strategy on point-in-time data. Optionally, it can
+also collect recent sector news and explain recent NAV moves with AI.
 
-**Status:**
+Everything runs on your machine; there is no server and no account. It talks to
+public market-data and news sources, and — only when you press the news or event
+review button after entering your own key — to the AI provider you configured.
+DeepSeek is the default; GLM, Kimi, Qwen, OpenAI and Gemini are also supported.
 
-- **v2.4.0 (tag, accepted 2026-11-21)** — the V2.0–V2.4 plan is complete and
-  accepted; the release record is in
-  [`docs/development/release_manifest_v2.4.0.md`](docs/development/release_manifest_v2.4.0.md).
-- **Stage F and G (post-v2.4.0, delivered 2026-11-27/28, tagged `g-stage-20261129`)** — F1 momentum
-  warm-up and guard, F2 rebalance/order events, F3 data-quality summary, F4
-  parameter help and pre-run check, F5 performance analysis, F6 strategy
-  management, F7 run comparison, plus automatic and gap-driven data backfill.
-  Each batch has its own evidence file under
-  [`docs/development/v24_evidence/`](docs/development/v24_evidence/) (`F1-*.md`
-  … `F7.md`). F6 added `MIGRATION_007` and G4 added `MIGRATION_011`; the
-  database has since moved to schema 12 (see the last bullet).
-- **Stage G batches (G0–G6, accepted 2026-11-28)** — G0 baseline and document
-  freeze, G1 data management, G2 strategy versions and runtime snapshots, G3 the
-  experiment framework, G4 walk-forward validation and significance, G5 research
-  visualisation and reports, G6 research bundles and read-only hardening. The
-  batch status table is in
-  [`docs/technical_specification/G/README.md`](docs/technical_specification/G/README.md),
-  the evidence is in [`docs/development/g_evidence/`](docs/development/g_evidence/),
-  and the single release record is
-  [`docs/development/release_manifest_gstage.md`](docs/development/release_manifest_gstage.md).
-  All G0–G6 batches are accepted; 1,959 tests pass (`OK`, G6 record).
-- **QDII-D1…D5 and Monitor-M1…M6 (accepted 2026-11-30, tagged
-  `qdii-monitor-20261130-closeout`)** — the QDII data-quality and extended-hours
-  monitor upgrade. QDII: same-quarter holdings revisions with real disclosure
-  dates, data-quality checks, a quality policy, accuracy evaluation against the
-  published NAV, and an asset-class policy. Monitor: market data, FX
-  contribution, a read-only GUI, snapshot persistence with historical
-  evaluation, and eight market profiles. The working database is at **schema 12**
-  (`MIGRATION_012`); the full suite is **165 modules / 2,740 tests, 0 failures,
-  0 errors, 1 skipped**. Per-batch notes are in
-  [`docs/development/qdii_d1_holdings.md`](docs/development/qdii_d1_holdings.md)
-  … [`docs/development/monitor_m6_multi_market.md`](docs/development/monitor_m6_multi_market.md),
-  and the end-to-end acceptance matrix is
-  [`docs/development/qdii_monitor_e2e_acceptance.md`](docs/development/qdii_monitor_e2e_acceptance.md).
-- **Phase H (data freshness, delivered 2026-12-02)** — H1–H6 add a freshness
-  state machine and policy table, a refresh coordinator, the estimation-time
-  refresh gate, the append-only refresh store (`schema 13`), provider contracts
-  with a fallback chain and refresh summaries, and a read-only freshness report
-  (CLI + the 資料管理 window's fifth tab). Phase H delivered the code at **schema
-  13** (`MIGRATION_013`); the production database is now at **schema 14** after
-  the sector-news batch below. The full suite at delivery was
-  **180 modules / 2,979 tests, 0 failures, 0 errors, 1 skipped**; per-batch notes
-  are in [`docs/development/data_freshness.md`](docs/development/data_freshness.md).
-- **Sector news report (delivered 2026-12-03)** — an optional, button-triggered
-  report that maps disclosed holdings to sectors, searches recent sector news
-  through the configured AI provider key and summarises it with source links; see
-  [Sector news report](#sector-news-report). Adds `fa/data/sectors.py`,
-  `fa/data/news.py`, `fa/data/deepseek.py`, `fa/analysis/news_report.py`,
-  `fa/viz/news.py`, the user-scoped key store `fa/config/user_config.py` (key in
-  `%APPDATA%\FundAnalyzer\config.json`, never in the repository), a `設定` dialog
-  and `MIGRATION_014`.
+## What it does
 
-## Introduction
+### 1. Fund analysis
+- NAV history with interactive charts, zoom and a benchmark comparison.
+- Latest disclosed quarter: top-10 holdings, weights and the undisclosed share.
+- Technical indicators (SMA / BOLL / RSI / MACD, plus NAV-based proxies).
+- Risk metrics: annualised return and volatility, Sharpe, Sortino, Calmar,
+  information ratio, tracking error, max drawdown, AUM.
+- One combined HTML report per fund.
+- Optional `--start-date` / `--end-date` tracking window (a later end date is
+  clamped to the last available day), and a `batch-nav` subcommand that downloads
+  NAV only — no charts or reports — for several funds at once.
 
-Fund Analyzer started as a NAV-and-holdings viewer for funds bought through
-Alipay, and grew into a small quant workbench. It now covers four things:
+### 2. QDII NAV estimation
+QDII funds publish their NAV with a one-day lag. The estimator fills that gap
+from the portfolio that is already public, the overseas closes and the FX move.
+- Every estimate reports **coverage**: a 46 %-covered estimate is labelled
+  `partial`, never `estimated`, and the uncovered weight is printed.
+- Per-holding contributions and a local / FX attribution, so you can see what
+  actually moved the number.
+- A data-quality grade and a long list of reason codes (stale price, missing FX,
+  unsupported asset class, look-ahead risk, …).
+- The official NAV is never overwritten; each run stores a replayable input
+  snapshot so it can be re-scored later.
+- **No estimate before the close** — if the target overseas trading day has not
+  passed its 16:00 ET close, the estimate returns `awaiting-close` and says so
+  (「延後估算（目標交易日尚未收盤）」) instead of printing a number; overnight
+  and post-market prices are never treated as that close.
+- **Accuracy evaluation** scores stored estimates against the published NAV
+  (MAE / RMSE / bias / MAPE / P50–P95, coverage buckets, grouping) and refuses to
+  claim predictive power on fewer than 20 samples.
+- **Asset-class policy** decides which return model applies to each holding
+  (equity, equity ETF, ETF, bond ETF, cash, money market, bond, other fund,
+  derivative) and reports the reason when none does; unsupported classes stay
+  visible as uncovered weight.
 
-1. **Fund analysis** — NAV trends, latest-quarter holdings, technical and
-   risk indicators, benchmark-relative performance, interactive HTML charts.
-2. **QDII NAV estimation** — fills the T+1 disclosure gap of funds that invest
-   overseas, using the portfolio that was already public, the overseas closes
-   and the FX move, with coverage, per-holding attribution and data quality.
-3. **Point-in-time strategy backtesting** — a rule-based portfolio backtest over
-   stored prices, with transaction costs, a benchmark curve, persisted runs and
-   a content fingerprint that identifies "same inputs" exactly.
-4. **Reports and history** — every estimate and backtest is stored once and can
-   be browsed, rendered to Markdown and exported without re-running anything.
+### 3. QDII post-market monitor
+While overseas markets are open, the monitor watches the fund's disclosed
+holdings and shows what the fund is doing before the Chinese NAV is published.
+- Pre- and post-market quotes across **US / HK / JP** markets.
+- Coverage ratio, weighted contribution and per-holding status, so a low-coverage
+  number is never presented as a whole-fund estimate.
+- Freshness judged per session state (including `OVERNIGHT` and the maintenance
+  `PAUSE`), FX contribution, and per-market thresholds.
+- **Nasdaq 23/5** — since 2026-12-06 21:00 ET the US leg has five sessions:
+  overnight 21:00–04:00, pre-market, regular, post-market, and the 20:00–21:00
+  maintenance pause. A fill in 21:00–24:00 ET belongs to the **next** trading
+  day, yet the NAV anchor stays the 16:00 ET closing price — overnight trades
+  never move it.
+- **Overnight quotes are honestly missing** — the default quote source has no
+  21:00–04:00 bars, so the monitor says 「行情來源不提供隔夜資料」 instead of
+  inventing a price. An optional free Alpaca key (BOATS feed, about 15 minutes
+  delayed) can fill the gap; set it in 設定 or via `FA_ALPACA_KEY_ID` /
+  `FA_ALPACA_SECRET`.
+- **Recorded, never scored** — overnight and maintenance-pause snapshots are
+  still stored for audit but excluded from scoring by an explicit eligibility
+  list. The monitor window now has 17 columns (settlement price and basis
+  added; both `--` until the close is final).
+- Snapshots are stored in a separate cache database and can later be scored
+  against the published NAV, so you can check whether the monitor was right.
+- Eight market profiles are defined; a venue whose holiday calendar cannot be
+  verified is reported as `blocked` / `UNKNOWN` instead of guessing.
 
-Results are interactive HTML charts for the analysis, and Markdown reports for
-stored estimates/backtests (opened by the report centre or exported to
-`output/reports/`).
+### 4. Strategy backtesting
+- A `StrategySpec` (JSON or the GUI form): universe, weighting, rebalance rules,
+  costs, benchmark, capital.
+- Decisions only see prices and FX that were **already published** at that
+  instant; revisions are versioned and never silently overwrite history.
+- Stored runs, performance analysis, rolling windows, run comparison and
+  Markdown reports.
+- Saved strategy versions, parameter experiments, walk-forward validation,
+  research reports and verifiable research bundles.
+- Data coverage and gap repair: 資料管理 shows coverage and gaps and updates
+  prices/FX; 「補齊資料並重新檢查」 (before a run) or 「補齊本次缺口」 (after a
+  run, only assets below 95 % coverage) never starts a backtest by itself.
 
-The original motivation was concrete: funds bought through Alipay show very
-little, and QDII funds (which invest in overseas markets) publish their NAV with
-a one-day lag. The estimator and the backtester both exist to make decisions
-with the data that was *actually available* at the time.
+### 5. LLM sector news (optional, needs your own AI provider key)
+Press `收集板塊新聞` and the fund's disclosed holdings are mapped to sectors,
+then each sector is searched on three tracks — policy / regulation (official
+sites only), technology / product, and one company anchor — plus a separate
+market-wide macro block. Items are tagged 政策 / 技術 / 供應鏈 / 公司動態 and a
+short Traditional-Chinese summary with source links is written next to the fund
+report, together with a 本期主題分布 chart and a 引用與數字檢查 card.
+- **Sector mapping first, model only as a fallback**: `yfinance` / AKShare
+  classification is used when available, and the report prints a **coverage
+  ratio** (e.g. 72.8 %) plus the tickers that could not be mapped, instead of
+  hiding them.
+- **News, not numbers**: the model is told never to invent a figure; anything not
+  in the supplied search results is reported as 資料未提供. Undated items are
+  pushed to the end and at most two are kept. Company items are capped at two per
+  sector so the summary does not turn into a price recap.
+- **Enforced, not just requested**: any Markdown link whose URL was not actually
+  retrieved is stripped from the summary before it is saved (and the citation
+  list is rebuilt from the cleaned text), and figures that do not appear in any
+  retrieved snippet are surfaced in the 引用與數字檢查 card for manual review.
+- **Auditable prompts**: the generated HTML shows the exact prompt sent for every
+  model call, collapsed by default.
+- **Opt-in and isolated**: it only runs when you press the button, a failure never
+  touches the fund report, and the output is embedded into the 綜合報告 once
+  `output/<code>/<code>_news_report.html` exists.
+- **Any supported provider** — DeepSeek is the default; GLM, Kimi, Qwen, OpenAI
+  and Gemini are selectable in 設定. Keys are stored per provider outside the
+  repository.
+- Cost is roughly 5–9k tokens on `deepseek-flash` (a few US cents) per report, and
+  identical sector queries are cached for the chosen window.
 
-## Key features
+**Event review (大事回顧)** is the other optional AI feature, also on the main
+button row. It scans the stored daily NAV for sharp moves: returns are z-scored
+against a trailing 30-session volatility (`|z| ≥ 2.2`), a three-day cumulative
+test catches slow slides, and consecutive moves in the same direction are merged
+into one episode while an opposite move starts a new one. Only events that ended
+within the last 365 days are searched with month-anchored queries and attributed
+from dated news inside the event window; every bullet must cite a retrieved
+article, and an event whose news window holds nothing usable is shown as
+`no_evidence` (新聞視窗內未找到明確報導) instead of a guess. Output:
+`output/<code>/<code>_event_review.html` and the matching JSON; search and
+attribution results are cached, so re-running only pays for new events.
 
-### Fund analysis
-- **NAV trend** — full historical unit NAV with interactive zoom.
-- **Latest-quarter holdings** — donut chart of the latest disclosed quarter: top
-  10 weights plus one `其他（未披露）` slice; no historical quarter series is kept.
-- **Technical indicators** — SMA / BOLL / RSI / MACD, plus NAV-based KDJ,
-  volatility and directional-strength **proxies** in one chart.
-- **Risk metrics** — annualised return & volatility, Sharpe, Sortino, Calmar,
-  Information Ratio, tracking error, max drawdown, AUM.
-- **Cumulative excess return** — fund versus a chosen benchmark, aligned on
-  common trading days.
-- **Post-market monitor** — pre/post-market prices of the latest top-10
-  holdings across US / HK / JP markets, with an explicit coverage ratio, each
-  holding's contribution, and a snapshot store that can be scored against the
-  published NAV later.
-- **Nasdaq 23/5 sessions** — the US leg follows the five-session calendar
-  (overnight 21:00–04:00, pre-market, regular, post-market and the 20:00–21:00
-  maintenance pause). A session the quote source cannot serve is reported as a
-  named capability gap (`OVERNIGHT`) instead of an empty quote, and overnight
-  trades never change the 16:00 ET closing price the NAV is built on.
-- **Multi-market benchmarks** — US / CN / HK indices with auto-detection.
-- **Fast, dependency-light fetching** — NAV from the `pingzhongdata` blob (one
-  request), AKShare only as fallback; holdings from the fund home page first,
-  then archive API with retry/backoff, then SQLite, then a stale disk snapshot.
-- **Unified logging** — console + rotating file, a GUI log pane fed by a queue,
-  `crash.log` for Python exceptions and `fatal.log` for native aborts.
-- **Sector news report (optional)** — maps the latest disclosed holdings to
-  sectors and searches **three tracks per sector**: policy / regulation (limited
-  to official sites for the holdings' market), technology / product, and a single
-  company anchor. Retrieved items are classified into 政策 / 技術 / 供應鏈 /
-  公司動態 by source domain and title keywords, company items are capped at two
-  per sector so the report cannot collapse into price chatter, and a separate
-  macro block covers market-wide policy. The result is written to
-  `output/<code>/<code>_news_report.html` (embedded into the 綜合報告 when the
-  file exists) with a 本期主題分布 block and a 引用與數字檢查 card.
-- **Anti-hallucination is enforced in code, not just in the prompt** — every URL
-  must come from the retrieved items: Markdown links outside that allow-list are
-  stripped from the model output before saving, and the citation list is rebuilt
-  from the cleaned text. Numbers that do not appear in any retrieved snippet are
-  listed for review instead of being trusted. Needs your own AI provider key
-  (DeepSeek by default); it only runs when you press `收集板塊新聞`.
+## The interface
 
-### QDII NAV estimation (V2)
-- **One-day estimate** of the missing latest NAV from a point-in-time portfolio.
-- **Coverage and uncovered weight are always reported** — a 46 %-covered
-  estimate is labelled `partial`, never `estimated`.
-- **Shapley local/FX attribution**, per-holding returns and status, data-quality
-  grade, model version and `run_id`.
-- **Never overwrites the official NAV** — the estimate is a separate record with
-  a replayable input snapshot, later scored against the published NAV (MAE /
-  RMSE / bias).
-- **Accuracy evaluation** — `python -m fa.cli --qdii-evaluation` scores stored
-  estimates against the official NAV: sample count, MAE / RMSE / bias / max
-  error / MAPE / P50–P95, coverage buckets, grouping by fund, quarter, session
-  and time bucket, and a Markdown report plus a sample CSV. A predictive claim
-  needs at least 20 samples; below that the report says so instead of claiming
-  accuracy.
-- **Asset-class policy** — every holding is classified (equity, ETF, bond ETF,
-  cash, money market, individual bond, other fund, derivative) and the policy
-  decides which return calculator applies and which reason code is reported
-  when none does. Deferred weights stay visible and are never redistributed.
+A Tkinter desktop window with four areas — 基金分析, QDII 估算, 策略回測,
+報告與歷史 — plus child windows for the strategy manager, run comparison, the
+post-market monitor, a read-only evaluation view and the five-tab 資料管理 window
+(coverage, gaps, update, history and 新鮮度). The same work is available
+from the CLI when you prefer scripts.
 
-### Strategy backtesting (V2.3.2)
-- **`StrategySpec`** — universe, equal / fixed / momentum weighting, rebalance
-  frequency and anchor, drift threshold, initial capital, benchmark, cost model.
-- **Point-in-time data access** — decisions only see prices/FX published by the
-  decision instant; revised prices are reconstructed per date.
-- **Execution model** — decide at the session close + 30 min, fill at the next
-  session's close, sell before buy, cash never goes negative.
-- **Transaction costs** — commission (with a minimum), adverse slippage, FX
-  spread on non-CNY legs; rounded once at 2 dp (money) / 6 dp (quantity).
-- **Benchmark curve** and **metrics** — CAGR, volatility, Sharpe, Sortino,
-  Calmar, turnover, hit rate, exposure, cost drag, max drawdown.
-- **Persisted runs** — run id, data fingerprint, trades, equity curve, anomalies
-  and metrics in SQLite; identical inputs reuse the stored run (`created=False`),
-  `force` creates a new one.
+The button row holds `收集板塊新聞` (build a sector news report) and `大事回顧`
+(scan the NAV history for sharp moves and explain them) next to `設定` (enter or
+clear the API key for the selected AI provider, configure the optional Alpaca
+overnight quotes, and change other settings). The news and event buttons need
+nothing from the analysis. Nothing in the analysis flow depends on these buttons.
 
-### Backtesting after v2.4.0 (Stage F)
-- **F1 — momentum warm-up and guard.** A momentum window is read inside that
-  market's own calendar; the run is refused at the first decision session when no
-  instrument has enough PIT history (`動能歷史不足，回測未執行`), and when history
-  runs out later the engine holds the last weights instead of inventing signals.
-  A pre-run 「資料預檢」 reports, per instrument, the required and visible
-  observation counts.
-- **F2 — rebalance and order events.** Every evaluated rebalance day and every
-  attempted order is persisted with its reason (`executed`, `skipped_below_drift`,
-  `skipped_missing_fx`, `reduced_by_cash`, …), so a flat curve can be explained
-  without re-running anything.
-- **F3 — data-quality summary.** Per-run grade (`good` / `warning` / `poor` /
-  `invalid`), score, per-asset price/FX/momentum coverage, excluded assets, stale
-  valuations and data-skipped order counts, in the report and the GUI.
-- **F4 — parameter help and pre-run check.** Labels carry the engine's units with
-  live conversions (ratio ↔ %, ratio ↔ bps), the anchor is validated per
-  rebalance frequency, warnings require confirmation, and a read-only
-  「執行前檢查」 tab lists errors, facts and warnings before anything runs.
-- **F5 — performance analysis.** Summary, benchmark comparison (beta,
-  correlation, tracking error, information ratio, up/down capture), exposure,
-  top-five drawdown episodes and 20/60-session rolling windows, all derived from
-  the stored run.
-- **F6 — strategy management.** Save the current form as a named strategy, load
-  it back (default or explicit cost model preserved), duplicate, delete, and
-  compare two definitions field by field. Deleting a strategy never deletes runs.
-- **F7 — run comparison.** Compare two stored runs side by side: metrics with
-  `right − left` differences, equity normalised to 100, quality, warnings for a
-  different base currency or benchmark, and a Markdown export.
-- **Data backfill.** 「補齊資料並重新檢查」 (before a run) downloads the whole
-  spec's window; 「補齊本次缺口」 (after a run) plans only the assets whose
-  coverage in that run is below 95 %, so a good dataset is not re-downloaded.
-  Neither button ever runs the backtest automatically.
+## Data freshness
 
-### Data freshness (Phase H)
-- **Seven states, one policy table** — `fresh` / `delayed` / `stale` / `missing` /
-  `unavailable` / `blocked` / `not_expected`, decided from the publication
-  instant (`expected_available_at`) rather than from the wall clock alone; the
-  40-entry policy table covers five data types across eight markets.
-- **Refresh, don't guess** — the estimation path reads stored data, asks the gate
-  what to refresh, downloads once per `(data_type, market, session)`, re-reads
-  and withholds a ticker whose refresh failed instead of valuing it on stale
-  data. Data is only ever appended through the price/FX pipelines.
-- **23/5 trade dates** — for US series the trading day of a bar comes from
-  `trade_date_for()`, so a 21:00–24:00 ET print belongs to the **next** trading
-  day. While that day has not passed its 16:00 ET close the gate reports it as
-  not yet published instead of treating the running session as fresh data, and
-  a closed market whose data is one session behind now reports
-  `stale:missed-update` rather than `not_expected`.
-- **Append-only refresh store** — `refresh_items`, `provider_health` and
-  `freshness_policy_versions` (schema 13) record what was fetched, from which
-  provider, and whether a fallback was used; update/delete are blocked by
-  triggers.
-- **Provider contract and fallback** — `provider_protocol` / `provider_adapters`
-  / `provider_chain` define the 15-field response, validate freshness, basis and
-  availability, fall back to the next compatible provider, and project the result
-  back to the legacy fetchers; `refresh_summary` turns outcomes into one run.
-- **Read-only report** — `--freshness-report [--freshness-output DIR]` renders
-  assets, markets, refresh history and provider health; the GUI's 資料管理 window
-  has a fifth tab 新鮮度 with the same rows plus a health panel. Neither path
-  writes.
+Every price, FX rate and NAV has a publication instant, so the tool can say
+whether what it holds is fresh, delayed, stale or simply not expected yet.
+- Seven states (`fresh` / `delayed` / `stale` / `missing` / `unavailable` /
+  `blocked` / `not_expected`) decided from the expected publication time, with a
+  policy table for five data types across eight markets.
+- Before an estimate, the refresh gate decides what to download, downloads each
+  market once, re-reads and withholds a holding whose refresh failed instead of
+  valuing it on stale data; data is only ever appended.
+- The append-only refresh store records every item, the provider used and any
+  fallback (schema 14, which also adds the sector-mapping and news tables).
+- `python fund_analyzer.py <fund> --freshness-report` prints a read-only report;
+  the 資料管理 window's fifth tab shows the same rows plus provider health.
 
-### Data infrastructure
-- **Multi-market** — US / CN / HK / JP trading calendars (rule-based, with
-  hand-maintained 2023–2026 holidays), DST-aware session closes. The monitor
-  adds eight market profiles (US, HK, JP, LSE, SIX, XETRA, EPA, AMS), each with
-  its own calendar, timezone, session and currency; a venue whose calendar
-  cannot be verified is reported as `blocked` / `UNKNOWN` rather than guessed.
-- **Multi-asset** — equity, equity ETF, ETF, bond ETF, cash and FX return
-  calculators, selected by the asset-class policy.
-- **Point-in-time prices and FX** — `available_at` publication instants,
-  `availability_source`, revision ledger and `prices_as_of()` / `fx_as_of()`
-  queries.
-- **Pipeline** — price and FX providers write through a pipeline that fills
-  availability metadata, keeps a 5-session / 12-day overlap and records
-  revisions instead of silently overwriting.
-- **SQLite** — 14 schema versions of additive migrations (`MIGRATION_001`–`014`,
-  `SCHEMA_VERSION = 14`; 004 backtest runs, 005 rebalance/order events, 006 data
-  quality, 007 strategies, 008 data update runs, 009 strategy versions, 010
-  research experiments, 011 validation studies, 012 holdings revisions and
-  asset mappings, 013 refresh items/provider health/policy versions plus two
-  `data_update_runs` columns, 014 sector mappings and the news search/report
-  tables), one repository for every table, WAL mode, migrations applied on
-  connect. **The production database was migrated to schema 14** in the
-  sector-news batch; the earlier rehearsed scripts
-  (`scripts/upgrade_production_to_schema12.py` documents the v11→v12 procedure)
-  remain the template for future upgrades.
-- **Production-database guard** — `fa/data/database/guard.py` refuses to open
-  the production database for writing unless the caller passes
-  `allow_production=True` explicitly; scripts need `--allow-production`. See
-  [`docs/development/database_safety.md`](docs/development/database_safety.md).
-
-### GUI (V2.4, extended in Stage F)
-- Four areas in the main window, a shared worker bridge and a window registry;
-  the 資料管理 child window adds a fifth tab, 新鮮度 (freshness report plus a
-  provider-health panel).
-- Long tasks (analysis, estimate, backtest, history query, export, backfill) run
-  off the Tk main thread and report back through a queue.
-- Formatting helpers keep numbers/dates consistent and never print `0` for a
-  missing value.
-- Startup is lazy: only the analysis tab is built, heavy imports load with the
-  window that needs them (median cold start 1.5 s on the reference machine).
-- Backtest window tabs: 摘要, 指標, 績效分析, 滾動績效, 執行設定（唯讀）,
-  成本來源, 權益曲線, 資產走勢, 交易明細, 異常, 調倉事件, 訂單明細, 資料品質,
-  資料預檢, 執行前檢查, 參數說明, 失敗原因.
-- Child windows: 策略管理 (list, detail, load/copy/delete) with a comparison
-  window, 報告與歷史 with a 回測比較 window, the QDII estimate window, the
-  post-market monitor window (17 columns, sortable, coverage warning, refresh
-  back-off; settlement and basis stay `--` until the close is final) and the
-  read-only evaluation window.
-
-## System architecture
-
-```
-                 Fund Analyzer (Tkinter GUI / CLI)
-                              |
-                 Application services  fa/application/
-     estimation.py  backtesting.py  reporting.py  strategies.py
-     data_backfill.py (pre-run and gap-driven backfill)
-                              |
-   +--------------+-----------+-----------+--------------+
-   |              |                       |              |
-fa/analysis/  fa/backtesting/        fa/reporting/   fa/pipeline.py
-valuation,    models, data_access,   backtest +      fund analysis
-returns,      engine, costs,         estimation      (NAV → charts)
-risk,         benchmark, metrics,    renderers,
-estimators    runner, warmup,        performance,
-              momentum_observations, run_comparison
-              quality
-   |              |                       |
-   +--------------+-----------+-----------+
-                              |
-                  Data layer  fa/data/
-      providers (prices, FX, holdings, NAV, AUM, benchmark)
-      pipelines (price, FX), asset classifier, storage
-                              |
-                    SQLite repository  fa/data/database/
-        prices, revisions, FX, holdings, NAV, estimates, backtests
-                              |
-                    output files + Markdown reports
-```
-
-Design rules kept throughout:
-
-- **The GUI never computes finance.** It formats values produced by the
-  application service and shows them.
-- **No wall clock in a backtest.** Decision/execution instants come from the
-  spec, the calendars and the configured lags.
-- **Nothing is renormalised away.** Uncovered weights, missing prices and
-  unsupported assets are reported, never replaced by 0.
-- **History is immutable.** Estimates and backtest runs are written once and
-  read back; a display path never writes to the database.
-
-## GUI overview
-
-`python fund_analyzer_gui.py` (or `launch.vbs` on Windows) opens one window with
-four areas:
-
-| Area | What it does |
-| :--- | :--- |
-| **基金分析** (Fund analysis) | Fund code, benchmark, risk-free rate, start date, end date, output directory; runs the analysis and lists the produced files. Buttons: 開始分析, 收集板塊新聞, 大事回顧, 盘后监控(实时预估), QDII 淨值估算, 打开综合报告, 打開輸出目錄, 設定. |
-| **QDII 估算** (QDII estimation) | Live estimation (through the application service, read-back persisted), stored estimation by `run_id`, and the history list with a fund filter. |
-| **策略回測** (Strategy backtest) | Opens the backtest window: a `StrategySpec`-shaped form with units and live conversions, a read-only runtime panel, 資料預檢, 執行前檢查 and 參數說明 tabs, and result tabs for summary, metrics, performance and rolling windows, cost source, equity curve/chart, trades, rebalance/order events, data quality, anomalies and failure reasons. |
-| **報告與歷史** (Reports & history) | Opens the history window: estimation and backtest lists, filters, a read-only preview and Markdown export, and 回測比較 (select exactly two runs) with a Markdown export of the comparison. |
-
-Behaviour worth knowing:
-
-- Both the analysis and the QDII window can be closed while work is running; the
-  close path waits at most 2 s and drops any later message instead of touching a
-  destroyed widget.
-- Child windows are registered; closing the main window closes them and stops
-  the polling timers.
-- The analysis button on the tab is the *handover* entry (shows the estimate that
-  the analysis just produced); the estimation tab's 「開啟即時估算」 is the live
-  entry that actually runs the estimator.
-
-## Installation
-
-### Requirements
-
-- Python 3.10 or newer
-- Internet connection (Eastmoney / 天天基金网 for NAV and holdings, Yahoo Finance
-  for prices, FX and pre/post-market quotes)
-- Packages from `requirements.txt`: `akshare`, `pandas`, `numpy`, `plotly`,
-  `requests`, `yfinance`. AKShare is pinned to the `1.18.x` line
-  (`>=1.18.88,<1.19.0`) because its archive interface changed behaviour between
-  minor releases; 1.18.88 (Python 3.10) and 1.18.97 (conda) were verified.
-- Windows / macOS / Linux
-- Optional: `pywebview` for the embedded combined report (otherwise the default
-  browser is used)
-
-### Install
+## Quick start
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/fund-analyzer.git
-cd fund-analyzer
-```
-
-**Windows** — double-click `install.bat` (creates a project-local `.venv`), or
-`install.bat` in a terminal. **macOS / Linux** — `chmod +x install.sh && ./install.sh`.
-
-Manual equivalent:
-
-```bash
-python -m venv .venv
-.venv\Scripts\activate        # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
+python fund_analyzer_gui.py          # GUI (or launch.vbs on Windows)
+python fund_analyzer.py 000369       # analysis from the CLI
 ```
 
-### Launcher
-
-`launch.vbs` starts the GUI without a console window. The interpreter is resolved
-in this order (no machine-specific path is hardcoded):
-
-1. `python_path.txt` (first non-empty line = full path to `python.exe`)
-2. `.venv\Scripts\python.exe`
-3. `venv\Scripts\python.exe`
-4. `%USERPROFILE%\anaconda3\envs\quant-finance\python.exe` (legacy fallback)
-
-Each launch appends its timestamp, the chosen interpreter and the process output
-to `launch_stdout.log`.
-
-## Usage
-
-Start the GUI with `python fund_analyzer_gui.py` (or `launch.vbs`); the CLI is
-`python fund_analyzer.py <fund_code> [options]`. A walkthrough of the four areas,
-the full CLI option table, the estimation-scoring flow and the read-only
-`--freshness-report [--freshness-output DIR]` report are in
-[`docs/guides/usage.md`](docs/guides/usage.md).
-
-```bash
-python fund_analyzer.py 017436 --start-date 2023-01-01 --end-date 2024-06-30 --show
-python fund_analyzer.py batch-nav --codes 000369,004877,012553 --workspace-out D:\tmp\nav
-```
-
-`--end-date` mirrors `--start-date`: leave it out to track to the last available
-day, and a later date is clamped to that day. Note that the written
-`output/<code>/<code>_daily_nav.csv` then holds only the truncated window; delete
-it or rerun without `--end-date` to restore the full series. `batch-nav` downloads
-NAV only (no charts or reports), always in full, and mirrors each CSV into the
-trend-labeling workspace.
-
-## Fund analysis
-
-### Metrics
-
-| Metric | Formula | Interpretation |
-| :--- | :--- | :--- |
-| **Annualised Return** | `(∏(1 + r_t))^(252/N) − 1` (geometric) | Compound annual growth |
-| **Annualised Volatility** | `std(r_t) × √252` | Total risk |
-| **Sharpe Ratio** | `(Ann. Return − Risk-free) / Ann. Volatility` | Excess return per unit of total risk |
-| **Sortino Ratio** | `(Ann. Return − Risk-free) / Downside Deviation` | Excess return per unit of downside risk |
-| **Downside Deviation** | `√(mean(min(r_t − 252⁻¹·Rf, 0)²)) × √252` over **all** observations | Only shortfalls count; non-shortfall days contribute 0 |
-| **Calmar Ratio** | `Ann. Return / |Max Drawdown|` | Return per unit of maximum loss |
-| **Max Drawdown** | Largest peak-to-trough decline of NAV | Worst historical loss |
-| **Tracking Error** | `std(fund_r − bench_r) × √252` on **common** dates | Volatility of active return |
-| **Information Ratio** | `mean(active) × 252 / Tracking Error` | Active return per unit of tracking error |
-| **Cumulative Excess Return** | `FundCum / BenchCum − 1` on common dates | Relative performance over time |
-
-Notes:
-
-- Risk metrics use official NAV only; they are skipped when fewer than 30 daily
-  returns are available.
-- The benchmark is aligned by merging prices on common dates **before** taking
-  returns, so a holiday on either side cannot shift the base date.
-- A CNY fund compared with a USD index is **not** currency-adjusted; the log says
-  so when it happens.
-- Sharpe and Sortino use the geometric annualised return as numerator (the same
-  number Calmar uses) while the denominator is daily-return dispersion; a
-  textbook Sharpe would annualise the arithmetic mean of daily excess returns.
-  This is documented rather than silently mixed.
-
-### Technical indicators
-
-All indicators come from the NAV series alone (a fund has one price per day):
-
-| Indicator | Parameters | Notes |
-| :--- | :--- | :--- |
-| SMA | 5 / 10 / 60 / 120 / 250 | Blank until the window is full |
-| BOLL | 20, 2σ | Same warm-up rule |
-| RSI | 14 (Wilder) | First value defaults to 50 |
-| MACD | 12 / 26 / 9 | Histogram = `(DIF − DEA) × 2` (A-share convention) |
-| KDJ | 9, 3, 3 | **NAV proxy**: NAV is high/low/close at once — it measures position within the recent 9-day range, not a stock-style KDJ |
-| NAV_VOL | `EWMA(14)` of `|ΔNAV|` | **Proxy** for volatility, not ATR |
-| NAV_DI_Plus / NAV_DI_Minus / NAV_DX | Wilder smoothing of `ΔNAV` | **Proxy** for directional strength, not +DI/−DI/ADX |
-
-Charts and column names label the proxies, so a proxy is never mistaken for the
-textbook indicator.
-
-## QDII NAV estimation
-
-A QDII fund bought before 15:00 Beijing time on day **T** is settled at the
-overseas close of **T−1**; the official NAV appears on T+1. So on day T the latest
-visible NAV is **T−2**, and the estimator fills that one-day gap:
-
-```
-Estimated_NAV(T−1) = Official_NAV(T−2) × (1 + R)
-R = Σ wᵢ · [ (Pᵢ,T−1 / Pᵢ,T−2) × (FXᵢ,T−1 / FXᵢ,T−2) − 1 ]
-```
-
-`wᵢ` are the disclosed weights of the quarter that was already public on T−1,
-`Pᵢ` the adjusted closes in the holding's own currency, `FXᵢ` the `<CUR>CNY=X`
-rate. Weights are **never renormalised**: the unknown part of the portfolio is
-excluded and reported as uncovered weight.
-
-Trade dates are resolved in **Asia/Shanghai** (before 15:00 = today, after =
-next China trading day), and target/base dates follow the China trading calendar
-(weekends and the 2023–2026 statutory holidays), never `today − 1 day`.
-
-Key output fields (`<code>_qdii_estimate.json`):
-
-| Field | Meaning |
-| :--- | :--- |
-| `status` | `estimated` (100 % coverage), `partial` (normal case), `awaiting-close` (the target trading day has not closed yet), `insufficient-data`, `up-to-date`, `invalid-target`, `no-nav`, `error` |
-| `target_nav_date` / `base_nav_date` | The NAV date being estimated and the last published NAV it builds on |
-| `estimated_nav` / `estimated_return` | Estimated NAV and its change |
-| `coverage_ratio` / `uncovered_weight` | Covered share of the whole fund and the unknown remainder |
-| `local_contribution` / `fx_contribution` | Shapley split: `C_local = w·r_local(1+r_fx/2)`, `C_fx = w·r_fx(1+r_local/2)`; they sum to `estimated_return` |
-| `run_id` | Identity of this run (JSON, history CSV row and input snapshot share it) |
-| `look_ahead_status` | `verified-safe`, `estimated-disclosure`, `unsafe`, `unknown` |
-| `holdings_quarter` / `holdings_date` / `disclosure_date` | The quarter used, its end, and the filing date (quarter end + 21 days, marked as estimated) |
-| `holdings_source` / `holdings_scope` | `eastmoney-page` / `database` / `cache` / `cache-stale`; `top10` or `full_portfolio` |
-| `data_quality` / `quality_score` / `quality` | Grade, 0–100 score and the full quality report |
-| `holdings[]` | Per holding: weight, currency, local/FX/CNY return, contribution, price/FX dates, status |
-| `warnings[]` | Missing prices, staleness, uncovered weight, etc. |
-
-The complete field list, statuses and persistence layout are in
-[`docs/technical_specification/V2/`](docs/technical_specification/V2/).
-
-Rules the implementation follows:
-
-- **No estimate before the close is final.** A QDII estimate is built on the
-  official close only. When the target trading day has not passed its 16:00 ET
-  Closing Cross (plus the publication lag), the estimator returns
-  `status="awaiting-close"` with `bar_final_at`: no estimated NAV and no row
-  in `estimation_runs` / `estimation_results`. The CLI and the GUI both print
-  the deferred wording (「延後估算（目標交易日尚未收盤）」) instead of a number;
-  post-market and overnight prints are never substituted for a close.
-- **No look-ahead.** Only quarters disclosed on or before the target date are
-  usable (`fa/data/qdii_holdings.py::select_point_in_time`); if none qualifies the
-  estimate is refused rather than computed from future information. Historical
-  quarters come from SQLite (saved by earlier runs), not from automatic archive
-  downloads.
-- **No fabricated data.** A holding without a usable price or FX rate is excluded
-  from both the return and the coverage (`missing-price`, `missing-target-price`,
-  `missing-base-price`, `stale-price`, `stale-base-price`, `missing-fx`,
-  `stale-fx`, `stale-base-fx`, `missing-currency`); it is never a 0 % return.
-- **Both interval endpoints must be fresh**, for prices and for FX, so a base
-  quote from weeks ago cannot be compared with a NAV from two days ago.
-- **Unknown currency is not CNY.** Only `CNY`/`RMB` skip the FX leg; a `FxSeries`
-  must declare `base_currency="CNY"` — a foreign or unlabelled series is rejected.
-- **Asset types come from the source**, not from the ticker shape; an unrecognised
-  symbol stays `unknown` and keeps its weight.
-- **Coverage is never hidden** — an estimate covering 46 % is `partial`, and the
-  uncovered share is printed.
-- **The official series is never overwritten.** The estimate is its own JSON plus
-  one row per run in `<code>_qdii_estimates.csv`, so the published NAV can be
-  compared later.
-- **Inputs are reproducible.** The full input snapshot (prices, FX, dates,
-  portfolio selection) is stored per `run_id`, so an old estimate can be replayed.
-
-Scoring stored estimates:
-
-```bash
-python fund_analyzer.py 000369 --qdii-backtest
-```
-
-It reports `MAE`, `RMSE`, mean error, max absolute error and mean coverage; a
-target date without published NAV is counted as `pending`, not as an error.
-
-**Where the portfolio comes from** (latest quarter only, by design): fresh
-`<code>_qdii_holdings.csv` → fund home page (latest top-10, one request) →
-SQLite → last snapshot on disk (flagged `cache-stale`). Every fetched quarter is
-written to the CSV cache and SQLite; older quarters are never re-downloaded from
-the archive endpoint, which is unreachable from many networks.
-
-**Fund classification:** `--fund-type auto` reads the formal type where available,
-falls back to the name, otherwise stays `standard`; `qdii` forces the estimate,
-`standard` disables it.
-
-**Known limits:** the holiday table covers 2023–2026 (other years warn and fall
-back to weekends); adjusted close is used as the price proxy (fees are not
-modelled); bonds, cash and funds inside the portfolio count as uncovered weight;
-the disclosed filing date is an estimate; supported assets are stocks, ETFs and
-cash.
-
-## Post-market estimate
-
-`fetch_post_market_estimate()` combines pre/post-market prices with the latest
-disclosed holdings:
-
-| Field | Meaning |
-| :--- | :--- |
-| `coverage_ratio` | Sum of weights (%) for which pre/post prices were obtained |
-| `covered_weighted_return` | Weighted contribution of the covered holdings to NAV (%) |
-| `estimate_return` | Average change of the covered holdings (contribution / coverage) |
-| `total_weight` | Sum of the weights in the holdings file |
-| `holdings[]` | Per holding: weight, regular close, pre/post price, change %, status |
-| `snapshot_id` | Deterministic id of the stored snapshot (`mon-<fund>-<instant>-<state>`) |
-| `snapshot_saved` | Whether the snapshot was written to the cache store |
-
-The window shows coverage and contribution, so a 40 %-coverage number is never
-presented as a whole-fund estimate. A previous analysis run is required, because
-it reads `<code>_holdings_clean.csv`.
-
-Snapshots are written to `data/cache/monitor_snapshots.db` (git-ignored, its own
-`user_version`, never the production database). A failed fetch is stored as
-invalid and can never overwrite a valid snapshot. `python -m
-fa.analysis.monitor_evaluation` scores the stored snapshots against the
-published NAV (`--fund-code`, `--store`, `--db`, `--save-dir`, `--min-samples`,
-`--json`, `--markdown`). See
-[`docs/guides/monitor_usage.md`](docs/guides/monitor_usage.md) and
-[`docs/development/monitor_m5_snapshot_evaluation.md`](docs/development/monitor_m5_snapshot_evaluation.md).
-
-Since the Nasdaq 23/5 change the window has **17 columns**: settlement price
-(`成交價`) and the basis it is measured against (`成交基準`) were added to the
-previous field set. Both stay empty (`--`) until the session's close is final,
-so an in-progress day never looks settled. See
-[Nasdaq 23/5 overnight trading](#nasdaq-235-overnight-trading).
-
-## Nasdaq 23/5 overnight trading
-
-Nasdaq opens a 23-hour, five-day week on **2026-12-06 21:00 ET** (2026-12-07
-10:00 Beijing time). The US calendar gains a fifth session and an explicit
-maintenance window; everything else about what a price *is* stays the same.
-
-| Session (ET) | State | Notes |
-| :--- | :--- | :--- |
-| 21:00–04:00 | `OVERNIGHT` | Opens the next trading day; Friday night goes back to `CLOSED` |
-| 04:00–09:30 | `PRE_MARKET` | Unchanged |
-| 09:30–16:00 | `REGULAR_SESSION` | Unchanged; the 13:00 ET early close is kept |
-| 16:00–20:00 | `POST_MARKET` | Unchanged |
-| 20:00–21:00 | `PAUSE` | Exchange maintenance window, Monday–Thursday only |
-
-- **The NAV anchor does not move.** The official NAV is still built on the
-  16:00 ET Closing Cross Official Closing Price. Overnight and post-market
-  prints are signal-layer observations: they never become the day's close and
-  are never substituted for it.
-- **Trade-date attribution has one source.** `trade_date_for()` is the only
-  authority: a fill in 21:00–24:00 ET belongs to the **next** trading day, the
-  00:00–04:00 tail belongs to that calendar day, and `session_date` keeps its
-  old meaning (the ET calendar day the session started). Bar dates, caches,
-  snapshots and the freshness gate all read the same function.
-- **A QDII estimate waits for the close.** When the target trading day has not
-  passed its 16:00 ET close, the estimator returns `awaiting-close` and
-  produces no number; the estimate appears only after the close is final.
-- **The monitor admits the gap.** The Yahoo intraday endpoint has no
-  21:00–04:00 bars, so the overnight segment reports
-  「行情來源不提供隔夜資料」 (`session_quotes_gap`,
-  `session-not-supported:OVERNIGHT`) instead of a fabricated price. An optional
-  free **Alpaca** data key (Blue Ocean ATS / BOATS feed, about 15 minutes
-  delayed) supplies overnight quotes once configured: enter it in 設定 →
-  Alpaca 隔夜報價, or set `FA_ALPACA_KEY_ID` / `FA_ALPACA_SECRET` (environment
-  variables win over the saved user config). Without a key nothing changes.
-- **Recorded, never scored.** Overnight and pause snapshots are still stored
-  (audit, charts, later research), but an explicit eligibility list
-  (`NON_SCORING_SESSION_STATES = {OVERNIGHT, PAUSE}`) keeps them out of
-  `sample_n`, MAE/ME, the per-session statistics and any predictive claim.
-- **17 columns.** The monitor window gained a settlement price (`成交價`) and
-  its basis (`成交基準`); both show `--` until the session's close is final.
-- **After go-live, calibrate — do not repair.** Four read-only probes:
-  `scripts/probe_235_live_check.py` (`--self-test` is the offline check, the
-  live run prints the six-item PASS/FAIL table), `scripts/probe_us_235_sessions.py`
-  (session model), `scripts/probe_qdii_235_close.py` (bar finality and `end`
-  trimming) and `scripts/probe_alpaca_235.py` (exit `0` = bars, `1` = key but
-  no data, `2` = no key). The pass/fail table, the three moments to run them
-  (plus a weekly re-run) and the rollback level of each item are in
-  [`docs/development/23_5_go_live_checklist.md`](docs/development/23_5_go_live_checklist.md).
-- **One switch.** Before the effective instant every rule falls back to the
-  old four-session behaviour (PIT replays stay reproducible);
-  `FA_US_OVERNIGHT_FROM` moves the instant and `FA_US_OVERNIGHT_ENABLED=0`
-  disables 23/5 entirely.
-
-## Strategy backtesting
-
-A point-in-time portfolio backtest over the stored SQLite prices. It is driven by
-a `StrategySpec` (a JSON file or the GUI form) and records the run, metrics,
-trades and equity curve in `strategy_backtest_*`.
-
-| Concept | Behaviour |
-| :--- | :--- |
-| Universe | Explicit `(ticker, market, currency)` rows; CNY is the base currency |
-| Weighting | `equal`, `fixed` (weights must sum to 1) or `momentum` (positive momentum normalised; no positive momentum ⇒ cash) |
-| Rebalance | `daily` / `weekly` / `monthly` / `quarterly` plus an anchor, skipped when drift is below the threshold |
-| Data | PIT only: `prices_as_of()` / `fx_as_of()`; no `load_prices()` shortcut, no network |
-| Execution | Decision at session close + 30 min, fill at the next session's close, sells before buys |
-| Costs | Commission (bps, minimum per order), slippage (recorded as a cost, not folded into the price), FX spread on non-CNY legs |
-| Benchmark | Optional benchmark instrument, normalised in CNY, carried forward on missing sessions |
-| Persistence | `run_id = sha256(spec, runtime, model version, data fingerprint)`; identical inputs reuse the stored run, `force` creates a new one |
-| Outputs | Summary, metrics, cost source, equity curve + chart, trades, anomalies |
-
-```bash
-# submit a specification (see config/backtests/stagee_demo.json)
-python scripts/backtest_report.py run --spec config/backtests/stagee_demo.json
-# list stored runs, then render one report from the database
-python scripts/backtest_report.py list
-python scripts/backtest_report.py show <run_id>
-```
-
-Reports go to `output/reports/<run_id>.md` and contain only values read back
-from the database, so a report is traceable to its run. The GUI backtest window
-shows the same data plus a Tk line chart of the portfolio versus the benchmark.
-
-The same flow in the GUI:
-
-| Step | Where | What happens |
-| :--- | :--- | :--- |
-| 1. Define | 策略回測 form | Units are shown on every field (`動能窗口（交易日）`, `偏離閾值（0–1）`, `傭金率（比例）`…); 即時換算 shows `0.02 = 2.00%`, `0.0005 = 5.0 bps = 0.05%`, the fixed-weight total and the anchor meaning |
-| 2. Pre-flight | 資料預檢 | Per instrument: required/visible momentum observations at the strategy anchor |
-| 3. Check | 執行前檢查 | Errors block; warnings (short period, drift 0, tiny capital) need confirmation; the 資料覆蓋（非 PIT） block shows the window with both prices **and** FX |
-| 4. Run | 執行回測 | Refused with a dialog when the period has no common price/FX window; otherwise runs on the worker thread |
-| 5. Explain | result tabs | 績效分析 / 滾動績效 / 調倉事件 / 訂單明細 / 資料品質 / 異常 |
-| 6. Repair | 資料品質 → 補齊本次缺口 | Plans only the assets below 95 % coverage in that run, downloads them, and asks for a re-run instead of re-running silently |
-
-Data for a backtest is not downloaded while it runs. The only supported way to
-obtain it is `scripts/ingest_market_data.py`, which writes through the price and
-FX pipelines:
-
-```bash
-# default universe + .NDX, two years into the working database
-python scripts/ingest_market_data.py --years 2
-# a strategy's own universe, three years, plus the benchmark and one currency
-python scripts/ingest_market_data.py --years 3 --tickers LLY,UNH,AZN,TMO \
-    --currencies USD,GBP --benchmarks .NDX
-# write somewhere else (recommended for a trial run)
-python scripts/ingest_market_data.py --years 2 --database _scratch/ingest.db
-```
-
-| Flag | Default | Meaning |
-| :--- | :--- | :--- |
-| `--tickers` | ten large caps | Comma-separated tickers in either spelling (`ROP SW` or `ROP.SW`) |
-| `--currencies` | `USD,HKD,CHF,GBP` | Foreign currencies stored against CNY |
-| `--benchmarks` | `.NDX` | Indices stored alongside; `.NDX` is written under the key `.NDX` with market US and currency USD |
-| `--years` | `2` | Calendar years requested (must be ≥ 1) |
-| `--end` | today | Last session to request |
-| `--database` | `data/database/fund_analyzer.db` | Target SQLite file |
-
-**Prices and FX are two independent windows.** A ticker can have years of prices
-and no FX at all; the backtester then records `missing-fx` for every non-CNY leg
-and never trades. Ingesting prices alone does not make a backtest tradable —
-ingest the currencies too, and add the benchmark when the strategy compares
-against an index. `--years 5` is needed for a five-year window (the
-`FA_PRICE_DEFAULT_YEARS` / `FA_FX_DEFAULT_YEARS` defaults of 2 only apply to a
-first download inside the application).
-
-Acceptance and maintenance helpers:
-
-| Script | Purpose |
-| :--- | :--- |
-| `scripts/accept_backtest_synthetic.py` | Hand-checked scenarios on a throwaway database |
-| `scripts/smoke_backtest_real.py` | Short real-data run with PIT-priced fills |
-| `scripts/audit_working_db.py` | Read-only audit of the working database |
-| `scripts/audit_backtest_retention.py` | Integrity audit (no pruning policy) |
-| `scripts/ingest_market_data.py` | Multi-year price / FX / benchmark ingest through the pipelines |
-| `scripts/coverage_core.py` | Stdlib statement coverage of the core modules |
-
-The full backtest specification (benchmark rules, fingerprint content, metric
-definitions, acceptance evidence) is in
-[`docs/technical_specification/V2/10_v232_backtest_engine.md`](docs/technical_specification/V2/10_v232_backtest_engine.md).
-
-## Data infrastructure
-
-### Calendars and markets
-
-Rule-based calendars for US, CN, HK and JP markets: weekends plus a
-hand-maintained 2023–2026 holiday table, DST-aware session closes, and a
-`FallbackCalendar` (weekends only) that is flagged whenever it is used. Other
-venues have no reliable holiday source in this project, so they degrade to the
-fallback rather than pretending to be exact.
-
-### Prices and FX
-
-- **Point-in-time**: every price/FX row carries `available_at`,
-  `availability_source` (`observed` / `vendor_timestamp` / `inferred` / `unknown`)
-  and the ledger id that produced it. `prices_as_of(ticker, as_of)` and
-  `fx_as_of(currency, as_of)` apply `available_at <= as_of` **and**
-  `replaced_at > as_of`, comparing real datetimes (not Julian days, whose
-  resolution is ~47 µs).
-- **Revisions**: a re-download that changes a stored number writes a
-  `price_revisions` row; the new value becomes visible only from the revision
-  instant, so an old backtest cannot silently change.
-- **Pipelines**: `price_pipeline.update_prices()` and `fx_pipeline.update_fx()`
-  download a window, fill availability metadata (session close + 30 min,
-  FX: next London midnight + 30 min), keep an overlap, record revisions and
-  refuse venue/currency mismatches.
-- **Display vs decision reads**: `load_prices()` / `load_fx()` are for display;
-  backtests and the estimator use the PIT queries only.
-
-### SQLite
-
-The durable store is `data/database/fund_analyzer.db` (git-ignored; override with
-`cfg["db_path"]`). Schema version 12, additive migrations, WAL mode. Opening it
-for writing requires an explicit `allow_production=True` (see the guard above).
-
-| Table group | Contents |
-| :--- | :--- |
-| `funds`, `assets` | Fund metadata and the asset universe |
-| `holdings_snapshots`, `holdings` | Every fetched quarter with holding/disclosure dates |
-| `holdings_snapshot_revisions`, `holdings_revision_assets` | Same-quarter revisions (v12): the per-quarter head stays in `holdings_snapshots`, history lives here |
-| `asset_symbol_mappings` | Provider symbol per asset (v12) |
-| `market_prices`, `price_revisions`, `fx_rates`, `fx_revisions`, `official_nav` | Prices, revision ledgers, FX and the official NAV series |
-| `estimation_runs`, `estimation_inputs`, `estimation_results` | One immutable row set per estimate |
-| `strategy_backtest_runs`, `_metrics`, `_trades`, `_equity` | One immutable row set per backtest |
-| `strategy_backtest_rebalances`, `_orders` | Why each rebalance ran (or was skipped) and what each attempted order did |
-| `strategy_backtest_quality` | The data-quality report of a run |
-| `strategy_definitions` | Saved `StrategySpec` definitions (deleting one never deletes runs) |
-| `backtest_results` | Estimation-vs-official-NAV scoring |
-
-If the database cannot be opened the analysis still runs from files only; the
-database is a durability layer, not a dependency.
-
-## Reports and history
-
-- **Backtest reports** — a Markdown renderer shared by the CLI (`scripts/backtest_report.py`)
-  and the GUI history window; sections: identity/config, performance, benchmark,
-  exposure and drawdowns, rolling windows, costs by side, equity curve, trades,
-  rebalances, orders, data quality, anomalies, provenance.
-- **Run comparison** — select exactly two runs in the history window
-  (`回測比較`) to see identity, summary, the 13 metrics with `right − left`
-  differences, equity normalised to 100, quality and warnings; the same view
-  exports as `output/reports/<left>_vs_<right>.md`. A comparison never re-runs a
-  backtest and never writes to the database.
-- **Estimation reports** — official vs estimated NAV, coverage, asset
-  contributions, attribution, quality block (quarter, scope, disclosure date,
-  price type, warnings, source), look-ahead status and provenance.
-- **History window** — estimation and backtest lists, filtering, a read-only
-  preview and export. Every query and export reads the stored run; nothing is
-  recomputed, and a test asserts that row counts and the JSON files are unchanged
-  after browsing.
-- **Exports** — `output/reports/<run_id>.md`, `<run_id>_estimate.md` and
-  `<left>_vs_<right>.md` (all under `output/reports/`, not the fund folder).
-
-## Sector news report
-
-An optional, button-triggered report that answers "what happened lately in the
-sectors this fund holds?". It is not part of the analysis pipeline: pressing the
-button in the GUI (`收集板塊新聞`) or calling it directly is the only way it runs,
-and a failure never affects the fund report.
-
-```python
-from fa.analysis.news_report import build_news_report
-result = build_news_report("017436", "output/017436")   # -> dict, also writes files
-```
-
-1. **Sector mapping** — each disclosed holding is mapped to an industry through
-   `yfinance` (US) or AKShare industry classification (CN: the cninfo
-   `stock_industry_change_cninfo` / `stock_profile_cninfo` endpoints, falling back
-   to the Eastmoney endpoint; HK unchanged) first; only holdings that cannot be
-   resolved are classified by the model. The mapping is cached in `asset_sectors`,
-   and the report shows a **coverage ratio** so a partially mapped portfolio is
-   visible rather than silently averaged. If nothing resolves, the report does not
-   abort: the holdings are collected into a **未分類** bucket as their own anchors,
-   the JSON sets `sector_resolution_degraded: true`, the GUI status line says the
-   industry classification was not resolved, and the HTML header shows a warning
-   chip.
-2. **Search** — up to `FA_NEWS_MAX_SECTORS` sectors (default 5, weighted by
-   holding weight) are searched with 1–2 queries per sector over the last
-   `FA_NEWS_WINDOW_DAYS` days. Queries and result sets are stored in
-   `news_searches` and reused from cache within the same window.
-3. **Summary** — the model writes one section per sector plus an overall summary
-   in Traditional Chinese, with inline Markdown links to the source pages. It is
-   instructed never to invent numbers; anything not in the supplied results is
-   reported as 資料未提供. Each item keeps its publication date, undated items
-   are pushed to the end (at most 2 are kept), and URLs are normalised.
-4. **Output** — `output/<code>/<code>_news_report.html` (self-contained, no CDN,
-   no JavaScript) and `<code>_news_report.json`. The HTML also shows the exact
-   prompt that was sent for every model call, collapsed by default, so the report
-   is auditable. When the HTML exists, `generate_master_report()` embeds it in the
-   綜合報告; without a key or on any API error the button reports the reason and
-   leaves the rest of the fund report untouched.
-
-A run costs roughly 5–9k tokens on the default `deepseek-flash` (a few US cents); every
-prompt has thinking switched off (`thinking: {"type": "disabled"}`) because the
-task is extraction, not reasoning.
-
-## Event review (大事回顧)
-
-A second optional, button-triggered report (`大事回顧`) that answers "when did the
-NAV move sharply, and what was happening in the news at that time?". It reads the
-daily NAV history already written to `output/<code>/<code>_daily_nav.csv` and never
-touches the analysis pipeline.
-
-```python
-from fa.analysis.event_attribution import build_event_review
-result = build_event_review("017436", "output/017436")   # -> dict, also writes files
-```
-
-1. **Detection** — daily returns are z-scored against a trailing 30-session
-   volatility (`|z| ≥ 2.2`), with a three-day cumulative test (`|Σr| ≥ 2.2σ`) to
-   catch slow slides, a 4-session gap for merging, and a `1.5%` minimum
-   cumulative move. Consecutive moves in the **same** direction are merged into
-   one episode; a sharp move in the **opposite** direction is a separate event
-   even when it follows immediately. Episodes are ranked by `|cum| × log(1 +
-   days)` and capped at 20 per year and 30 in total.
-2. **Attribution** — only events that ended within the last 365 days are
-   attributed; older ones are listed as numbers with `attribution_status:
-   "historical"`. Each recent event gets 3 queries anchored on the event month
-   (never "latest"), the results are filtered to the event window
-   (`start − 2 days … end + 3 days`), aggregator pages are dropped, and the model
-   must cite the supplied articles for every bullet. Anything it cannot back with
-   a citation is discarded; when nothing qualifies the event is marked
-   `no_evidence` with the text 新聞視窗內未找到明確報導 — no speculative
-   explanations are ever produced.
-3. **Output** — `output/<code>/<code>_event_review.json` and a self-contained
-   `_event_review.html` (Plotly from CDN, NAV line chart with shaded event bands,
-   a severity-sorted event table, and expandable citations/queries). Search
-   results and attributions are cached in `news_searches`, so re-running only pays
-   for new events.
-
-## Configuration
-
-### Environment variables
-
-| Variable | Default | Purpose |
-| :--- | :--- | :--- |
-| `FA_CACHE_TTL_DAYS` | `7` | Holdings cache lifetime (`<= 0` = never expire) |
-| `FA_REQUEST_TIMEOUT` | `30` | Socket default timeout for third-party HTTP |
-| `FA_LOG_FILE` | `fund_analyzer.log` | Log file path |
-| `FA_STALE_SESSIONS_WARN` | `0` | Stale sessions above this are flagged |
-| `FA_STALE_SESSIONS_EXCLUDE` | `3` | Stale sessions at/above this are excluded |
-| `FA_STALE_SESSIONS_MAX` | `10` | Beyond this a quote counts as missing |
-| `FA_CASH_ASSUMPTION_RATE` | `0.0` | Rate used when a cash holding declares none |
-| `FA_FX_PIPELINE` | `1` | Use the persisted PIT FX pipeline for estimates |
-| `FA_FX_TIMEZONE` | `Europe/London` | Calendar day a Yahoo FX bar belongs to |
-| `FA_FX_AVAILABILITY_LAG_MINUTES` | `30` | Minutes after the next London midnight a bar is published |
-| `FA_PRICE_AVAILABILITY_LAG_MINUTES` | `30` | Minutes after a session close its bar is published |
-| `FA_PRICE_OVERLAP_SESSIONS` | `5` | Trading days re-downloaded before the last stored price |
-| `FA_PRICE_OVERLAP_CALENDAR_DAYS` | `12` | Calendar-day floor for that overlap |
-| `FA_PRICE_DEFAULT_YEARS` | `2` | Default history length for a first download |
-| `FA_US_OVERNIGHT_ENABLED` | `1` | `0` disables the 23/5 session model (back to the four-session calendar) |
-| `FA_US_OVERNIGHT_FROM` | `2026-12-06 21:00 ET` | Instant from which the 23/5 rules apply |
-| `FA_ALPACA_KEY_ID` / `FA_ALPACA_SECRET` | unset | Optional Alpaca data key for overnight (BOATS) quotes; wins over the value saved in 設定 |
-| `FA_BACKTEST_COMMISSION_BPS` | `5` | Commission in bps of gross notional |
-| `FA_BACKTEST_MIN_COMMISSION` | `0.0` | Minimum commission per order (CNY) |
-| `FA_BACKTEST_SLIPPAGE_BPS` | `10` | Adverse slippage in bps (recorded as a cost) |
-| `FA_BACKTEST_FX_SPREAD_BPS` | `20` | FX spread in bps on non-CNY legs |
-| `FA_BACKTEST_RISK_FREE_RATE` | `0.02` | Risk-free rate for Sharpe/Sortino |
-| `FA_BACKTEST_DECISION_LAG_MINUTES` | `30` | Minutes after the close at which that close is visible |
-| `FA_BACKTEST_EXECUTION_LAG_SESSIONS` | `1` | Sessions between decision and fill |
-| `FA_BACKTEST_FRACTIONAL_SHARES` | `1` | Allow 6-dp fractional quantities |
-| `FA_BACKTEST_AUTO_BACKFILL` | `0` | Start the pre-run backfill without the confirmation dialog when a period has no data (the backtest never runs by itself) |
-
-A `CostModel` embedded in a `StrategySpec` wins over the `FA_BACKTEST_*` cost
-defaults; the runtime values actually used are shown in the backtest window and
-are part of the run identity.
-
-### AI provider (LLM) and API keys
-
-The sector-news report and the event review both need an LLM. You choose the
-provider; the key is user-supplied and kept in the per-user setting file, never
-in the repository. DeepSeek is the default.
-
-| Provider | id | Default model | Endpoint |
-| :--- | :--- | :--- | :--- |
-| DeepSeek | `deepseek` | `deepseek-flash` | `https://api.deepseek.com` |
-| 智譜 GLM | `glm` | `glm-4.5` | `https://open.bigmodel.cn/api/paas/v4` |
-| 月之暗面 Kimi | `kimi` | `kimi-k2` | `https://api.moonshot.ai/v1` |
-| 阿里雲通義千問 | `qwen` | `qwen-plus` | `https://dashscope.aliyuncs.com/compatible-mode/v1` |
-| OpenAI | `openai` | `gpt-4.1` | `https://api.openai.com/v1` |
-| Google Gemini | `gemini` | `gemini-2.5-pro` | `https://generativelanguage.googleapis.com/v1beta/openai/` |
-
-| Provider | Web search | Notes |
-| :--- | :--- | :--- |
-| `deepseek` | native search API + page fetch | default provider; also accepts the legacy env names |
-| `glm` | `/web_search` | key is `id.secret`, no `sk-` prefix is enforced |
-| `kimi` | `/tools/search` | |
-| `qwen` | none usable | news search falls back to DeepSeek |
-| `openai` | Responses `web_search` | the organisation must be verified, otherwise it falls back |
-| `gemini` | Google grounding | key is `AIza...`, no `sk-` prefix is enforced |
-
-The setting file holds the chosen provider plus one entry per provider:
-
-```json
-{"llm": {"provider": "deepseek",
-         "providers": {"deepseek": {"api_key": "...", "base_url": "...",
-                                    "model": "deepseek-flash"}}}}
-```
-
-`base_url` and `model` may be omitted (the preset above applies). A file that
-still only holds the old `{"deepseek": {"api_key": "..."}}` is read as
-`provider = deepseek`, so no manual edit is needed after upgrading.
-
-| Where | Path / name |
-| :--- | :--- |
-| Setting file | `%APPDATA%\FundAnalyzer\config.json` (Windows), `~/.config/fund_analyzer/config.json` (macOS/Linux) |
-| Override directory | `FA_CONFIG_DIR` |
-| Environment (wins over the file) | `FA_<ID>_API_KEY`: `FA_DEEPSEEK_API_KEY`, `FA_GLM_API_KEY`, `FA_KIMI_API_KEY`, `FA_QWEN_API_KEY`, `FA_OPENAI_API_KEY`, `FA_GEMINI_API_KEY`; DeepSeek also accepts `DEEPSEEK_API_KEY` |
-
-GUI: `設定` → **AI 模型**
-
-1. Pick a provider in the dropdown. Switching only stages the inputs in memory.
-2. Paste the API key. Leaving it blank keeps the stored key.
-3. The model may stay blank (= the preset default); **Base URL** on the advanced
-   row overrides the endpoint (blank = the preset).
-4. `儲存` applies immediately, with no restart: the next news search and the next
-   event review use that provider.
-5. `測試連線` calls the provider's model list, so a wrong key fails at once;
-   `清除此供應商金鑰` deletes only that provider's key.
-
-Fallbacks, always logged rather than silent:
-
-- **No usable search** — `qwen` has no search endpoint in compatible mode, so the
-  search step uses DeepSeek while the summary still uses `qwen`.
-- **Missing key** — a provider with no key (neither the setting file nor the
-  environment) falls back to DeepSeek for search; with no DeepSeek key either the
-  report stops at that step and the message points at 設定 → AI 模型.
-- **OpenAI not enabled** — an organisation that has not completed verification
-  answers 403, which counts as an unavailable capability and falls back to
-  DeepSeek.
-
-Caching follows the provider: `news_searches.cache_key` includes the provider id,
-so switching providers searches again instead of reusing the previous provider's
-rows.
-
-The setting file is written atomically (`mkstemp` + `os.replace`, mode `0600`
-where the platform supports it) and no key is ever logged, rendered in an error
-message or written into a report.
-
-**CLI (DeepSeek only)** — the helper script still addresses DeepSeek alone:
-
-- `python scripts/set_api_key.py --set` (or `--show` / `--test` / `--clear`)
-  writes `llm.providers.deepseek.api_key` and mirrors the old `deepseek.api_key`
-  field. `--test` performs a real `GET /v1/models` call.
-- Exporting `FA_DEEPSEEK_API_KEY` covers a one-off run or CI.
-
-Additional variables for the news report (the three DeepSeek ones apply to the
-DeepSeek path only):
-
-| Variable | Default | Purpose |
-| :--- | :--- | :--- |
-| `FA_NEWS_MODEL` | `deepseek-flash` | Model id for DeepSeek summaries (other providers use their configured or preset model) |
-| `FA_NEWS_WINDOW_DAYS` | `7` | News look-back window |
-| `FA_NEWS_MAX_SECTORS` | `5` | Sectors covered per report, by holding weight |
-| `FA_NEWS_THINKING` | off | `on` re-enables model thinking |
-| `FA_NEWS_DEBUG_PROMPTS` | off | `1` also writes `<code>_news_report.prompts.json` |
-| `FA_DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | DeepSeek endpoint override |
-| `FA_DEEPSEEK_TIMEOUT` | `60` | DeepSeek per-request timeout in seconds (5–300) |
-
-### Log files
-
-| File | Written by | Content |
-| :--- | :--- | :--- |
-| `fund_analyzer.log` | both entry points | Python log (INFO/DEBUG), 2 MB × 3 rotation |
-| `launch_stdout.log` | `launch.vbs` | Launch header + process output |
-| `gui_debug.log` | GUI under `pythonw.exe` | stdout/stderr fallback |
-| `crash.log` | GUI | Python traceback of uncaught exceptions / Tk callback errors |
-| `fatal.log` | GUI | `faulthandler` dump when a native library aborts the process |
-
-## Output and data policy
-
-Results are written under `output/<fund_code>/`:
-
-```
-017436_daily_nav.csv               raw NAV (also the NAV cache)
-017436_trend.html                  NAV trend
-017436_holdings_raw.csv            holdings cache
-017436_holdings_clean.csv          latest quarter only
-017436_holdings_pie.html           donut (top 10 + 其他（未披露）)
-017436_daily_nav_sma_boll.csv      NAV + all indicators
-017436_nav_sma_boll.html           interactive indicator chart
-017436_risk_metrics.html           risk metrics
-017436_excess_return.html          cumulative excess return
-017436_summary.json                success flag, metrics, file list
-017436_master_report.html          combined report (GUI)
-017436_qdii_holdings.csv           QDII portfolio (weights + dates)
-017436_qdii_estimate.json          latest estimate with its inputs
-017436_qdii_estimate_inputs.json   per-run input snapshots (keyed by run_id)
-017436_qdii_estimates.csv          one row per estimate, later scored
-```
-
-Rules:
-
-- The output directory is **never wiped at the start**; derived reports from an
-  older run are pruned only after a successful run.
-- `summary.json` is written after success, so `"success": true` is meaningful.
-- Holdings are latest-quarter only; the undisclosed remainder is never
-  renormalised away.
-- `data/` is an empty skeleton in git (`cache/`, `database/`,
-  `exports/{backtests,estimations,holdings}/`); the live DB, caches and outputs
-  are ignored.
-
-Two scripts keep the boundary:
-
-```bash
-python scripts/clean_runtime_files.py            # list what would be removed
-python scripts/clean_runtime_files.py --apply    # remove caches and scratch dirs
-python scripts/package_project.py --mode review  # → dist/fund_analyzer_review.zip
-```
-
-## Testing and code quality
-
-The suite uses the standard library (`unittest`) and also runs under `pytest`:
-
-```bash
-python -m unittest discover -s tests -t .
-python -m pytest -q          # pytest.ini limits collection to tests/
-```
-
-- **Python 3.10** — 180 modules, 2,979 tests, `OK` (0 failures, 0 errors,
-  1 skipped). Serial `python -m unittest discover -s tests -t .` takes about
-  1,400 s; `python scripts/run_tests_parallel.py --jobs 8` runs one module per
-  child process and takes about 500–650 s with identical results.
-- **Milestone and release runs must serialise the GUI modules.** Run
-  `python scripts/run_tests_parallel.py --jobs 8 --serial-modules '<comma-separated
-  list of every tests.test_gui_* module>'`; a glob is rejected, so list the 27
-  module names explicitly. Without it, Tk teardown races produce false failures
-  (`application has been destroyed`, `Tcl_AsyncDelete`). Details and the
-  PowerShell snippet that builds the list are in
-  [`docs/development/test_runner.md`](docs/development/test_runner.md).
-- Coverage of the documented core modules: **99.4 % (704/708)**, measured with
-  `python scripts/coverage_core.py` (stdlib tracer, no `coverage` dependency)
-  during Stage E on **2026-11-21**; the number predates the Stage F, G, QDII and
-  monitor modules (it has not been re-measured since). The per-module
-  table and the four remaining defensive lines are in
-  [`docs/development/stageE_coverage.md`](docs/development/stageE_coverage.md).
-- `python -m compileall -q fa fund_analyzer.py fund_analyzer_gui.py` passes.
-- The suite requires the project dependencies: modules that import `akshare`
-  cannot be imported without it, and a bare interpreter reports import errors
-  rather than test failures.
-
-Areas covered: configuration and utilities; NAV/holdings/benchmark fetching;
-indicators and risk metrics; calendars and price alignment; SQLite migrations and
-the PIT/revision queries; return calculators and portfolio valuation; QDII
-estimation end to end and its FX wiring; the QDII data-quality checks, quality
-policy, accuracy evaluation and asset-class policy; the post-market monitor
-(sessions, quotes, FX contribution, snapshots, historical evaluation, eight
-market profiles); the backtest models, PIT access, costs,
-engine, metrics, benchmark, runner, momentum warm-up/observations and quality; the
-application services for estimation, backtesting, reporting, strategies and
-backfill; the report renderers, performance analysis and run comparison; and the
-GUI worker, formatting, navigation, lifecycle, startup guard, backtest form,
-performance/quality/event tabs, strategy manager, comparison window, post-market
-monitor window, evaluation window, data freshness (state machine, gate, store,
-provider chain, summaries, CLI report, fifth GUI tab) and view-mode tests.
-
-Verified second environment: Python 3.11.16 (conda) + pytest 9.2.0 — the same
-tests pass except `test_gui.py::…test_analysis_result_is_marshalled_to_main_thread`,
-where Tk cannot be created twice inside pytest on that build
-(`_tkinter.TclError: invalid command name "tcl_findLibrary"`); it passes under
-`unittest` on 3.10 and the GUI code is unaffected. Under a restricted sandbox the
-conda interpreter may need write access for temporary files (`PermissionError`);
-a normal user installation is not affected.
-
-## Troubleshooting
-
-Common failures — Eastmoney `SSLEOFError` / TLS handshake, a hang bounded by
-`FA_REQUEST_TIMEOUT`, `ModuleNotFoundError`, a GUI that closes immediately, a
-combined report that will not open — and how to read `crash.log` / `fatal.log`
-are covered in [`docs/guides/troubleshooting.md`](docs/guides/troubleshooting.md).
-
-## Benchmark reference
-
-| Index | Code | Market |
-| :--- | :--- | :--- |
-| 納斯達克100 | `.NDX` | US |
-| 標普500 | `.INX` | US |
-| 道瓊斯工業 | `.DJI` | US |
-| 滬深300 | `sh000300` | CN |
-| 中證500 | `sh000905` | CN |
-| 創業板指 | `sz399006` | CN |
-| 上證指數 | `sh000001` | CN |
-| 恒生指數 | `HSI` | HK |
-| 恒生中國企業 | `HSCEI` | HK |
-
-`--benchmark-market auto` detects the market from the code shape:
-
-```
-.NDX        →  starts with .        →  us
-sh000300    →  starts with sh/sz/bj →  cn
-HSI         →  neither              →  hk
-```
-
-```bash
-python fund_analyzer.py 017436 --benchmark .NDX --benchmark-market auto --show
-python fund_analyzer.py 000051 --benchmark sh000300 --benchmark-market auto --show
-python fund_analyzer.py 005827 --benchmark HSI --benchmark-market auto --show
-python fund_analyzer.py 017436 --benchmark "" --show
-```
-
-Two different paths use the same code:
-
-- **Fund analysis** fetches the index quote live and does **not** write it to the
+Requirements: Python 3.10, Tkinter, and the packages in `requirements.txt`. To
+use the optional news or event review you also need an AI provider key (DeepSeek
+by default) — press `設定` in the GUI and choose a provider, or run
+`python scripts/set_api_key.py --set` for the DeepSeek key. Keys are stored per
+provider in `%APPDATA%\FundAnalyzer\config.json` (macOS/Linux:
+`~/.config/fund_analyzer/config.json`) and never in the repository.
+
+## Data and safety
+
+- One local SQLite database (schema 14) holds prices, FX, holdings, estimates,
+  refresh history, backtest runs, sector mappings and news reports; charts and
+  Markdown reports are written under `output/`.
+- The production database is guarded: opening it for writing needs an explicit
+  `allow_production=True` (scripts need `--allow-production`), so a read-only
+  view cannot change your data.
+- Nothing is renormalised away: uncovered weights, missing prices and unsupported
+  assets are reported, never replaced by zero.
+- The monitor's snapshots live in a separate cache file, not in the main
   database.
-- **Backtesting** only reads PIT rows from `market_prices`. A benchmark has to be
-  ingested first (`python scripts/ingest_market_data.py --benchmarks .NDX
-  --currencies USD --years 3`); otherwise the run records
-  `benchmark-unavailable: .NDX: 資料庫沒有任何價格紀錄`, the excess-return metrics
-  stay empty, and the report says
-  `No benchmark comparison: the requested index has no usable stored data (…)`
-  instead of pretending no benchmark was asked for. `.NDX` also needs USD FX
-  history to be converted into CNY, and the aliases `NDX`, `^NDX`, `NDX.US`,
-  `NASDAQ100` and `NASDAQ-100` are stored as `.NDX`.
+- AI provider keys are stored outside the repository, in your user config
+  directory, and are never written into a log, an error message or a report;
+  clearing a key (`清除金鑰` in 設定, or `scripts/set_api_key.py --clear` for the
+  DeepSeek key) disables the matching AI features and nothing else.
 
-## Project structure
+## Limits worth knowing
 
-```
-fund_analyzer/
-├── fund_analyzer.py            CLI entry point (thin shim)
-├── fund_analyzer_gui.py        GUI entry point (owns the pythonw stderr guard)
-├── yf_helper.py                yfinance helper, run in a child process
-├── BACKTEST_GUIDE.md           Backtest manual: parameters, data needs, common errors
-├── fa/
-│   ├── application/            estimation · backtesting · reporting ·
-│   │                           strategies (F6) · data_backfill (pre-run and
-│   │                           gap-driven backfill) · evaluation (QDII-D4) ·
-│   │                           data_management · experiments · research_reports ·
-│   │                           strategy_runs · validation · currency_comparison ·
-│   │                           freshness_report (H6) · database_admin
-│   ├── analysis/               technical · risk · valuation_dates ·
-│   │                           price_alignment · nav_estimator ·
-│   │                           estimation_backtest · post_market ·
-│   │                           market_monitor · monitor_snapshot ·
-│   │                           monitor_evaluation · nav_evaluation ·
-│   │                           returns/ · valuation/
-│   ├── backtesting/            models · data_access · engine · costs ·
-│   │                           benchmark · metrics · runner · warmup (F1) ·
-│   │                           momentum_observations (F1) · quality (F3)
-│   ├── data/                   nav · holdings · holdings_service · qdii_holdings ·
-│   │                           qdii_pit · qdii_market · aum · benchmark ·
-│   │                           asset_classifier · fund_info · fx · fx_quote ·
-│   │                           fx_provider · fx_pipeline · price_provider ·
-│   │                           price_pipeline · price_canonical · providers ·
-│   │                           extended_hours_provider · intraday_provider ·
-│   │                           intraday_repository · quote_repository ·
-│   │                           quality_checks · quality_policy · ticker_mapping ·
-│   │                           provider_health · coverage · revision_reasons ·
-│   │                           freshness (H1) · refresh_coordinator (H2) ·
-│   │                           refresh_gate (H3) · market_refresh (H3) ·
-│   │                           provider_protocol (H5) · provider_adapters (H5) ·
-│   │                           provider_chain (H5) · refresh_summary (H5) ·
-│   │                           refresh_store (H4) ·
-│   │                           estimation_storage · market ·
-│   │                           database/{connection,schema,repository,guard}
-│   ├── market/                 profiles · multi_market · quotes · session
-│   ├── gui/                    app · navigation · worker · formatting · theme ·
-│   │                           qdii_estimate · backtest_window ·
-│   │                           history_window · strategy_window (F6) ·
-│   │                           run_comparison_window (F7) ·
-│   │                           post_market · evaluation_window ·
-│   │                           data_management_window · experiment_window ·
-│   │                           validation_window · bundle_verify_window ·
-│   │                           multi_run_comparison_window · research_canvas ·
-│   │                           crash · launcher
-│   ├── models/                 asset · asset_policy · holding · market_data ·
-│   │                           return_result · estimation
-│   ├── reporting/              backtest_report · estimation_report ·
-│   │                           evaluation_report · performance (F5) ·
-│   │                           run_comparison (F7) · research_report ·
-│   │                           research_bundle · research_charts · research_svg ·
-│   │                           multi_comparison · currency_conversion ·
-│   │                           data_reference · chart_geometry · experiment_csv
-│   ├── utils/                  logging_setup · net · cache · dates · tickers ·
-│   │                           calendar · calendars/{base,china,us,hong_kong,japan} ·
-│   │                           coverage · data_quality · zh (簡→繁顯示轉換)
-│   ├── viz/                    charts · master
-│   ├── cli.py  config.py  errors.py  pipeline.py
-├── config/backtests/           example StrategySpec files
-├── scripts/                    analysis/acceptance/maintenance/packaging helpers
-│                               (ingest_market_data · backtest_report ·
-│                               coverage_core · run_tests_parallel ·
-│                               upgrade_production_to_schema12 · build_*_package)
-├── tests/                     180 modules (test_*.py), stdlib unittest
-├── docs/
-│   ├── guides/                       start here: usage · QDII · monitor ·
-│   │                                 troubleshooting · document_index
-│   ├── technical_specification/V2/   design documents and specifications
-│   ├── technical_specification/G/    G-stage specs (G0–G6)
-│   └── development/                  roadmap, acceptance matrix, per-batch
-│                                     evidence (v24_evidence/, g_evidence/),
-│                                     QDII and monitor batch notes, review
-│                                     records, release manifest, backlog
-├── data/                       empty skeleton (cache, database, exports)
-├── install.bat / install.sh · launch.vbs · requirements.txt · pytest.ini
-```
+- Holdings are latest-quarter only, by design; older quarters are not
+  re-downloaded.
+- Adjusted close is used as the price proxy; fees and taxes are not modelled.
+- Some venues have no verifiable holiday calendar in this project, so the
+  monitor marks them `blocked` rather than pretending to be exact.
+- Estimated and official NAV are kept strictly apart, and pre/post-market prices
+  are never treated as a closing price.
+- Overnight trading is signal-layer only: a 23/5 overnight fill belongs to the
+  next trading day and never changes that day's official close.
+- Sector mapping can fail for thinly covered listings (for example some Korean or
+  Swiss lines), which lowers the coverage ratio; the unmapped tickers are always
+  listed rather than estimated.
+- The news report is a summary of search results, not a verified fact base, and it
+  needs network access plus a paid API key — treat it as a starting point for
+  reading, and check the linked sources.
 
-`fund_analyzer.py` / `fund_analyzer_gui.py` only keep the historic entry points
-alive; all logic lives in `fa/`, one module per responsibility. `fa/gui/` is never
-imported by the CLI: `fa/cli.py` and `fa/pipeline.py` stay headless, and
-`fa/gui/__init__.py` exposes `main()` lazily. Every subpackage has an `__init__.py`;
-`yf_helper.py` must stay next to `fund_analyzer.py`, because all yfinance calls run
-in a child process so a native crash inside yfinance cannot take the main program
-down.
-
-Files created at runtime (git-ignored): the outputs above, the live database, the
-five log files, and `python_path.txt` (optional interpreter override for
-`launch.vbs`).
-
-## Development documentation
+## Documentation
 
 | Document | Purpose |
 | :--- | :--- |
-| [`README_SIMPLE.md`](README_SIMPLE.md) | Five-minute English overview for a first-time reader |
-| [`BACKTEST_GUIDE.md`](BACKTEST_GUIDE.md) | Backtest manual: parameter meanings, data needs, common errors |
-| [`docs/development/fund_analyzer_project_overview.md`](docs/development/fund_analyzer_project_overview.md) | Project overview, plan and current status (hand-off document) |
-| [`docs/development/v24_acceptance_matrix.md`](docs/development/v24_acceptance_matrix.md) | Stage 0/A/B/C/D/E acceptance matrix with per-item evidence |
-| [`docs/development/v24_evidence/`](docs/development/v24_evidence/) | Acceptance evidence for every batch: V2.4 Stage A–E (`A-*.md`…`E-*.md`, screenshots) and Stage F (`F1-1.md`…`F7.md`, `F4/`–`F7/` screenshots, exported reports) |
-| [`docs/development/backtest_auto_backfill.md`](docs/development/backtest_auto_backfill.md) | Pre-run and gap-driven backfill: rules, messages, copy-database evidence, limits |
-| [`docs/development/backtest_data_coverage_fixes.md`](docs/development/backtest_data_coverage_fixes.md) | Benchmark message, pre-run coverage check and anomaly summary fixes |
-| [`docs/development/stageE_coverage.md`](docs/development/stageE_coverage.md) | Per-module coverage with missing line numbers (Stage E, 2026-11-21) |
-| [`docs/development/stageE_bt_matrix.md`](docs/development/stageE_bt_matrix.md) | BT-01…BT-14 backtest evidence matrix |
-| [`docs/development/release_manifest_v2.4.0.md`](docs/development/release_manifest_v2.4.0.md) | Tag/commit, test environment, coverage, artefact verification |
-| [`docs/development/backlog.md`](docs/development/backlog.md) | Non-blocking notes for the next developer |
-| [`docs/development/qdii_d1_holdings.md`](docs/development/qdii_d1_holdings.md) | QDII-D1: same-quarter holdings revisions, disclosure dates, scope, asset mappings |
-| [`docs/development/qdii_d2_data_quality.md`](docs/development/qdii_d2_data_quality.md) | QDII-D2: data-quality checks and their reason codes |
-| [`docs/development/qdii_d3_quality_policy.md`](docs/development/qdii_d3_quality_policy.md) | QDII-D3: quality policy, grades and blocking reasons |
-| [`docs/development/qdii_d4_evaluation.md`](docs/development/qdii_d4_evaluation.md) | QDII-D4: accuracy evaluation against the published NAV |
-| [`docs/development/qdii_d5_asset_classes.md`](docs/development/qdii_d5_asset_classes.md) | QDII-D5: asset-class policy and return-calculator selection |
-| [`docs/development/monitor_m2_market_data.md`](docs/development/monitor_m2_market_data.md) | Monitor-M2: market data, quotes and provider health |
-| [`docs/development/monitor_m3_fx_contribution.md`](docs/development/monitor_m3_fx_contribution.md) | Monitor-M3: FX contribution and coverage |
-| [`docs/development/monitor_m4_gui.md`](docs/development/monitor_m4_gui.md) | Monitor-M4: the post-market monitor window |
-| [`docs/development/monitor_m5_snapshot_evaluation.md`](docs/development/monitor_m5_snapshot_evaluation.md) | Monitor-M5: snapshot store and historical evaluation |
-| [`docs/development/monitor_m6_multi_market.md`](docs/development/monitor_m6_multi_market.md) | Monitor-M6: eight market profiles, provider gating, per-market FX |
-| [`docs/development/23_5_session.md`](docs/development/23_5_session.md) | 23/5: `OVERNIGHT`/`PAUSE` states, the trade-date rule, 2027 calendar |
-| [`docs/development/23_5_qdii.md`](docs/development/23_5_qdii.md) | 23/5: QDII `awaiting-close`, bar finality, `end` trimming, untimed rows |
-| [`docs/development/23_5_gate.md`](docs/development/23_5_gate.md) | 23/5: refresh gate, freshness and closed-market stale data |
-| [`docs/development/23_5_monitor.md`](docs/development/23_5_monitor.md) | 23/5: overnight quote capability gap, Alpaca hand-off, snapshot scoring rules |
-| [`docs/development/23_5_alpaca.md`](docs/development/23_5_alpaca.md) | 23/5: opt-in Alpaca BOATS provider, endpoints, credential precedence |
-| [`docs/development/23_5_go_live_checklist.md`](docs/development/23_5_go_live_checklist.md) | Go-live calibration: when to run the probes, pass/fail table, rollback level |
-| [`docs/development/23_5_readonly.md`](docs/development/23_5_readonly.md) | Read-only contract for stored estimates (`mode=ro`, no implicit migration) |
-| [`docs/development/qdii_monitor_e2e_acceptance.md`](docs/development/qdii_monitor_e2e_acceptance.md) | End-to-end acceptance matrix for the QDII and monitor scenarios |
-| [`docs/development/database_safety.md`](docs/development/database_safety.md) | Production-database guard, read-only rules and the schema-12 upgrade |
-| [`docs/development/test_runner.md`](docs/development/test_runner.md) | Parallel test runner, parity rules and the GUI serialisation requirement |
-| [`docs/development/data_freshness.md`](docs/development/data_freshness.md) | Phase H: freshness states and policy, refresh gate/store, provider chain, CLI and GUI report |
-| [`docs/development/incident_20261129_production_db_write.md`](docs/development/incident_20261129_production_db_write.md) | Incident record: an accidental write to the production database |
-| [`docs/guides/usage.md`](docs/guides/usage.md) | Entry point: GUI walkthrough and full CLI reference |
-| [`docs/guides/qdii_usage.md`](docs/guides/qdii_usage.md) | QDII usage: holdings revisions, data quality, quality policy, accuracy evaluation, asset classes |
-| [`docs/guides/monitor_usage.md`](docs/guides/monitor_usage.md) | Post-market monitor usage: sessions, quotes, FX contribution, snapshots |
-| [`docs/guides/troubleshooting.md`](docs/guides/troubleshooting.md) | Failure symptoms, log files and fixes |
-| [`docs/technical_specification/V2/`](docs/technical_specification/V2/) | Specifications: roadmap, database schema, testing, FX pipeline, backtest engine, GUI integration |
-| [`docs/guides/document_index.md`](docs/guides/document_index.md) | Index of every document and evidence file under `docs/` |
-
-The full backtest design (fingerprint content, execution rules, metric
-definitions) is in `10_v232_backtest_engine.md`; the GUI contract is
-`11_v24_gui_integration.md`; database rules are `04_database_schema.md`.
+| [`README_DETAILED.md`](README_DETAILED.md) | Full reference: architecture, every module, configuration and implementation |
+| [`README_DETAILED.md#sector-news-report`](README_DETAILED.md#sector-news-report) | Sector news report: pipeline, output, limits |
+| [`README_DETAILED.md#ai-provider-llm-and-api-keys`](README_DETAILED.md#ai-provider-llm-and-api-keys) | AI providers, where keys are stored, and how to set or clear them |
+| [`docs/guides/usage.md`](docs/guides/usage.md) | GUI walkthrough and CLI reference |
+| [`docs/guides/qdii_usage.md`](docs/guides/qdii_usage.md) | QDII estimation, data quality, evaluation, asset classes |
+| [`docs/guides/monitor_usage.md`](docs/guides/monitor_usage.md) | Post-market monitor usage |
+| [`README_DETAILED.md#nasdaq-235-overnight-trading`](README_DETAILED.md#nasdaq-235-overnight-trading) | Nasdaq 23/5 overnight sessions, QDII `awaiting-close`, monitor gap |
+| [`README_DETAILED.md#data-freshness`](README_DETAILED.md#data-freshness) | Data freshness: states, refresh gate/store, provider chain, reports |
+| [`docs/development/23_5_go_live_checklist.md`](docs/development/23_5_go_live_checklist.md) | Post-go-live calibration probes and how to read them |
+| [`docs/development/data_freshness.md`](docs/development/data_freshness.md) | Data freshness implementation notes |
+| [`BACKTEST_GUIDE.md`](BACKTEST_GUIDE.md) | Backtest manual: parameters, data needs, common errors |
 
 ## Disclaimer
 
-This tool is for **educational and research purposes only**. Data is fetched from
-public sources (Eastmoney via AKShare, Sina, Yahoo Finance) and may be delayed or
-inaccurate. Nothing here constitutes investment advice.
-
-## Credits
-
-- Data: [AKShare](https://github.com/akfamily/akshare) / 天天基金网 / [yfinance](https://github.com/ranaroussi/yfinance)
-- Charts: [Plotly](https://plotly.com/python/)
-- GUI: Tkinter / pywebview
-- Much of the implementation was written with AI assistance (DeepSeek models)
-
-## License
-
-This project is dual-licensed:
-
-- **Open source — [GNU AGPL-3.0-or-later](./LICENSE).** You may use, modify and
-  distribute it, provided derivative works are released under the same licence
-  and, if you run a modified version as a network service, its source is offered
-  to users. This blocks closed-source redistribution and includes an express
-  patent grant.
-- **Commercial licence.** For closed-source use, embedding in a proprietary
-  product, or any terms incompatible with the AGPL, a separate commercial
-  licence is available from the copyright holder.
-
-Trademarks and branding are **not** covered by either licence; see
-[`TRADEMARK.md`](TRADEMARK.md). External contributions require agreement to
-[`CLA.md`](CLA.md); see [`CONTRIBUTING.md`](CONTRIBUTING.md).
-
-Releases published before 2026-12-04 were distributed under the MIT licence and
-remain available under those terms.
-
-This tool is not investment advice; see [Disclaimer](#disclaimer).
+For research and personal analysis only. Nothing here is investment advice, and
+estimates are estimates — the published NAV remains the only official number.

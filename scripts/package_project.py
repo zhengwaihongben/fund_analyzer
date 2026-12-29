@@ -5,8 +5,8 @@
   the source, tests, docs, scripts, the data skeleton and the generated output;
   excludes caches, scratch directories, the local SQLite database and logs.
 * ``--mode review`` — 程式碼審查包. Contains only what a reviewer reads:
-  ``fa/``, ``tests/``, ``docs/``, ``scripts/``, ``pytest.ini``, ``README.md``
-  and ``.gitignore``.
+  ``fa/``, ``tests/``, ``docs/``, ``scripts/``, ``pytest.ini``, the four README
+  files and ``.gitignore``.
 
 Both archives are written to ``dist/`` (git-ignored) and are reproducible: the
 file order is sorted and every entry carries the same fixed timestamp.
@@ -38,6 +38,7 @@ EXCLUDED_DB_SUFFIXES = (".db", ".db-wal", ".db-shm")
 BASELINE_KEEP = "docs/development/v2.2.3_baseline/database_backup.db"
 
 REVIEW_ENTRIES = ("fa", "tests", "docs", "scripts", "config", "pytest.ini", "README.md",
+                  "README.zh-TW.md", "README_DETAILED.md", "README_DETAILED.zh-TW.md",
                   ".gitignore", "fund_analyzer.py", "fund_analyzer_gui.py",
                   "requirements.txt", "yf_helper.py", "install.bat", "install.sh",
                   "launch.vbs", "LICENSE")
